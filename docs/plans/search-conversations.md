@@ -2,7 +2,7 @@
 
 Status: proposed (11 December 2026), waiting on David's call. No code yet.
 
-⇧⌘F finds a task by what its terminals show (§6, `atelier-search`). For an agent's pane that is
+⇧⌘F finds a task by what its terminals show (§6, `oyez-search`). For an agent's pane that is
 the wrong source: what a TUI draws is not its conversation. This plan reads the conversation
 where the harness keeps it, its own transcript, and finds it as task files are found.
 
@@ -43,7 +43,7 @@ scrollback, and for any TUI the text drawn is the wrong text.
 Claude Code's line format is an internal detail, but its shape is the Messages API's (`role`,
 `content` blocks) and has held across the versions on this Mac; a line we cannot read is skipped,
 never an error. Codex (28 sessions here, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, also
-role-tagged) waits until someone uses it in Atelier.
+role-tagged) waits until someone uses it in oyez.
 
 ## The design
 
@@ -112,7 +112,7 @@ itself shows the words found.
 ### Privacy
 
 Transcripts hold everything, pasted secrets included. They are read on this Mac only, held in
-memory only while Atelier runs, and nothing of them is written anywhere.
+memory only while oyez runs, and nothing of them is written anywhere.
 
 ## Left out, on purpose
 
