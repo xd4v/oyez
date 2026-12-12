@@ -525,8 +525,8 @@ Zed's terminal view and markdown preview are **GPL**. Reference only; write our 
 ## 14. Distribution: Decided
 
 - Outside the Mac App Store (its sandbox is incompatible with a terminal).
-- Apple Developer ID signing + notarization via **`rcodesign`** (no Xcode). Hardened runtime.
-- Package `.app`/`.dmg` with `cargo-packager` (or `cargo-bundle`); ship via direct download + Homebrew cask.
+- Apple Developer ID signing + notarization with **Apple's own tools** (`codesign`, `notarytool`, `stapler`, `hdiutil`, in the Command Line Tools; still no Xcode), hardened runtime, one universal binary for Apple silicon and Intel (David, 12 December 2026; `docs/plans/signing-and-release.md`). ~~`rcodesign`~~ waits for Linux, not for now.
+- Packaged `.app`/`.dmg` by our own `cargo xtask` (~~`cargo-packager`~~); shipped as a direct download (GitHub Releases) and a Homebrew cask.
 
 - **A panic leaves a report** (6 December 2026, before the first trial): the message, where, the version and a backtrace, in `crashes/` in oyez's folder, the newest 10 kept. The next launch says `oyez hit a bug last time · show report` in the status bar, in coral, once; the click shows the report in Finder. Only Rust panics: a crash of the system's own (a GPU driver) leaves macOS's own report. Nothing is sent anywhere.
 

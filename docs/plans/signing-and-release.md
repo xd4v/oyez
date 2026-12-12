@@ -45,12 +45,13 @@ apart); notarization reads a profile saved once in the keychain
    updates. **`sh.oyez.app`**, from `oyez.sh` (bought, David, 12 December 2026); it becomes
    final with the first signed build, so it can still change until then. The development bundle
    keeps `local.oyez.dev`, so both sit side by side.
-2. **Apple's own tools, not `rcodesign` and `cargo-packager`** (amends §14): `codesign`,
+2. **Apple's own tools, not `rcodesign` and `cargo-packager`** (settled, David, 12 December
+   2026, §14 amended; Linux is not for now): `codesign`,
    `notarytool`, `stapler` and `hdiutil` are already on this Mac with the Command Line Tools,
    still without Xcode. They read the certificate from the keychain, add no dependency, and are
    what Apple fixes first. `rcodesign` only earns its place if releases are ever built on Linux
    CI; `cargo-packager` would replace `xtask bundle`, which already does exactly what we need.
-3. **Universal, Apple silicon and Intel:** one download for every Mac that runs macOS 10.15.7 or
+3. **Universal, Apple silicon and Intel** (settled, David, 12 December 2026): one download for every Mac that runs macOS 10.15.7 or
    later, at the cost of a second compile per release (`rustup target add x86_64-apple-darwin`).
    The Intel half is checked here under Rosetta (`arch -x86_64`). Suggested yes: a developer on
    an Intel Mac who gets "this app is not supported" does not come back.
