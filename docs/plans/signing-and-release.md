@@ -62,11 +62,11 @@ apart); notarization reads a profile saved once in the keychain
 5. **The cask: our own tap first** (settled, David, 12 December 2026). Homebrew's main cask
    repository takes apps with a following (stars, users); until then the tap
    `github.com/oyez-sh/homebrew-tap`, `Casks/oyez.rb`, installed with
-   `brew install --cask oyez-sh/tap/oyez`. The organization `oyez-sh` is the SASU's, David its
-   owner. The site says that line, not `brew install --cask oyez`, until the main repository
-   takes it. The cask leaves `auto_updates` out (false), so `brew outdated` and `brew upgrade`
-   see oyez, and never says `uninstall quit:`, which would make Homebrew quit oyez, and every
-   agent in it, to upgrade (M6.2).
+   `brew install --cask oyez-sh/tap/oyez`. David owns the organization `oyez-sh`. The site
+   says that line, not `brew install --cask oyez`, until the main repository takes it. The
+   cask leaves `auto_updates` out (false), so `brew outdated` and `brew upgrade` see oyez, and
+   never says `uninstall quit:`, which would make Homebrew quit oyez, and every agent in it, to
+   upgrade (M6.2).
 
 ## David's part, once (only the account holder can)
 
