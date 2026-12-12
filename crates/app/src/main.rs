@@ -338,7 +338,9 @@ fn main() {
                     chrome
                 }
                 None => cx.new(|cx| {
-                    window::first_run_window(vault.unwrap_or_default(), settings_file, home, note, window, cx)
+                    // OYEZ_VAULT: the vault it makes is for this launch, never remembered (§4).
+                    let remember = settings_file.filter(|_| overridden.is_none());
+                    window::first_run_window(vault.unwrap_or_default(), remember, home, note, window, cx)
                 }),
             }
         })

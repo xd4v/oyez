@@ -38,7 +38,8 @@ pub struct FirstRun {
     vault: Entity<InputState>,
     remote: Entity<InputState>,
     home: Option<PathBuf>,
-    /// Where this Mac remembers the vault; nowhere without a home folder.
+    /// Where this Mac remembers the vault; nowhere without a home folder, or when OYEZ_VAULT
+    /// chose it for this launch.
     settings: Option<PathBuf>,
     busy: Option<Busy>,
     /// What went wrong, and under which section: start fresh (`false`) or join a team.
@@ -119,16 +120,11 @@ impl FirstRun {
         self.busy = Some(busy);
         self.error = None;
         cx.notify();
-        let settings_path = self.settings.clone();
+        let (settings_path, home) = (self.settings.clone(), self.home.is_some());
         let work = cx.background_executor().spawn(async move {
             let root = job().map_err(|e| e.to_string())?;
             // This Mac remembers it; if it cannot, the vault still opens and the window says so.
-            let note = match settings_path {
-                Some(path) => settings::remember(&path, &root, None)
-                    .err()
-                    .map(|e| format!("this Mac could not remember the vault ({e}): set OYEZ_VAULT")),
-                None => Some("no home folder: this Mac cannot remember the vault, set OYEZ_VAULT".into()),
-            };
+            let note = remember(settings_path.as_deref(), home, &root);
             Ok::<_, String>(VaultReady { root, note })
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -340,6 +336,18 @@ impl Render for FirstRun {
     }
 }
 
+/// This Mac remembers the vault at `root` in `settings`, unless OYEZ_VAULT chose it for this
+/// launch (no `settings` given, a `home` there): what could not be, to say. Disk.
+fn remember(settings: Option<&Path>, home: bool, root: &Path) -> Option<String> {
+    match settings {
+        Some(path) => settings::remember(path, root, None)
+            .err()
+            .map(|e| format!("this Mac could not remember the vault ({e}): set OYEZ_VAULT")),
+        None if home => None,
+        None => Some("no home folder: this Mac cannot remember the vault, set OYEZ_VAULT".into()),
+    }
+}
+
 /// The folder the vault field names: `~` is the home folder; anything else must be a full path.
 pub fn vault_path(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     let text = text.trim();
@@ -361,6 +369,21 @@ pub fn vault_path(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_vault_made_is_remembered_unless_oyez_vault_chose_it_for_this_launch() {
+        let dir = std::env::temp_dir().join(format!("oyez-first-run-{}", std::process::id()));
+        let (settings, root) = (dir.join("settings.json"), dir.join("oyez"));
+        assert_eq!(remember(Some(&settings), true, &root), None, "remembered, nothing to say");
+        let remembered = settings::load(&settings).unwrap();
+        assert_eq!(remembered.current(), Some(root.as_path()));
+        // OYEZ_VAULT: no settings given, a home there. Nothing written, and nothing to say.
+        let _ = std::fs::remove_file(&settings);
+        assert_eq!(remember(None, true, &root), None);
+        assert!(!settings.exists(), "that vault alone, for this launch (decisions.md §4)");
+        assert!(remember(None, false, &root).unwrap().contains("no home folder"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_vault_field_reads_a_tilde_and_wants_a_full_path() {
