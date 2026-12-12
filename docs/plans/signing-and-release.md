@@ -1,7 +1,9 @@
 # Signing, notarization, the DMG and the cask: plan
 
-- **Status:** plan, its calls first. Asked by David, 12 December 2026, the Apple Developer
-  account bought (Organization, the SASU). M6.1, decisions.md §14.
+- **Status:** building. `cargo xtask release` makes the signed, notarized DMG (steps 1 to 5,
+  `crates/xtask/src/release.rs`); `--publish` (step 6) waits on the tap repository, made with
+  David, and on `app-updates` for the first public release. Asked by David, 12 December 2026,
+  the Apple Developer account bought. M6.1, decisions.md §14.
 - **Why:** an ad-hoc signed `oyez.app` opens on someone else's Mac only through System Settings'
   "Open Anyway", and asks for every permission again after each build. Signed with a Developer
   ID and notarized, it opens with a double-click, keeps its permissions across updates, and is
@@ -111,3 +113,9 @@ across an update, the `oyez` inside runs agents' hooks, and `spctl --assess --ty
   socket under the signed build, before calling it done.
 - Settings' connected agents point at the `oyez` of the build that connected them; the first
   signed install asks to reconnect once, as the development bundle does (`dev-bundle.md`).
+- The release and the development bundle are both `oyez.app`, with one folder and one socket:
+  installing one in `/Applications` replaces the other there (`xtask install` and the DMG alike).
+  Run one at a time.
+- Built in `target/universal/release/`: the DMG, `oyez-<version>.dmg`, with its SHA-256 said at
+  the end. The version is the workspace's (`Cargo.toml`), refused at `0.0.0`; `0.1.0` since
+  12 December 2026.
