@@ -183,7 +183,7 @@ pub fn serve(socket: &AppSocket, cx: &mut App) {
     let inbox = socket.inbox();
     cx.spawn(async move |cx| {
         while wakeup.wait().await {
-            for asked in inbox.take() {
+            for mut asked in inbox.take() {
                 // Its vault, as the open ones are named: their real folders.
                 let named = asked.vault().map(|vault| vault.canonicalize().unwrap_or_else(|_| vault.to_path_buf()));
                 let found = cx.update(|cx| {
@@ -191,10 +191,10 @@ pub fn serve(socket: &AppSocket, cx: &mut App) {
                     let roots: Vec<_> = vaults.all().iter().map(|open| open.root.clone()).collect();
                     Some(vaults::route(&roots, named.as_deref()).map(|index| {
                         let open = &vaults.all()[index];
-                        (open.model.read(cx).agents().clone(), open.workspace.clone())
+                        (open.root.clone(), open.model.read(cx).agents().clone(), open.workspace.clone())
                     }))
                 });
-                let (agents, workspace) = match found {
+                let (root, agents, workspace) = match found {
                     Some(Ok(found)) => found,
                     Some(Err(refused)) => {
                         asked.answer(Err(refused));
@@ -205,6 +205,11 @@ pub fn serve(socket: &AppSocket, cx: &mut App) {
                         continue;
                     }
                 };
+                // Its caller the pane its secret is, in this vault.
+                if let Err(refused) = asked.place(&root) {
+                    asked.answer(Err(refused));
+                    continue;
+                }
                 match asked.request() {
                     Request::Status { .. } | Request::Ping | Request::Wrote { .. } => {
                         agents.update(cx, |agents, cx| {
@@ -214,6 +219,7 @@ pub fn serve(socket: &AppSocket, cx: &mut App) {
                     }
                     // What runs in a task's space: its vault's window's.
                     _ => {
+                        let inside = asked.origin().is_some();
                         let (request, answer) = asked.into_parts();
                         let no_window = || Err(Refusal::failed("oyez has no window open on that vault"));
                         let Some((window, workspace)) = workspace else {
@@ -223,7 +229,7 @@ pub fn serve(socket: &AppSocket, cx: &mut App) {
                         // The answer goes with the request: if the window is gone, it is dropped and the
                         // connection hears oyez did not get to it.
                         let _ = cx.update_window(window, |_, window, cx| {
-                            workspace.update(cx, |workspace, cx| workspace.live(request, answer, window, cx))
+                            workspace.update(cx, |workspace, cx| workspace.live(request, inside, answer, window, cx))
                         });
                     }
                 }

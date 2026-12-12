@@ -2331,7 +2331,7 @@ mod tests {
         there.update(cx, |agents, _| agents.opened(&two, PaneId(0)));
         let status =
             Request::Status { task: two.clone(), pane: PaneId(0), report: Report::Working, detail: Default::default() };
-        let sent = Sent { vault: Some(other.0.clone()), request: status };
+        let sent = Sent { vault: Some(other.0.clone()), secret: None, request: status };
         let path = dir.socket();
         let call = std::thread::spawn(move || oyez_core::socket::call(&path, &sent, crate::test_support::HANG));
         while !call.is_finished() {
@@ -2363,11 +2363,18 @@ mod tests {
         cx.update(|cx| crate::agents_model::serve(&socket, cx));
         let cx = open(cx, &vault);
         let path = dir.socket();
+        let two = || TaskId::parse("two").unwrap();
+        // The agent's pane's secret, as the space hands it to pane 0.
+        let root = vault.0.canonicalize().unwrap();
+        let origin = oyez_core::callers::Origin { vault: Some(root), task: Some(two()), pane: Some(PaneId(0)) };
+        let pass = socket.admit(origin);
+        let secret = oyez_core::callers::Secret::parse(&pass.env().1);
         // Each request on a thread, as `oyez mcp` makes it, the app's clock moving meanwhile.
-        let ask = |request: Request| -> Response {
+        let ask_with = |secret: Option<oyez_core::callers::Secret>, request: Request| -> Response {
             let path = path.clone();
+            let sent = oyez_core::protocol::Sent { vault: None, secret, request };
             let call = std::thread::spawn(move || {
-                oyez_core::socket::call(&path, &request.into(), std::time::Duration::from_secs(70)).unwrap()
+                oyez_core::socket::call(&path, &sent, std::time::Duration::from_secs(70)).unwrap()
             });
             while !call.is_finished() {
                 cx.executor().advance_clock(std::time::Duration::from_millis(100));
@@ -2376,17 +2383,21 @@ mod tests {
             }
             call.join().unwrap()
         };
-        let two = || TaskId::parse("two").unwrap();
+        let ask = |request: Request| ask_with(secret, request);
         let opened = ask(Request::OpenSpace { task: two() });
         assert!(matches!(&opened, Ok(Reply::Said { text }) if text.contains("pane 0")), "{opened:?}");
-        let ran = ask(Request::Run {
+        let run = || Request::Run {
             task: two(),
             caller: Some(PaneId(0)),
             pane: None,
             command: "sleep 30".into(),
             name: None,
             now: false,
-        });
+        };
+        // Claiming pane 0 from outside oyez: refused, nothing run.
+        let outside = ask_with(None, run());
+        assert_eq!(outside, Err(oyez_core::protocol::Refusal::failed(oyez_core::callers::OUTSIDE)));
+        let ran = ask(run());
         let Ok(Reply::Pane { pane }) = ran else { panic!("{ran:?}") };
         // Waited a second, and answered by the app at its deadline: the agent's turn comes back.
         let waited = ask(Request::WaitForExit { task: two(), pane, seconds: 1 });

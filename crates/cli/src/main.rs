@@ -11,6 +11,7 @@ use args::{Cli, Command};
 use oyez_core::actions::{self, Action};
 use oyez_core::agents::{self, Detail, Report};
 use oyez_core::board::Hook;
+use oyez_core::callers::{self, Secret};
 use oyez_core::date::today;
 use oyez_core::json::Json;
 use oyez_core::machine::Machine;
@@ -51,7 +52,7 @@ fn main() -> ExitCode {
         Command::Welcome => Some(welcome()),
         Command::Link(file) => Some(link(cli.vault.as_deref(), file)),
         Command::Open { path, line } => Some(open(path, *line)),
-        Command::Send(text) => Some(send(text)),
+        Command::Send(text) => Some(send(text, cli.json)),
         _ => None,
     };
     if let Some(done) = done {
@@ -88,7 +89,7 @@ fn mcp(vault: Option<&str>) -> ExitCode {
     let here = std::env::var("TASK_ID").ok().filter(|task| !task.is_empty());
     // The agent's pane, for the live tools: what it runs shows beside it.
     let pane = std::env::var(socket::PANE_ENV).ok().and_then(|pane| pane.parse().ok()).map(PaneId);
-    let mut server = oyez_mcp::Server::new(root, today, here).with_app(app_socket(), pane);
+    let mut server = oyez_mcp::Server::new(root, today, here).with_app(app_socket(), pane, secret());
     // Settings › Agents, as the agent starts: off, no tool to open a pane; an unreadable file, on.
     let settings = home().and_then(|home| settings::load(&settings::file(&home)).ok());
     if settings.is_some_and(|settings| !settings.agents.open_panes) {
@@ -535,23 +536,38 @@ fn open(path: &str, line: Option<u32>) -> Result<ExitCode, String> {
     }
     let request =
         Request::OpenFile { task, caller, path: path.to_string_lossy().into_owned(), line: line.map(u64::from) };
-    ask_app(request)
+    ask_app(request).map(|_| ExitCode::SUCCESS)
 }
 
 /// Types `text` into this task's agent's pane and sends it (`oyez send`), from its pane or a
-/// column's hook: refused outside a task, and failing when it could not, so a hook says so.
-fn send(text: &str) -> Result<ExitCode, String> {
-    let outside = "oyez send types into a task's agent: run it in a task's pane or hook in oyez";
+/// column's hook: says who got it, in which task and pane, so whoever sent it can say so; refused
+/// outside a task, and failing when it could not, so a hook says so.
+fn send(text: &str, json: bool) -> Result<ExitCode, String> {
+    let outside = "oyez send types into a task's agent: run it in a task's pane or hook in oyez, or name the \
+                   task, TASK_ID=<id> oyez send ...";
     let task = std::env::var("TASK_ID").ok().and_then(|task| TaskId::parse(&task).ok()).ok_or(outside)?;
-    ask_app(Request::Send { task, text: text.to_string() })
+    let said = match ask_app(Request::Send { task: task.clone(), text: text.to_string() })? {
+        Reply::Sent { agent, pane } => oyez_core::output::sent(&agent, &task, pane, json),
+        // An app before it says its words alone.
+        _ if json => format!("{}\n", Json::object([("sent", Json::Bool(true)), ("task", Json::str(task.as_str()))])),
+        Reply::Said { text } => format!("{text} in {task}\n"),
+        _ => format!("sent in {task}\n"),
+    };
+    print!("{said}");
+    Ok(ExitCode::SUCCESS)
 }
 
-/// Asks the app that owns this pane (`oyez open`, `oyez send`), from its task's vault: done, or why
-/// not.
-fn ask_app(request: Request) -> Result<ExitCode, String> {
+/// The secret of the pane or hook this runs in (`OYEZ_SECRET`): what proves to the app it is one.
+fn secret() -> Option<Secret> {
+    std::env::var(callers::SECRET_ENV).ok().and_then(|secret| Secret::parse(&secret))
+}
+
+/// Asks the app that owns this pane (`oyez open`, `oyez send`), from its task's vault and with its
+/// secret: what it answered, or why not.
+fn ask_app(request: Request) -> Result<Reply, String> {
     let vault = std::env::var("OYEZ_VAULT").ok().filter(|vault| !vault.is_empty()).map(PathBuf::from);
-    match socket::call(&app_socket(), &Sent { vault, request }, APP_WAIT) {
-        Ok(Ok(_)) => Ok(ExitCode::SUCCESS),
+    match socket::call(&app_socket(), &Sent { vault, secret: secret(), request }, APP_WAIT) {
+        Ok(Ok(reply)) => Ok(reply),
         Ok(Err(refused)) => Err(refused.message),
         Err(ClientError::NotRunning) => Err("oyez is not running: open it, then again".into()),
         Err(failed) => Err(failed.to_string()),
@@ -680,7 +696,7 @@ fn status(args: &[String]) {
     };
     let request = Request::Status { task, pane: PaneId(pane), report, detail };
     // Its pane's vault: the app finds the agent there, then its task and pane (several vaults).
-    let sent = Sent { vault: var("OYEZ_VAULT").map(PathBuf::from), request };
+    let sent = Sent { vault: var("OYEZ_VAULT").map(PathBuf::from), secret: secret(), request };
     match socket::call(&path, &sent, STATUS_TIMEOUT) {
         Ok(Ok(Reply::Said { text })) if turn => {
             print!("{}", oyez_core::news::for_harness(printed_for.as_deref(), &text))

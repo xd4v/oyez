@@ -372,6 +372,16 @@ fn fake_app(
     name: &str,
     answers: Vec<oyez_core::protocol::Response>,
 ) -> (PathBuf, std::thread::JoinHandle<Vec<oyez_core::protocol::Request>>) {
+    let (path, heard) = fake_app_sent(name, answers);
+    let requests = std::thread::spawn(move || heard.join().unwrap().into_iter().map(|sent| sent.request).collect());
+    (path, requests)
+}
+
+/// As `fake_app`, what it heard as sent: its vault and secret too.
+fn fake_app_sent(
+    name: &str,
+    answers: Vec<oyez_core::protocol::Response>,
+) -> (PathBuf, std::thread::JoinHandle<Vec<oyez_core::protocol::Sent>>) {
     use oyez_core::protocol::Request;
     use oyez_core::socket;
     let dir = PathBuf::from(format!("/tmp/oyez-mcp-{}-{name}", std::process::id()));
@@ -385,14 +395,13 @@ fn fake_app(
         loop {
             let mut stream = listener.accept().unwrap();
             let sent = socket::read_request(&mut stream).unwrap();
-            let request = sent.request;
-            if request == Request::Ping {
+            if sent.request == Request::Ping {
                 socket::answer(&mut stream, &Ok(oyez_core::protocol::Reply::Noted)).unwrap();
                 return heard;
             }
-            assert!(sent.vault.is_some(), "every request names the vault it serves: {request:?}");
+            assert!(sent.vault.is_some(), "every request names the vault it serves: {:?}", sent.request);
             socket::answer(&mut stream, &answers.next().expect("an answer for each request")).unwrap();
-            heard.push(request);
+            heard.push(sent);
         }
     });
     (path, heard)
@@ -410,7 +419,7 @@ fn what_an_agent_writes_is_told_to_the_app_to_commit_under_its_name() {
     use oyez_core::task::TaskId;
     let vault = Vault::new();
     let (path, heard) = fake_app("wrote", vec![Ok(Reply::Noted)]);
-    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(2)));
+    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(2)), None);
     let (failed, said) = call(&mut server, "update_task", r#"{"status":"todo"}"#);
     assert!(!failed, "{said}");
     // Reading writes nothing, and says nothing.
@@ -439,7 +448,7 @@ fn an_agent_runs_a_command_beside_its_pane_and_waits_for_it() {
             Ok(Reply::Said { text: "pane 1 \u{b7} bash start.sh\nTraceback".into() }),
         ],
     );
-    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)));
+    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), None);
     let (failed, said) = call(&mut server, "run", r#"{"command":"cargo test","name":"tests","show_now":true}"#);
     assert!(!failed && said.contains("pane 3") && said.contains("wait_for_exit"), "{said}");
     let (failed, said) = call(&mut server, "wait_for_exit", r#"{"pane":3}"#);
@@ -511,7 +520,7 @@ fn the_other_live_tools_name_their_pane_and_the_space() {
             Ok(Reply::Said { text: "pane 0 \u{b7} Claude Code".into() }),
         ],
     );
-    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)));
+    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), None);
     let (failed, said) = call(&mut server, "open_pane", r#"{"direction":"down","cwd":"/tmp","name":"Snyk token"}"#);
     assert!(!failed && said.contains("pane 5"), "{said}");
     let (failed, said) = call(&mut server, "close_pane", r#"{"pane":0}"#);
@@ -540,10 +549,32 @@ fn the_other_live_tools_name_their_pane_and_the_space() {
 }
 
 #[test]
+fn an_agent_s_requests_carry_its_pane_s_secret_and_one_without_it_hears_to_reconnect() {
+    use oyez_core::callers::{OUTSIDE, Secret};
+    use oyez_core::protocol::{Refusal, Reply};
+    use oyez_core::space::PaneId;
+    let vault = Vault::new();
+    let secret = Secret::random();
+    let (path, heard) = fake_app_sent("secret", vec![Ok(Reply::Pane { pane: PaneId(3) })]);
+    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), Some(secret));
+    let (failed, said) = call(&mut server, "run", r#"{"command":"ls"}"#);
+    assert!(!failed, "{said}");
+    done(&path);
+    let heard = heard.join().unwrap();
+    assert_eq!(heard.iter().map(|sent| sent.secret).collect::<Vec<_>>(), [Some(secret)]);
+    // Codex passes only what its config names: one connected before the secret names none.
+    let (path, _heard) = fake_app_sent("no-secret", vec![Err(Refusal::failed(OUTSIDE))]);
+    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), None);
+    let (failed, said) = call(&mut server, "run", r#"{"command":"ls"}"#);
+    assert!(failed && said.contains("If it is, reconnect it in Settings"), "{said}");
+    done(&path);
+}
+
+#[test]
 fn the_live_tools_need_the_app_and_a_pane_and_say_so() {
     let vault = Vault::new();
     let nowhere = PathBuf::from(format!("/tmp/oyez-mcp-{}-none.sock", std::process::id()));
-    let mut server = vault.server(Some("fix-auth")).with_app(nowhere, None);
+    let mut server = vault.server(Some("fix-auth")).with_app(nowhere, None, None);
     let (failed, said) = call(&mut server, "run", r#"{"command":"ls"}"#);
     assert!(failed && said.contains("oyez is not running"), "{said}");
     let mut outside = vault.server(None);
@@ -571,7 +602,7 @@ fn an_agent_opens_a_file_beside_its_pane() {
     use oyez_core::space::PaneId;
     let vault = Vault::new();
     let (path, heard) = fake_app("open", vec![Ok(Reply::Said { text: "opened".into() })]);
-    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)));
+    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), None);
     let file = vault.0.join("boards/core/fix-auth.md");
     let (failed, said) = call(&mut server, "open_file", &format!(r#"{{"path":"{}","line":4}}"#, file.display()));
     assert!(!failed && said == "opened", "{said}");

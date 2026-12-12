@@ -55,6 +55,10 @@ messages to it without changing how it works.
   it is still the one it made (same inode), so it never deletes a newer app's.
 - **Only you.** The folder is yours alone, and each connection's peer is checked
   (`getpeereid`): another user's process is refused.
+- **Only oyez's panes and hooks act** (12 December 2026, decisions.md §10, `core::callers`): each
+  pane and hook is handed `OYEZ_SECRET`, sent as a request's `secret` field; a request that types,
+  runs, opens or closes is refused at once without one the app knows, and its caller is the pane
+  the secret was handed to, never the `caller` it names. Reading and waiting need none.
 
 ## In the app
 

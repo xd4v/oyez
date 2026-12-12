@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use crate::json::Json;
+use crate::space::PaneId;
 use crate::task::{Task, TaskId};
 use crate::vault::{Board, Problem, TaskSummary, Vault};
 
@@ -223,6 +224,21 @@ pub fn changed_saying(
     format!("{verb} {id} ({board}, {})\n{note}", task.status().unwrap_or("no status"))
 }
 
+/// After `oyez send`: who got the message, in which task and pane, for the agent or hook that sent
+/// it to say so.
+pub fn sent(agent: &str, task: &TaskId, pane: PaneId, json: bool) -> String {
+    if json {
+        let fields = [
+            ("sent", Json::Bool(true)),
+            ("agent", Json::str(agent)),
+            ("task", Json::str(task.as_str())),
+            ("pane", crate::protocol::pane_json(pane)),
+        ];
+        return format!("{}\n", Json::object(fields));
+    }
+    format!("sent to {agent} in {task} \u{b7} pane {}\n", pane.0)
+}
+
 /// The files the vault could not use, for stderr: never silent, never mixed into stdout.
 pub fn problems(problems: &[Problem]) -> Option<String> {
     if problems.is_empty() {
@@ -372,5 +388,16 @@ mod tests {
         let text = problems(&vault.problems()).unwrap();
         assert!(text.starts_with("oyez: 1 file needs attention:\n  boards/b/board.yml: "), "{text}");
         assert_eq!(problems(&[]), None);
+    }
+
+    #[test]
+    fn a_message_sent_says_to_which_agent_in_which_task_and_pane() {
+        let task = TaskId::parse("agent-onboarding").unwrap();
+        let pane = crate::space::PaneId(3);
+        assert_eq!(sent("Claude Code", &task, pane, false), "sent to Claude Code in agent-onboarding \u{b7} pane 3\n");
+        assert_eq!(
+            sent("Claude Code", &task, pane, true),
+            "{\"sent\":true,\"agent\":\"Claude Code\",\"task\":\"agent-onboarding\",\"pane\":3}\n"
+        );
     }
 }

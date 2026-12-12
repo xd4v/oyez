@@ -13,8 +13,9 @@ use crate::renamed;
 pub const NAME: &str = "oyez";
 
 /// What a pane's agent passes to the server, which Codex filters out unless told: the pane's task,
-/// the vault it is in, the pane itself and the app it is in (the live tools).
-pub const PASSED: [&str; 4] = ["TASK_ID", "OYEZ_VAULT", "OYEZ_PANE", "OYEZ_SOCKET"];
+/// the vault it is in, the pane itself, the app it is in (the live tools) and the pane's secret,
+/// which proves to the app it is that pane.
+pub const PASSED: [&str; 5] = ["TASK_ID", "OYEZ_VAULT", "OYEZ_PANE", "OYEZ_SOCKET", crate::callers::SECRET_ENV];
 
 /// oyez's tools an agent may use without asking you (David: they change task files, which git
 /// keeps, or only read or show: `open_file` opens a tab).
@@ -362,9 +363,14 @@ mod tests {
         assert!(ours.contains(&format!("command = \"{OYEZ}\"\n")), "{ours}");
         assert!(ours.contains("args = [\"mcp\"]\n"));
         assert!(
-            ours.contains("env_vars = [\"TASK_ID\", \"OYEZ_VAULT\", \"OYEZ_PANE\", \"OYEZ_SOCKET\"]\n"),
-            "the pane's task, vault, pane and app reach it"
+            ours.contains(
+                "env_vars = [\"TASK_ID\", \"OYEZ_VAULT\", \"OYEZ_PANE\", \"OYEZ_SOCKET\", \"OYEZ_SECRET\"]\n"
+            ),
+            "the pane's task, vault, pane, app and secret reach it"
         );
+        // Connected before the secret: out of date, to reconnect, or its pane goes unproved.
+        let before = added.replace(", \"OYEZ_SECRET\"]", "]");
+        assert_eq!(toml_state(Some(&before), oyez()), Ok(Hooked::Stale));
         assert!(ours.contains("default_tools_approval_mode = \"approve\"\n"), "trusted (David)");
         for asks in ASKS {
             let table = format!("[mcp_servers.oyez.tools.{asks}]\napproval_mode = \"prompt\"\n");

@@ -1139,7 +1139,16 @@ impl Workspace {
         let now = std::time::SystemTime::now();
         self.change_checks(task, &column, |checks| checks.running(at, now), cx);
         cx.notify();
-        let running = crate::own_thread::spawn("oyez-hooks", move || prepared.run_hook(at));
+        // Its proof, as a pane's: `oyez send` in it types into its task's agent. Known while it runs.
+        let vault = Some(self.model.read(cx).root().to_path_buf());
+        let origin = oyez_core::callers::Origin { vault, task: Some(task.clone()), pane: None };
+        let pass = crate::socket_server::admit(origin, cx);
+        let running = crate::own_thread::spawn("oyez-hooks", move || {
+            let handed: Vec<(String, String)> = pass.iter().map(|pass| pass.env()).collect();
+            let ran = prepared.run_hook_with(at, &handed);
+            drop(pass);
+            ran
+        });
         let task = task.clone();
         cx.spawn_in(window, async move |this, cx| {
             let ran = running.await;
@@ -1257,10 +1266,12 @@ impl Workspace {
     }
 
     /// Answers what an agent asked of its task's space over the socket (decisions.md §10): the
-    /// space found by its task, started off screen for `open_space` if it is not running.
+    /// space found by its task, started off screen for `open_space` if it is not running and the
+    /// request comes from `inside` oyez (one of its panes or hooks, proved by its secret).
     pub fn live(
         &mut self,
         request: oyez_core::protocol::Request,
+        inside: bool,
         answer: crate::space_view::Answer,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1293,6 +1304,8 @@ impl Workspace {
                 None if self.model.read(cx).vault().find(&task).is_err() => {
                     answer(failed(format!("there is no task `{task}` in this vault")))
                 }
+                // Starting one resumes its agents: only from inside oyez.
+                None if !inside => answer(failed(oyez_core::callers::OUTSIDE.into())),
                 // Started off screen; answered once its panes are there.
                 None => {
                     self.opening.entry(task.clone()).or_default().push(answer);
@@ -1303,9 +1316,13 @@ impl Workspace {
         }
         let Some(space) = space else {
             // `oyez send` is a person's or a hook's: no space, no agent to send to.
-            let then =
-                if let Request::Send { .. } = request { "so no agent is there" } else { "call open_space first" };
-            return answer(failed(format!("the space of `{task}` is not open in oyez: {then}")));
+            return answer(failed(match request {
+                Request::Send { .. } => format!(
+                    "the space of `{task}` is not open in oyez, so no agent is there: open it with \u{2318}P (or \
+                     open_space), start an agent in it, then again"
+                ),
+                _ => format!("the space of `{task}` is not open in oyez: call open_space first"),
+            }));
         };
         space.update(cx, |space, cx| match request {
             Request::Run { caller, pane, command, name, now, .. } => {
@@ -3685,7 +3702,10 @@ mod tests {
             answer.borrow().clone().unwrap().unwrap_err().message
         };
         let closed = refused(&ask_live(&workspace, send(), cx));
-        assert!(closed.contains("not open"), "no space, no agent: {closed}");
+        assert!(
+            closed.contains("not open") && closed.contains("\u{2318}P"),
+            "no space, no agent, and what to do: {closed}"
+        );
         workspace.update_in(cx, |w, window, cx| w.open_task(&task("drag-cards"), window, cx));
         let space = until_started(&workspace, cx, "drag-cards");
         let terminal = space.read_with(cx, |space, _| space.terminal(PaneId(0)).cloned().unwrap());
@@ -3700,7 +3720,8 @@ mod tests {
             agents.report_with(&task("drag-cards"), PaneId(0), Report::Working, claude, now, cx).unwrap();
         });
         let sent = ask_live(&workspace, send(), cx).borrow().clone();
-        assert!(matches!(&sent, Some(Ok(Reply::Said { text })) if text.starts_with("sent to ")), "{sent:?}");
+        let who = Some(Ok(Reply::Sent { agent: "Claude Code".into(), pane: PaneId(0) }));
+        assert_eq!(sent, who, "who got it, and where");
         let typed =
             until(cx, &|cx| terminal.read_with(cx, |t, _| t.screen_text()).contains("/quality-check and report"));
         let screen = terminal.read_with(cx, |t, _| t.screen_text());
@@ -3843,10 +3864,21 @@ mod tests {
         request: oyez_core::protocol::Request,
         cx: &mut VisualTestContext,
     ) -> std::rc::Rc<std::cell::RefCell<Option<oyez_core::protocol::Response>>> {
+        ask_from(workspace, request, true, cx)
+    }
+
+    /// As `ask_live`, from inside oyez (a pane's or a hook's secret) or outside it.
+    fn ask_from(
+        workspace: &Entity<Workspace>,
+        request: oyez_core::protocol::Request,
+        inside: bool,
+        cx: &mut VisualTestContext,
+    ) -> std::rc::Rc<std::cell::RefCell<Option<oyez_core::protocol::Response>>> {
         let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
         let landed = answer.clone();
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.live(request, Box::new(move |response| *landed.borrow_mut() = Some(response)), window, cx)
+            let answer = Box::new(move |response| *landed.borrow_mut() = Some(response));
+            workspace.live(request, inside, answer, window, cx)
         });
         answer
     }
@@ -3864,12 +3896,21 @@ mod tests {
         );
         let refused = not_open.borrow().clone().unwrap().unwrap_err();
         assert!(refused.message.contains("open_space"), "{}", refused.message);
+        // From outside oyez, a space is listed, never started.
+        let outside = |cx: &mut VisualTestContext| {
+            ask_from(&workspace, Request::OpenSpace { task: task("drag-cards") }, false, cx).borrow().clone()
+        };
+        let refused = outside(cx).unwrap().unwrap_err();
+        assert!(refused.message.contains("not from one of oyez's panes or hooks"), "{}", refused.message);
+        assert!(workspace.read_with(cx, |w, _| !w.spaces.contains_key(&task("drag-cards"))), "not started");
         // Started for the agent, off screen: you stay on the board, and the agent hears its panes.
         let opened = ask_live(&workspace, Request::OpenSpace { task: task("drag-cards") }, cx);
         until_started(&workspace, cx, "drag-cards");
         assert_eq!(here(&workspace, cx), Location::Board("b".into()), "you stay where you are");
         let said = opened.borrow().clone();
         assert!(matches!(&said, Some(Ok(Reply::Said { text })) if text.contains("pane 0")), "{said:?}");
+        let listed = outside(cx);
+        assert!(matches!(&listed, Some(Ok(Reply::Said { text })) if text.contains("pane 0")), "{listed:?}");
         let ran = ask_live(
             &workspace,
             Request::Run {
@@ -4009,6 +4050,35 @@ mod tests {
         crate::test_support::write(vault.0.join("boards/b/fix-auth.md"), "---\nstatus: review\n---\n# Fix auth\n");
         assert!(until(cx, &|_| read(&vault, "socket").ends_with('\n')), "the hook ran");
         assert_eq!(read(&vault, "socket").trim_end(), dir.socket().to_str().unwrap());
+    }
+
+    #[gpui::test]
+    fn a_hook_holds_a_secret_the_app_knows_as_its_task_s_while_it_runs(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = crate::test_support::SocketDir::new();
+        let socket = crate::socket_server::AppSocket::start(&dir.socket()).unwrap();
+        let callers = socket.callers();
+        cx.update(|cx| cx.set_global(socket));
+        // It says its secret, then runs until the test lets it end.
+        let cmd = "echo \"$OYEZ_SECRET\" > $OYEZ_VAULT/secret; while [ ! -f $OYEZ_VAULT/go ]; do sleep 0.05; done";
+        let vault = TempDir::vault(&[
+            (
+                "boards/b/board.yml",
+                &format!("columns: [todo, review]\nhooks:\n  on_status:\n    review:\n    - cmd: {cmd}\n"),
+            ),
+            ("boards/b/fix-auth.md", "---\nstatus: todo\n---\n# Fix auth\n"),
+        ]);
+        let trusted = oyez_core::hook_trust::Trusted { board: "b".into(), column: "review".into(), cmd: cmd.into() };
+        oyez_core::hook_trust::trust(&vault.0, &trusted).unwrap();
+        let (workspace, cx) = workspace(cx, &vault, None);
+        let root = workspace.read_with(cx, |w, cx| w.model.read(cx).root().to_path_buf());
+        crate::test_support::write(vault.0.join("boards/b/fix-auth.md"), "---\nstatus: review\n---\n# Fix auth\n");
+        assert!(until(cx, &|_| read(&vault, "secret").ends_with('\n')), "the hook ran");
+        let secret = oyez_core::callers::Secret::parse(read(&vault, "secret").trim_end()).expect("a secret");
+        let origin = oyez_core::callers::Origin { vault: Some(root), task: Some(task("fix-auth")), pane: None };
+        assert_eq!(callers.origin(&secret), Some(origin), "its task's, no pane's");
+        std::fs::write(vault.0.join("go"), "").unwrap();
+        assert!(until(cx, &|_| callers.origin(&secret).is_none()), "forgotten once it ended");
     }
 
     #[gpui::test]

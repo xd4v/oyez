@@ -36,7 +36,8 @@ usage: oyez [--vault <path>] [--json] <command>
   open <file> [--line <n>]            the file in a tab of this pane's space, beside it, e.g. oyez
                                       open docs/plan.md
   send <text>                         typed into this task's agent's pane and sent, as ⌘L does,
-                                      e.g. from a column's hook: oyez send /quality-check
+                                      e.g. from a column's hook: oyez send /quality-check, and
+                                      says where it went: sent to Claude Code in fix-auth · pane 3
   status working|waiting|done         an agent's state, from its hooks, in a task's pane
   mcp                                 the MCP server, for an agent (its MCP config runs it)
 
@@ -337,6 +338,7 @@ mod tests {
         assert_eq!(parse(&words).unwrap().command, Command::Send("two  spaces kept".into()), "quoted, as written");
         assert!(usage("send").contains("what to send"), "{}", usage("send"));
         assert!(usage("send hi --task x").contains("--task"));
+        assert!(HELP.contains("says where it went"), "its help says it answers: {HELP}");
     }
 
     #[test]
