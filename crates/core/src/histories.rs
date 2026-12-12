@@ -14,12 +14,17 @@ pub const MAX_BYTES: u64 = 17 * 1024 * 1024;
 
 /// Where a task's panes' histories are kept: `<support>/histories/<vault key>/<task>/`.
 pub fn dir(support: &Path, vault: &Path, task: &TaskId) -> PathBuf {
+    vault_dir(support, vault).join(task.to_string())
+}
+
+/// Where the vault at `vault` keeps its tasks' histories.
+fn vault_dir(support: &Path, vault: &Path) -> PathBuf {
     // FNV-1a over the vault's path: a short name the same each launch, the path never spelt out.
     let key =
         vault.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
             (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
         });
-    support.join("histories").join(format!("{key:016x}")).join(task.to_string())
+    support.join("histories").join(format!("{key:016x}"))
 }
 
 /// Keeps `panes` (their numbers and histories) as the task's, and only them: a pane closed since,
@@ -113,6 +118,15 @@ pub fn text(history: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(&plain).split("\r\n").map(String::from).collect()
 }
 
+/// Forgets every history kept for the vault at `vault`: a vault made there anew (the first run)
+/// never shows what an old one's panes showed.
+pub fn forget_vault(support: &Path, vault: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(vault_dir(support, vault)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Forgets the task's histories: the task is gone.
 pub fn forget(dir: &Path) -> io::Result<()> {
     match std::fs::remove_dir_all(dir) {
@@ -151,6 +165,20 @@ mod tests {
         assert!(one.starts_with("/s/histories") && one.ends_with("drag-cards"), "{one:?}");
         assert_ne!(one, other, "two vaults' tasks of the same name kept apart");
         assert_eq!(one, dir(Path::new("/s"), Path::new("/Users/me/vault"), &task), "the same each launch");
+    }
+
+    #[test]
+    fn a_new_vault_where_one_was_starts_with_nothing_kept() {
+        let root = temp("new-vault");
+        let (vault, other) = (Path::new("/Users/me/oyez-try"), Path::new("/Users/me/vault"));
+        let task = TaskId::parse("set-up-oyez").unwrap();
+        keep(&dir(&root, vault, &task), &[(0, b"the old vault's pane".to_vec())]).unwrap();
+        keep(&dir(&root, other, &task), &[(0, b"another vault's".to_vec())]).unwrap();
+        forget_vault(&root, vault).unwrap();
+        assert!(load(&dir(&root, vault, &task)).is_empty(), "made again at its path: none of the old one's");
+        assert_eq!(load(&dir(&root, other, &task)).len(), 1, "other vaults keep theirs");
+        forget_vault(&root, vault).expect("nothing kept: nothing to do");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

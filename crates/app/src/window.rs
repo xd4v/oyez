@@ -2538,24 +2538,45 @@ mod tests {
         assert!(bounds(cx, "set-up-vault").is_some(), "the main action, beside Create empty");
         // ⌘↵ anywhere but the remote's field: the main action.
         cx.simulate_keystrokes("cmd-enter");
-        assert!(wait_for(cx, "task-file"), "{:?}", bounds(cx, "first-run-error"));
-        assert!(vault.join("boards/tasks/set-up-oyez.md").is_file(), "the brief, a task");
         let id = TaskId::parse(oyez_core::first_task::ID).unwrap();
-        let previewing = crate::test_support::until(|| {
+        let opened = crate::test_support::until(|| {
             redraw(cx);
-            let space = shown_workspace(cx).read_with(cx, |w, _| w.space(&id).cloned());
-            space.is_some_and(|space| {
-                space.read_with(cx, |space, cx| {
-                    let view = space.task_file().map(|view| view.read(cx));
-                    view.is_some_and(|view| view.previewing() && !view.preview_blocks().is_empty())
-                })
-            })
+            shown_workspace(cx).read_with(cx, |w, _| w.space(&id).is_some())
         });
-        assert!(previewing, "the brief drawn in its preview, beside a shell");
+        assert!(opened, "{:?}", bounds(cx, "first-run-error"));
+        assert!(vault.join("boards/tasks/set-up-oyez.md").is_file(), "the brief, a task");
+        redraw(cx);
+        assert!(bounds(cx, "task-file").is_none(), "its shell alone: the task file closed at first");
         let here = shown_workspace(cx).read_with(cx, |w, _| w.current().clone());
         assert_eq!(here, Location::Space(id), "its space");
         let remembered = oyez_core::settings::load(&settings).unwrap();
         assert_eq!(remembered.current(), Some(vault.as_path()), "this Mac remembers it");
+    }
+
+    #[gpui::test]
+    fn a_vault_made_where_one_was_shows_none_of_its_old_panes(cx: &mut TestAppContext) {
+        let dir = TempDir::new();
+        let (vault, home) = (dir.0.join("oyez"), dir.0.join("home"));
+        let support = oyez_core::settings::support_dir(&home);
+        let task = TaskId::parse(oyez_core::first_task::ID).unwrap();
+        let kept = oyez_core::histories::dir(&support, &vault, &task);
+        oyez_core::histories::keep(&kept, &[(0, b"a deleted vault's pane".to_vec())]).unwrap();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            let bindings = crate::keymap::key_bindings(crate::command_action, cx);
+            cx.bind_keys(bindings);
+        });
+        let settings = dir.0.join("settings.json");
+        let (_, cx) =
+            cx.add_window_view(move |window, cx| first_run_window(vault, Some(settings), Some(home), None, window, cx));
+        redraw(cx);
+        cx.simulate_keystrokes("cmd-enter");
+        let gone = crate::test_support::until(|| {
+            redraw(cx);
+            oyez_core::histories::load(&kept).is_empty() && bounds(cx, "first-run").is_none()
+        });
+        assert!(gone, "made anew: its panes start with nothing of the old vault's");
     }
 
     #[gpui::test]

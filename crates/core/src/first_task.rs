@@ -19,8 +19,8 @@ pub fn file(created: &str) -> String {
 }
 
 /// Makes a vault at `root` that starts with this task in `board` (the first run's Set up with an
-/// agent): the vault as `ops::create_vault` makes one, the task, and its space, the brief in its
-/// preview beside a shell, where the window opens. A vault there already gets the task if it has
+/// agent): the vault as `ops::create_vault` makes one, the task, and its space, its shell alone
+/// greeting you (`WELCOME`), where the window opens. A vault there already gets the task if it has
 /// none, and keeps it as it is if it has. Disk and git: off the UI thread.
 pub fn create(root: &std::path::Path, board: &str, created: &str) -> Result<(), crate::ops::OpError> {
     use crate::ops::OpError;
@@ -41,14 +41,16 @@ pub fn create(root: &std::path::Path, board: &str, created: &str) -> Result<(), 
     }
     let state = |e: crate::state::StateFileError| OpError::Invalid(e.to_string());
     if space_file::load(root, &id).map_err(state)?.is_none() {
-        let mut space = space_file::fresh();
-        space.panes.values_mut().filter(|pane| pane.task_file).for_each(|pane| pane.preview = true);
-        // Its shell greets you first: the banner, the agents to connect, one to start.
-        let shell =
-            space.layout.tabs().into_iter().find(|tab| !space.panes.get(tab).is_some_and(|pane| pane.task_file));
-        if let Some(shell) = shell {
-            space.panes.entry(shell).or_default().first = Some(WELCOME.to_string());
-        }
+        // Its shell alone, the task file closed (David, 12 December 2026: the welcome first;
+        // ⇧⌘E shows the brief); the shell greets you: the banner, the agents, one to start.
+        let space = space_file::SavedSpace {
+            layout: crate::space::Layout::default(),
+            panes: std::collections::BTreeMap::from([(
+                crate::space::PaneId(0),
+                space_file::SavedPane { first: Some(WELCOME.to_string()), ..space_file::SavedPane::default() },
+            )]),
+            arrange: None,
+        };
         space_file::save(root, &id, &space).map_err(state)?;
     }
     crate::windows::save(root, &[crate::windows::Location::Space(id)]).map_err(state)

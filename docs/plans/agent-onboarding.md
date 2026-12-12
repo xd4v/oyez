@@ -142,15 +142,16 @@ the oyez banner and asking what agent they want to set up", then his calls: the 
 yes; detect the harnesses, connect those you pick, several at once; ask which to run, showing the
 prompt it gets; launch it on that prompt. Drawn: `oyez-set-up-welcome`.
 
+- The first task opens on its shell alone, the task file closed (⇧⌘E shows it).
 - `first_task::create` saves the shell pane with a first command, `welcome` (a saved pane's
   `first`: one word, an `oyez` command, never a line of its own); the space runs it with the
   `oyez` beside the app at the shell's first prompt, as a new task's runs `setup`, then saves
   itself without it, so it greets you once.
 - `oyez welcome` (`core::welcome` decides, `oyez` asks): the banner (`core::banner`); each
   profile as Settings › Agents lists it (`connect::offered`, moved from the app so the two never
-  differ), its folder and version, connected ones said, agents not found said; the numbers to
-  connect (`2 3`, ↵ all, `n` none), connected as Settings does (`Profile::link`); then which to
-  start, the prompt shown as sent; the pane becomes the agent's (`exec`), in its own profile.
+  differ), its folder and version, connected ones ticked already, agents not found said, in a menu
+  (↑ ↓, space ticks, ↵ connects, Esc skips; David: "a multiselect menu"), connected as Settings
+  does (`Profile::link`); then which to start, a menu of one, the prompt shown as sent above it; the pane becomes the agent's (`exec`), in its own profile.
 - An agent whose hooks run another `oyez` (the installed app's, seen from a build) counts as
   connected: it works, a pane saying which app to reach, and nothing of yours is rewritten
   unasked.

@@ -8,6 +8,8 @@ pub const AUTOMATION: u32 = 0xAE88BA;
 pub const SECONDARY: u32 = 0x8B8D98;
 /// Quiet: where a line comes from (`repos.yml`).
 pub const QUIET: u32 = 0x4A4C55;
+/// Blue: where you can act (a menu's place, `oyez welcome`'s).
+pub const YOU: u32 = 0x7C9CFF;
 /// Coral: only for what failed.
 pub const FAILED: u32 = 0xFF7A6B;
 

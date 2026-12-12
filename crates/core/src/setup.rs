@@ -73,6 +73,7 @@ pub enum Answer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ink {
     pub automation: String,
+    pub you: String,
     pub secondary: String,
     pub quiet: String,
     pub failed: String,
@@ -82,9 +83,10 @@ pub struct Ink {
 impl Ink {
     /// As a terminal shows them: 24-bit colour.
     pub fn terminal() -> Ink {
-        use crate::ink::{AUTOMATION, FAILED, QUIET, RESET, SECONDARY, fg};
+        use crate::ink::{AUTOMATION, FAILED, QUIET, RESET, SECONDARY, YOU, fg};
         Ink {
             automation: fg(AUTOMATION),
+            you: fg(YOU),
             secondary: fg(SECONDARY),
             quiet: fg(QUIET),
             failed: fg(FAILED),
@@ -96,6 +98,7 @@ impl Ink {
     pub fn plain() -> Ink {
         Ink {
             automation: String::new(),
+            you: String::new(),
             secondary: String::new(),
             quiet: String::new(),
             failed: String::new(),

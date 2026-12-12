@@ -48,42 +48,14 @@ a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
 </aside>
 
 <div style="flex: 999 1 560px; min-width: 0; min-height: 0; display: flex; flex-direction: column">
-<div style="flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 1px; background: var(--hairline); min-height: 0">
+<div style="flex: 1; display: grid; grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); gap: 1px; background: var(--hairline); min-height: 0">
 
 <section class="pane">
 <div class="tabs" role="tablist"><span class="tab on" role="tab" aria-selected="true">zsh</span></div>
 <pre class="term" style="flex: 1; min-height: 0"><span class="m">~/oyez/work/tasks/set-up-oyez</span> $ <span class="caret" style="background: var(--you)"></span></pre>
 </section>
 
-<section class="pane">
-<div class="tabs" role="tablist"><span class="tab on" role="tab" aria-selected="true">set-up-oyez.md</span><span class="r"><button type="button" class="ic" aria-label="Edit" style="width: 24px; height: 24px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"></path><path d="M9 4l3 3"></path></svg></button></span></div>
-<div class="md">
-<div class="fm"><span>status: todo</span><span>created: 2026-12-12</span></div>
-<h2>Spec</h2>
-<p>Fit this vault to your repos and the way you work. Your agent asks you a few questions, writes the vault's files, tries each setup command, and moves this task to review with what it wrote. You read it, and move it on. Rather do it by hand? This is the checklist.</p>
-<p><strong>To start:</strong> the shell beside this pane asks which of your agents to connect, then which to start on this task, showing the prompt it starts with (<code>oyez welcome</code>). Or connect one in Settings › Agents (⌘,), type <code>claude</code>, <code>codex</code> or <code>pi</code> there and say <code>go</code>.</p>
-<h3>oyez in five lines</h3>
-<ul>
-<li>A board is a folder in <code>boards/</code>; a task is a markdown file in it, in the column its <code>status:</code> names.</li>
-<li>Opening a task makes a copy of each of its repos on <code>task/&lt;id&gt;</code> and opens its space, terminal panes in that copy.</li>
-<li>An agent works in a pane where the person sees it; its dot says working, or waiting on them.</li>
-<li>The agent keeps its task's status true; the person decides when the work is done.</li>
-<li>Three files, all optional, fit oyez to how someone works: below.</li>
-</ul>
-<h3>Ask, one question at a time</h3>
-<p>Read what answers itself first (each repo's README, its package files, its CI); ask the rest.</p>
-<ol>
-<li>Which repos the work happens in, and where each is checked out on this Mac.</li>
-<li>How finished work lands: a pull request, a merge into main, or neither.</li>
-<li>What must pass before it does: tests, a lint, a build.</li>
-<li>Whether work stops in review for the person to read before it lands.</li>
-<li>Which boards: one per project or side of their life, or one for everything.</li>
-</ol>
-<h3>Write, in this vault only ($OYEZ_VAULT)</h3>
-<p><strong>Boards:</strong> <code>oyez board new &lt;name&gt; --columns todo,ongoing,review,done</code>. <code>tasks</code> is there already, holding this task.</p>
-<p><strong>board.yml</strong>, in each board's folder: its columns, and the hooks that run when a task lands in one, in its copy of each repo, in order. The first that fails stops the rest and takes the task back where it came from.</p>
-</div>
-</section>
+
 
 </div>
 

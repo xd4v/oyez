@@ -169,16 +169,10 @@ fn welcome() -> Result<ExitCode, String> {
         );
         return Ok(ExitCode::SUCCESS);
     }
-    for line in welcome::offered(&offers, &missing, Some(&home), &ink) {
-        println!("{line}");
-    }
-    if offers.iter().any(|offer| !offer.connected) {
-        let chosen = loop {
-            let Some(said) = answer() else { return Ok(ExitCode::SUCCESS) };
-            match welcome::to_connect(&said, &offers) {
-                Ok(chosen) => break chosen,
-                Err(how) => println!("{bar} {}{how}{}", ink.secondary, ink.reset),
-            }
+    let mut menu = welcome::Menu::connect(&offers, &missing, Some(&home));
+    if menu.asks() {
+        let welcome::Outcome::Chosen(chosen) = choose(&mut menu, &ink) else {
+            return Ok(ExitCode::SUCCESS);
         };
         for index in chosen {
             let offer = &mut offers[index];
@@ -195,6 +189,10 @@ fn welcome() -> Result<ExitCode, String> {
                 Err(why) => println!("{bar} {}\u{d7} {title}, {folder}: {why}{}", ink.failed, ink.reset),
             }
         }
+    } else {
+        for line in menu.lines(&ink, true) {
+            println!("{line}");
+        }
     }
     let startable: Vec<&Offer> = offers.iter().filter(|offer| offer.connected && offer.program.is_some()).collect();
     if startable.is_empty() {
@@ -208,20 +206,12 @@ fn welcome() -> Result<ExitCode, String> {
     let task_file = task_file.ok_or("run it in a task's pane: its agent is started on its task")?;
     let prompt = welcome::prompt(Path::new(&task_file));
     println!();
-    for line in welcome::start_question(&startable, &prompt, Some(&home), &ink) {
-        println!("{line}");
-    }
-    let chosen = loop {
-        let Some(said) = answer() else { return Ok(ExitCode::SUCCESS) };
-        match welcome::to_start(&said, startable.len()) {
-            Ok(chosen) => break chosen,
-            Err(how) => println!("{bar} {}{how}{}", ink.secondary, ink.reset),
-        }
-    };
-    let Some(chosen) = chosen else {
+    let mut menu = welcome::Menu::start(&startable, &prompt, Some(&home));
+    let welcome::Outcome::Chosen(chosen) = choose(&mut menu, &ink) else {
         println!("{bar} {}Type claude, codex or pi here when you like, and say go.{}", ink.secondary, ink.reset);
         return Ok(ExitCode::SUCCESS);
     };
+    let Some(&chosen) = chosen.first() else { return Ok(ExitCode::SUCCESS) };
     let launch = welcome::launch(startable[chosen], &prompt).ok_or("its program is not found")?;
     println!("{bar} {}starting {}{}", ink.secondary, startable[chosen].profile.harness.title(), ink.reset);
     use std::os::unix::process::CommandExt;
@@ -230,16 +220,99 @@ fn welcome() -> Result<ExitCode, String> {
     Err(format!("could not start {}: {failed}", launch.program.display()))
 }
 
-/// A line the person typed after `› `; none when the terminal closed.
-fn answer() -> Option<String> {
-    use std::io::{BufRead, Write};
+/// Shows `menu` and takes keys until it ends: drawn in place, the terminal without its line
+/// editing or echo meanwhile, given back as it was however it ends. Not in a terminal, it ends
+/// cancelled.
+fn choose(menu: &mut oyez_core::welcome::Menu, ink: &Ink) -> oyez_core::welcome::Outcome {
+    use oyez_core::welcome::{Outcome, keys};
+    use std::io::{Read, Write};
+    let Some(_keys) = Keys::take() else {
+        // Never silent: what it could not ask is said.
+        eprintln!("oyez: welcome asks in a terminal: run it in one, or connect your agent in Settings \u{203a} Agents");
+        return Outcome::Cancelled;
+    };
+    let columns = window().0.max(1);
     let mut out = std::io::stdout();
-    let _ = write!(out, "\u{203a} ");
+    // Rows a line takes on screen: a long one wraps.
+    let rows = |line: &String| visible(line).chars().count().max(1).div_ceil(columns);
+    // Its question once; its rows and keys drawn again in place, `drawn` the screen rows they take.
+    for line in &menu.lines(ink, false)[..menu.question_len()] {
+        let _ = write!(out, "{line}\r\n");
+    }
+    let mut drawn = 0;
+    let mut draw = |menu: &oyez_core::welcome::Menu, ended: bool, out: &mut std::io::Stdout| {
+        let lines = menu.lines(ink, ended);
+        let body = &lines[menu.question_len()..];
+        if drawn > 0 {
+            let _ = write!(out, "\x1b[{drawn}A\r\x1b[J");
+        }
+        for line in body {
+            let _ = write!(out, "{line}\r\n");
+        }
+        drawn = body.iter().map(rows).sum();
+        let _ = out.flush();
+    };
+    let _ = write!(out, "\x1b[?25l");
+    draw(menu, false, &mut out);
+    let mut bytes = [0u8; 64];
+    let ended = loop {
+        let read = match std::io::stdin().read(&mut bytes) {
+            Ok(0) | Err(_) => break Outcome::Cancelled,
+            Ok(read) => read,
+        };
+        let outcome = keys(&bytes[..read]).into_iter().find_map(|key| menu.press(key));
+        if let Some(outcome) = outcome {
+            break outcome;
+        }
+        draw(menu, false, &mut out);
+    };
+    draw(menu, true, &mut out);
+    let _ = write!(out, "\x1b[?25h");
     let _ = out.flush();
-    let mut said = String::new();
-    match std::io::stdin().lock().read_line(&mut said) {
-        Ok(0) | Err(_) => None,
-        Ok(_) => Some(said),
+    ended
+}
+
+/// `line` without its colours: what takes room on screen.
+fn visible(line: &str) -> String {
+    let mut seen = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            chars.by_ref().find(|c| c.is_ascii_alphabetic());
+        } else {
+            seen.push(c);
+        }
+    }
+    seen
+}
+
+/// The terminal taking keys one at a time, unechoed (`stty`), for a menu: given back as it was
+/// when dropped.
+struct Keys {
+    saved: String,
+}
+
+impl Keys {
+    fn take() -> Option<Keys> {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            return None;
+        }
+        // Given the terminal: `output` alone hands `stty` no input, so nothing to read or set.
+        let stty = |args: &[&str]| {
+            let mut stty = std::process::Command::new("stty");
+            stty.args(args).stdin(std::process::Stdio::inherit());
+            stty.output().ok().filter(|done| done.status.success())
+        };
+        let saved = String::from_utf8(stty(&["-g"])?.stdout).ok()?.trim().to_string();
+        stty(&["-icanon", "-echo", "-isig", "min", "1", "time", "0"])?;
+        Some(Keys { saved })
+    }
+}
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("stty").arg(&self.saved).status();
     }
 }
 

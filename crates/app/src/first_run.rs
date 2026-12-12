@@ -121,10 +121,16 @@ impl FirstRun {
         self.error = None;
         cx.notify();
         let (settings_path, home) = (self.settings.clone(), self.home.is_some());
+        let support = self.home.as_deref().map(settings::support_dir);
         let work = cx.background_executor().spawn(async move {
             let root = job().map_err(|e| e.to_string())?;
             // This Mac remembers it; if it cannot, the vault still opens and the window says so.
-            let note = remember(settings_path.as_deref(), home, &root);
+            let remembered = remember(settings_path.as_deref(), home, &root);
+            // Made anew: what panes of a vault once at its path showed is not its own.
+            let forgot = support.and_then(|support| oyez_core::histories::forget_vault(&support, &root).err());
+            let forgot = forgot.map(|e| format!("panes' histories of a vault once here are kept still ({e})"));
+            let said: Vec<String> = remembered.into_iter().chain(forgot).collect();
+            let note = (!said.is_empty()).then(|| said.join(" \u{b7} "));
             Ok::<_, String>(VaultReady { root, note })
         });
         cx.spawn_in(window, async move |this, cx| {

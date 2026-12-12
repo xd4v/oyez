@@ -279,10 +279,11 @@ fn a_vault_set_up_by_an_agent_opens_on_its_first_task() {
     assert!(vault.is_taken(first_task::ID) && root.join(".git").is_dir(), "a vault, with its task");
     assert_eq!(windows::load(&root).unwrap(), [Location::Space(id.clone())], "the window opens on its space");
     let space = space_file::load(&root, &id).unwrap().expect("its space");
-    let file = space.panes.values().find(|pane| pane.task_file).expect("the task file");
-    assert!(file.preview, "read, not edited: the brief in its preview");
-    assert_eq!(space.layout.tabs().len(), 2, "beside a shell, where the agent is started");
-    let shell = space.panes.values().find(|pane| !pane.task_file).expect("the shell");
+    // Its shell alone, the task file closed (David, 12 December 2026: the welcome first; ⇧⌘E
+    // shows the brief).
+    assert_eq!(space.layout.tabs(), [PaneId(0)], "one pane: its shell");
+    let shell = &space.panes[&PaneId(0)];
+    assert!(!shell.task_file, "the task file closed at first");
     assert_eq!(shell.first.as_deref(), Some("welcome"), "which greets you first: oyez welcome");
 
     // Again (the vault there already): its task, as you left it, is opened, never written over.

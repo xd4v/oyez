@@ -1,8 +1,10 @@
 //! The first task's welcome (`oyez welcome`, `docs/plans/agent-onboarding.md`): under the banner,
-//! the agents on this Mac to connect, several at once, then the one to start on setting oyez up,
-//! the prompt it starts with shown before it is sent (David, 12 December 2026). Its decisions
-//! here; asking, connecting and starting are `oyez`'s.
+//! a menu of the agents on this Mac to connect, several at once, then one of the one to start on
+//! setting oyez up, the prompt it starts with shown before it is sent (David, 12 December 2026:
+//! "a multiselect menu"). Its decisions here, keys to lines; the terminal, connecting and starting
+//! are `oyez`'s.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::agents::Harness;
@@ -27,40 +29,217 @@ pub fn prompt(task_file: &Path) -> String {
     )
 }
 
-/// What the person said to which agents to connect, `offers` numbered from 1: the numbers named
-/// (`2 3`, `2,3`), all not yet connected (↵), or none (`n`). `Err` with how to say it.
-pub fn to_connect(said: &str, offers: &[Offer]) -> Result<Vec<usize>, String> {
-    let unconnected = |index: &usize| !offers[*index].connected;
-    let said = said.trim();
-    if said.is_empty() {
-        return Ok((0..offers.len()).filter(unconnected).collect());
-    }
-    if matches!(said, "n" | "no" | "none") {
-        return Ok(Vec::new());
-    }
-    let how = format!("say their numbers, 1 to {}: like 2 3; \u{21b5} for all, n for none", offers.len());
-    let mut chosen = Vec::new();
-    for word in said.split([' ', ',']).filter(|word| !word.is_empty()) {
-        match word.parse::<usize>() {
-            Ok(n) if (1..=offers.len()).contains(&n) => chosen.push(n - 1),
-            _ => return Err(how),
-        }
-    }
-    chosen.sort_unstable();
-    chosen.dedup();
-    Ok(chosen.into_iter().filter(unconnected).collect())
+/// A key, as the menus take them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Up,
+    Down,
+    /// Space: tick or untick.
+    Toggle,
+    Enter,
+    /// Escape, or Ctrl-C.
+    Cancel,
 }
 
-/// Which agent to start, of `count` numbered from 1: its index, or none (`n`). `Err` with how to
-/// say it.
-pub fn to_start(said: &str, count: usize) -> Result<Option<usize>, String> {
-    match said.trim() {
-        "" if count == 1 => Ok(Some(0)),
-        "n" | "no" | "none" => Ok(None),
-        said => match said.parse::<usize>() {
-            Ok(n) if (1..=count).contains(&n) => Ok(Some(n - 1)),
-            _ => Err(format!("say a number, 1 to {count}, or n to start one yourself")),
-        },
+/// The keys in `bytes`, as a terminal with no line editing sends them: arrows in either of their
+/// forms (`ESC [ A`, `ESC O A`), `k` and `j` too; an Escape alone is Cancel. The rest is ignored.
+pub fn keys(bytes: &[u8]) -> Vec<Key> {
+    let mut keys = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let key = match bytes[at] {
+            0x1b => match (bytes.get(at + 1), bytes.get(at + 2)) {
+                (Some(b'[' | b'O'), Some(last)) => {
+                    at += 2;
+                    match last {
+                        b'A' => Some(Key::Up),
+                        b'B' => Some(Key::Down),
+                        _ => None,
+                    }
+                }
+                _ => Some(Key::Cancel),
+            },
+            0x03 => Some(Key::Cancel),
+            b' ' => Some(Key::Toggle),
+            b'\r' | b'\n' => Some(Key::Enter),
+            b'k' => Some(Key::Up),
+            b'j' => Some(Key::Down),
+            _ => None,
+        };
+        keys.extend(key);
+        at += 1;
+    }
+    keys
+}
+
+/// How a menu ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The rows chosen, by their index in what it was made from: ticked in a menu of several,
+    /// the one under the cursor in a menu of one.
+    Chosen(Vec<usize>),
+    Cancelled,
+}
+
+/// A row of a menu: its words, and whether it can be chosen. One that cannot is ticked already
+/// (an agent connected) or left out (one not found).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    /// Its name, then what is said of it in the quiet tone.
+    name: String,
+    said: String,
+    ticked: bool,
+    choosable: bool,
+}
+
+/// A menu in a terminal: its question, its rows, where its cursor is and what is ticked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Menu {
+    /// Its question's lines, each in the quiet tone (`true`) or not.
+    question: Vec<(String, bool)>,
+    rows: Vec<Row>,
+    /// Several can be ticked (connecting), or one is chosen (starting).
+    several: bool,
+    cursor: usize,
+    ticked: BTreeSet<usize>,
+    hint: &'static str,
+}
+
+impl Menu {
+    /// The agents to connect: each offer a row, those connected ticked already, those not found
+    /// (`missing`) said; `home` to say folders with `~`.
+    pub fn connect(offers: &[Offer], missing: &[Harness], home: Option<&Path>) -> Menu {
+        let folder = |offer: &Offer| crate::paths::tilde(&offer.profile.folder, home);
+        let version = |offer: &Offer| match &offer.version {
+            Some(version) => format!("{} \u{b7} {version}", offer.profile.harness.name()),
+            None => offer.profile.harness.name().to_string(),
+        };
+        let titles = offers.iter().map(|offer| offer.profile.harness.title()).chain(missing.iter().map(|h| h.title()));
+        let title_width = titles.map(|title| title.chars().count()).max().unwrap_or(0);
+        let folder_width = offers.iter().map(|offer| folder(offer).chars().count()).max().unwrap_or(0);
+        let version_width = offers.iter().map(|offer| version(offer).chars().count()).max().unwrap_or(0);
+        let mut rows: Vec<Row> = offers
+            .iter()
+            .map(|offer| {
+                let said = match offer.connected {
+                    true => format!("{:folder_width$}  {:version_width$}  connected", folder(offer), version(offer)),
+                    false => format!("{:folder_width$}  {}", folder(offer), version(offer)),
+                };
+                let name = format!("{:title_width$}", offer.profile.harness.title());
+                Row { name, said, ticked: offer.connected, choosable: !offer.connected }
+            })
+            .collect();
+        rows.extend(missing.iter().map(|harness| Row {
+            name: String::new(),
+            said: format!("{:title_width$}  not found on your PATH", harness.title()),
+            ticked: false,
+            choosable: false,
+        }));
+        let question = vec![
+            ("Which agents do you use? Connected, an agent's dot follows it everywhere,".to_string(), true),
+            ("and it gets oyez's tools.".to_string(), true),
+        ];
+        Menu::of(
+            question,
+            rows,
+            true,
+            "\u{2191}\u{2193} move \u{b7} space tick \u{b7} \u{21b5} connect \u{b7} esc skip",
+        )
+    }
+
+    /// The agent to start, of `startable`, showing the `prompt` it starts with.
+    pub fn start(startable: &[&Offer], prompt: &str, home: Option<&Path>) -> Menu {
+        let title_width =
+            startable.iter().map(|offer| offer.profile.harness.title().chars().count()).max().unwrap_or(0);
+        let rows = startable
+            .iter()
+            .map(|offer| Row {
+                name: format!("{:title_width$}", offer.profile.harness.title()),
+                said: crate::paths::tilde(&offer.profile.folder, home),
+                ticked: false,
+                choosable: true,
+            })
+            .collect();
+        let question = vec![
+            ("Which agent sets this vault up? It starts with this prompt:".to_string(), true),
+            (format!("  {prompt}"), false),
+        ];
+        Menu::of(
+            question,
+            rows,
+            false,
+            "\u{2191}\u{2193} move \u{b7} \u{21b5} start \u{b7} esc none, I'll start one myself",
+        )
+    }
+
+    fn of(question: Vec<(String, bool)>, rows: Vec<Row>, several: bool, hint: &'static str) -> Menu {
+        let cursor = rows.iter().position(|row| row.choosable).unwrap_or(0);
+        Menu { question, rows, several, cursor, ticked: BTreeSet::new(), hint }
+    }
+
+    /// How many of its lines are its question, drawn once above its rows.
+    pub fn question_len(&self) -> usize {
+        self.question.len()
+    }
+
+    /// Whether a row can be chosen: else it is not asked.
+    pub fn asks(&self) -> bool {
+        self.rows.iter().any(|row| row.choosable)
+    }
+
+    /// Takes `key`: how the menu ended, if it did.
+    pub fn press(&mut self, key: Key) -> Option<Outcome> {
+        let choosable = |index: &usize| self.rows[*index].choosable;
+        match key {
+            Key::Up => self.cursor = (0..self.cursor).rev().find(choosable).unwrap_or(self.cursor),
+            Key::Down => self.cursor = (self.cursor + 1..self.rows.len()).find(choosable).unwrap_or(self.cursor),
+            Key::Toggle if self.several && self.rows.get(self.cursor).is_some_and(|row| row.choosable) => {
+                if !self.ticked.remove(&self.cursor) {
+                    self.ticked.insert(self.cursor);
+                }
+            }
+            Key::Toggle => {}
+            Key::Enter if self.several => return Some(Outcome::Chosen(self.ticked.iter().copied().collect())),
+            Key::Enter => return self.asks().then(|| Outcome::Chosen(vec![self.cursor])),
+            Key::Cancel => return Some(Outcome::Cancelled),
+        }
+        None
+    }
+
+    /// Its lines, each marked as oyez's (`ink`); `ended`, without its cursor and keys.
+    pub fn lines(&self, ink: &Ink, ended: bool) -> Vec<String> {
+        let Ink { automation, you, secondary, reset, .. } = ink;
+        let bar = format!("{automation}\u{258d}{reset}");
+        let mut lines: Vec<String> = self
+            .question
+            .iter()
+            .map(|(text, quiet)| match quiet {
+                true => format!("{bar} {secondary}{text}{reset}"),
+                false => format!("{bar} {text}"),
+            })
+            .collect();
+        for (index, row) in self.rows.iter().enumerate() {
+            let cursor = match !ended && index == self.cursor && row.choosable {
+                true => format!("{you}\u{203a}{reset}"),
+                false => " ".to_string(),
+            };
+            let tick = match (self.several, row.choosable || row.ticked) {
+                (false, _) => String::new(),
+                (true, false) => "    ".to_string(),
+                (true, true) if row.ticked || self.ticked.contains(&index) => "[x] ".to_string(),
+                (true, true) => "[ ] ".to_string(),
+            };
+            let line = match (row.choosable, row.name.is_empty()) {
+                (_, true) => format!("{bar} {cursor} {tick}{secondary}{}{reset}", row.said),
+                (true, false) => format!("{bar} {cursor} {tick}{}  {secondary}{}{reset}", row.name, row.said),
+                (false, false) => format!("{bar} {cursor} {secondary}{tick}{}  {}{reset}", row.name, row.said),
+            };
+            lines.push(line);
+        }
+        if !ended {
+            lines.push(format!("{bar} {secondary}{}{reset}", self.hint));
+        }
+        lines
     }
 }
 
@@ -80,74 +259,6 @@ pub fn launch(offer: &Offer, prompt: &str) -> Option<Launch> {
     let folder = profile.folder.to_string_lossy().into_owned();
     let env = profile.label().map(|_| (profile.harness.profile_var().to_string(), folder));
     Some(Launch { program, args: vec![prompt.to_string()], env: env.into_iter().collect() })
-}
-
-/// The lines that offer `offers` to connect, and say the agents not found (`missing`), each
-/// marked as oyez's (`ink`); `home` to say folders with `~`.
-pub fn offered(offers: &[Offer], missing: &[Harness], home: Option<&Path>, ink: &Ink) -> Vec<String> {
-    let Ink { automation, secondary, reset, .. } = ink;
-    let bar = format!("{automation}\u{258d}{reset}");
-    let folder = |offer: &Offer| crate::paths::tilde(&offer.profile.folder, home);
-    let version = |offer: &Offer| match &offer.version {
-        Some(version) => format!("{} \u{b7} {version}", offer.profile.harness.name()),
-        None => offer.profile.harness.name().to_string(),
-    };
-    let titles = offers.iter().map(|offer| offer.profile.harness.title()).chain(missing.iter().map(|h| h.title()));
-    let title_width = titles.map(|title| title.chars().count()).max().unwrap_or(0);
-    let folder_width = offers.iter().map(|offer| folder(offer).chars().count()).max().unwrap_or(0);
-    let version_width = offers.iter().map(|offer| version(offer).chars().count()).max().unwrap_or(0);
-    let mut lines = vec![format!(
-        "{bar} {secondary}Which agents do you use? Connected, an agent's dot follows it everywhere, and it gets oyez's tools.{reset}"
-    )];
-    for (n, offer) in offers.iter().enumerate() {
-        let title = offer.profile.harness.title();
-        let (folder, version) = (folder(offer), version(offer));
-        let mut row = format!("{bar}   {}  {title:title_width$}  {secondary}{folder:folder_width$}  ", n + 1);
-        if offer.connected {
-            row.push_str(&format!("{version:version_width$}  connected{reset}"));
-        } else {
-            row.push_str(&format!("{version}{reset}"));
-        }
-        lines.push(row);
-    }
-    for harness in missing {
-        lines.push(format!("{bar}      {secondary}{:title_width$}  not found on your PATH{reset}", harness.title()));
-    }
-    let unconnected: Vec<String> =
-        offers.iter().enumerate().filter(|(_, offer)| !offer.connected).map(|(n, _)| (n + 1).to_string()).collect();
-    let numbers = match unconnected.len() {
-        1 => format!("its number ({})", unconnected[0]),
-        _ => format!("their numbers ({})", unconnected.iter().take(2).cloned().collect::<Vec<_>>().join(" ")),
-    };
-    lines.push(format!("{bar} {secondary}connect: {numbers}, \u{21b5} all, n none{reset}"));
-    lines
-}
-
-/// The lines that ask which of `startable` to start, showing the `prompt` it starts with, as it is
-/// sent.
-pub fn start_question(startable: &[&Offer], prompt: &str, home: Option<&Path>, ink: &Ink) -> Vec<String> {
-    let Ink { automation, secondary, reset, .. } = ink;
-    let bar = format!("{automation}\u{258d}{reset}");
-    let title_width = startable.iter().map(|offer| offer.profile.harness.title().chars().count()).max().unwrap_or(0);
-    let mut lines = vec![
-        format!("{bar} {secondary}Which agent sets this vault up? It starts with this prompt:{reset}"),
-        format!("{bar}   {prompt}"),
-    ];
-    for (n, offer) in startable.iter().enumerate() {
-        let folder = crate::paths::tilde(&offer.profile.folder, home);
-        let title = offer.profile.harness.title();
-        lines.push(format!("{bar}   {}  {title:title_width$}  {secondary}{folder}{reset}", n + 1));
-    }
-    let numbers = match startable.len() {
-        1 => "\u{21b5} or 1 \u{b7} n none, I'll start it myself".to_string(),
-        count => {
-            let named: Vec<String> = (1..=count).map(|n| n.to_string()).collect();
-            let (last, rest) = named.split_last().expect("several");
-            format!("{} or {last} \u{b7} n none, I'll start one myself", rest.join(", "))
-        }
-    };
-    lines.push(format!("{bar} {secondary}{numbers}{reset}"));
-    lines
 }
 
 #[cfg(test)]
@@ -174,71 +285,79 @@ mod tests {
         ]
     }
 
+    fn home() -> Option<&'static Path> {
+        Some(Path::new("/Users/me"))
+    }
+
     #[test]
-    fn it_lists_each_profile_with_its_folder_and_version_and_says_what_is_missing() {
-        let lines = offered(&offers(), &[Harness::Codex], Some(Path::new("/Users/me")), &Ink::plain());
+    fn keys_are_read_as_a_terminal_sends_them() {
+        use Key::*;
+        assert_eq!(keys(b"\x1b[A\x1b[B\x1bOA\x1bOB"), [Up, Down, Up, Down], "arrows, either form");
+        assert_eq!(keys(b"kj"), [Up, Down]);
+        assert_eq!(keys(b" \r\n"), [Toggle, Enter, Enter]);
+        assert_eq!(keys(b"\x1b"), [Cancel], "an Escape alone");
+        assert_eq!(keys(b"\x03"), [Cancel], "Ctrl-C");
+        assert_eq!(keys(b"x\x7f\x1b[C"), [], "the rest ignored: no ^? printed, nothing done");
+    }
+
+    #[test]
+    fn the_agents_menu_ticks_several_and_connects_them() {
+        let mut menu = Menu::connect(&offers(), &[Harness::Codex], home());
+        assert!(menu.asks());
         assert_eq!(
-            lines,
+            menu.lines(&Ink::plain(), false),
             [
-                "\u{258d} Which agents do you use? Connected, an agent's dot follows it everywhere, and it gets oyez's tools.",
-                "\u{258d}   1  Claude Code  ~/.claude           claude \u{b7} 2.1.4  connected",
-                "\u{258d}   2  Claude Code  ~/.claude-personal  claude \u{b7} 2.1.4",
-                "\u{258d}   3  pi           ~/.pi/agent         pi \u{b7} 0.84.2",
-                "\u{258d}      Codex        not found on your PATH",
-                "\u{258d} connect: their numbers (2 3), \u{21b5} all, n none",
-            ]
+                "\u{258d} Which agents do you use? Connected, an agent's dot follows it everywhere,",
+                "\u{258d} and it gets oyez's tools.",
+                "\u{258d}   [x] Claude Code  ~/.claude           claude \u{b7} 2.1.4  connected",
+                "\u{258d} \u{203a} [ ] Claude Code  ~/.claude-personal  claude \u{b7} 2.1.4",
+                "\u{258d}   [ ] pi           ~/.pi/agent         pi \u{b7} 0.84.2",
+                "\u{258d}       Codex        not found on your PATH",
+                "\u{258d} \u{2191}\u{2193} move \u{b7} space tick \u{b7} \u{21b5} connect \u{b7} esc skip",
+            ],
+            "the cursor on the first not connected"
         );
+        assert_eq!(menu.press(Key::Toggle), None);
+        assert_eq!(menu.press(Key::Down), None);
+        assert_eq!(menu.press(Key::Toggle), None);
+        assert_eq!(menu.press(Key::Down), None, "the last it can be on: it stays");
+        assert_eq!(menu.press(Key::Up), None);
+        assert_eq!(menu.press(Key::Up), None, "never on one connected: it stays");
+        assert!(menu.lines(&Ink::plain(), false)[3].starts_with("\u{258d} \u{203a} [x] Claude Code"));
+        assert_eq!(menu.press(Key::Enter), Some(Outcome::Chosen(vec![1, 2])));
+        let ended = menu.lines(&Ink::plain(), true);
+        assert!(ended.iter().all(|line| !line.contains('\u{203a}') && !line.contains("move")), "{ended:?}");
     }
 
     #[test]
-    fn its_hint_names_the_numbers_of_those_not_connected() {
-        let mut offers = offers();
-        offers[1].connected = true;
-        let lines = offered(&offers, &[], None, &Ink::plain());
-        assert_eq!(lines.last().unwrap(), "\u{258d} connect: its number (3), \u{21b5} all, n none");
-        offers.push(offer(Harness::Codex, "/Users/me/.codex", false));
-        let lines = offered(&offers, &[], None, &Ink::plain());
-        assert_eq!(lines.last().unwrap(), "\u{258d} connect: their numbers (3 4), \u{21b5} all, n none");
+    fn untick_or_leave_it() {
+        let mut menu = Menu::connect(&offers(), &[], home());
+        menu.press(Key::Toggle);
+        menu.press(Key::Toggle);
+        assert_eq!(menu.press(Key::Enter), Some(Outcome::Chosen(vec![])), "none ticked: none connected");
+        assert_eq!(Menu::connect(&offers(), &[], home()).press(Key::Cancel), Some(Outcome::Cancelled));
+        let all_connected = [offer(Harness::Claude, "/Users/me/.claude", true)];
+        assert!(!Menu::connect(&all_connected, &[], home()).asks(), "nothing to ask");
     }
 
     #[test]
-    fn several_are_connected_at_once_or_all_or_none() {
+    fn the_start_menu_shows_the_prompt_and_starts_the_one_chosen() {
         let offers = offers();
-        assert_eq!(to_connect("2 3", &offers), Ok(vec![1, 2]));
-        assert_eq!(to_connect(" 3,2 ", &offers), Ok(vec![1, 2]), "in their order, once each");
-        assert_eq!(to_connect("", &offers), Ok(vec![1, 2]), "all those not connected yet");
-        assert_eq!(to_connect("n", &offers), Ok(vec![]));
-        assert_eq!(to_connect("1", &offers), Ok(vec![]), "connected already: nothing to do");
-        assert!(to_connect("4", &offers).unwrap_err().contains("1 to 3"), "a number not offered");
-        assert!(to_connect("pi", &offers).is_err(), "said as numbers");
-    }
-
-    #[test]
-    fn it_asks_which_to_start_showing_the_prompt_as_it_is_sent() {
-        let offers = offers();
-        let startable: Vec<&Offer> = vec![&offers[0], &offers[2]];
-        let lines = start_question(&startable, "Set oyez up with me.", Some(Path::new("/Users/me")), &Ink::plain());
+        let mut menu = Menu::start(&[&offers[0], &offers[2]], "Set oyez up with me.", home());
         assert_eq!(
-            lines,
+            menu.lines(&Ink::plain(), false),
             [
                 "\u{258d} Which agent sets this vault up? It starts with this prompt:",
                 "\u{258d}   Set oyez up with me.",
-                "\u{258d}   1  Claude Code  ~/.claude",
-                "\u{258d}   2  pi           ~/.pi/agent",
-                "\u{258d} 1 or 2 \u{b7} n none, I'll start one myself",
+                "\u{258d} \u{203a} Claude Code  ~/.claude",
+                "\u{258d}   pi           ~/.pi/agent",
+                "\u{258d} \u{2191}\u{2193} move \u{b7} \u{21b5} start \u{b7} esc none, I'll start one myself",
             ]
         );
-        let one = start_question(&startable[..1], "go", None, &Ink::plain());
-        assert_eq!(one.last().unwrap(), "\u{258d} \u{21b5} or 1 \u{b7} n none, I'll start it myself");
-    }
-
-    #[test]
-    fn one_is_started_or_none() {
-        assert_eq!(to_start("2", 3), Ok(Some(1)));
-        assert_eq!(to_start("n", 3), Ok(None));
-        assert_eq!(to_start("", 1), Ok(Some(0)), "\u{21b5} with one to start: that one");
-        assert!(to_start("", 2).is_err(), "with several, a number");
-        assert!(to_start("4", 3).is_err());
+        assert_eq!(menu.press(Key::Toggle), None, "one is chosen: no ticks");
+        menu.press(Key::Down);
+        assert_eq!(menu.press(Key::Enter), Some(Outcome::Chosen(vec![1])));
+        assert_eq!(Menu::start(&[&offers[0]], "go", home()).press(Key::Cancel), Some(Outcome::Cancelled));
     }
 
     #[test]

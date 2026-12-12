@@ -38,7 +38,7 @@ pub mod colour {
     /// Lime: only where an agent is working.
     pub const AGENT: Rgba = hex(0xC9FF3B);
     /// Blue: only where you can act.
-    pub const YOU: Rgba = hex(0x7C9CFF);
+    pub const YOU: Rgba = hex(oyez_core::ink::YOU);
     pub const YOU_HOVER: Rgba = hex(0xA3B8FF);
     /// Coral: only for what failed. Text and dots, never fills.
     pub const FAILED: Rgba = hex(oyez_core::ink::FAILED);
