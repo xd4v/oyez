@@ -129,8 +129,7 @@ fn welcome() -> Result<ExitCode, String> {
     use oyez_core::connect::{self, Hooked};
     use oyez_core::welcome::{self, Offer};
     let ink = ink();
-    println!("{}", welcome::rerun(&ink));
-    for line in banner() {
+    for line in welcome::opening(&banner(), &ink) {
         println!("{line}");
     }
     let bar = format!("{}\u{258d}{}", ink.automation, ink.reset);
@@ -158,7 +157,6 @@ fn welcome() -> Result<ExitCode, String> {
         .filter(|agent| agent.program.is_none() && !offers.iter().any(|offer| offer.profile.harness == agent.harness))
         .map(|agent| agent.harness)
         .collect();
-    println!();
     if offers.is_empty() {
         println!(
             "{bar} {}No agent found on this Mac: oyez looked for claude, pi and codex on your PATH.{}",

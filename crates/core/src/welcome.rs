@@ -26,8 +26,23 @@ pub fn prompt(task_file: &Path) -> String {
     format!("Set oyez up. See {}: read the brief, ask me what the brief asks, and follow it.", task_file.display())
 }
 
-/// The line said first, above the banner: how to have the welcome again.
-pub fn rerun(ink: &Ink) -> String {
+/// What the welcome opens with: a line of room, the banner (`header`, as `banner::header` gives
+/// it), then how to have the welcome again, room before and after it, the first question below.
+pub fn opening(header: &[String], ink: &Ink) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    if !header.is_empty() {
+        // Its own blank line last is the room before the sentence.
+        lines.extend(header.iter().cloned());
+        if header.last().is_some_and(|line| !line.is_empty()) {
+            lines.push(String::new());
+        }
+    }
+    lines.extend([rerun(ink), String::new()]);
+    lines
+}
+
+/// How to have the welcome again.
+fn rerun(ink: &Ink) -> String {
     let Ink { automation, secondary, reset, .. } = ink;
     format!(
         "{automation}\u{258d}{reset} {secondary}You can re-run this setup using{reset} oyez welcome{secondary}.{reset}"
@@ -289,8 +304,15 @@ mod tests {
     }
 
     #[test]
-    fn it_says_first_how_to_run_it_again() {
-        assert_eq!(rerun(&Ink::plain()), "\u{258d} You can re-run this setup using oyez welcome.");
+    fn it_opens_with_room_around_the_banner_and_how_to_run_it_again() {
+        // The banner as `banner::header` gives it, its close and a blank line last.
+        let header = ["BOX".to_string(), "HEADLINE".to_string(), "CLOSE".to_string(), String::new()];
+        assert_eq!(
+            opening(&header, &Ink::plain()),
+            ["", "BOX", "HEADLINE", "CLOSE", "", "\u{258d} You can re-run this setup using oyez welcome.", "",],
+            "a line before the banner, and before and after the sentence (David, 12 December 2026)"
+        );
+        assert_eq!(opening(&[], &Ink::plain()).len(), 3, "no banner (not a terminal): the sentence, room around it");
     }
 
     #[test]
