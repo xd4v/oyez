@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::protocol::Request;
+use crate::protocol::{Refusal, Request};
 use crate::space::PaneId;
 use crate::task::TaskId;
 
@@ -95,11 +95,11 @@ impl Origin {
     }
 }
 
-/// Whether a request types, runs, opens or closes something: answered only from inside oyez.
-/// Reading a pane, waiting on one, an agent's state and what it wrote are answered to any caller
-/// of this user; starting a space is decided where its space is known (`OpenSpace` lists an open
-/// one to anyone).
-pub fn acts(request: &Request) -> bool {
+/// Whether a request is answered only from inside oyez: it types, runs, opens or closes
+/// something, or says an edit is an agent's (committed under its name). Reading a pane, waiting on
+/// one and an agent's state are answered to any caller of this user; starting a space is decided
+/// where its space is known (`OpenSpace` lists an open one to anyone).
+pub fn needs_proof(request: &Request) -> bool {
     matches!(
         request,
         Request::Run { .. }
@@ -107,20 +107,28 @@ pub fn acts(request: &Request) -> bool {
             | Request::ClosePane { .. }
             | Request::OpenFile { .. }
             | Request::Send { .. }
+            | Request::Wrote { .. }
     )
 }
 
 /// Makes a request from `origin` (none: outside oyez) to the vault at `vault` the origin's: its
-/// caller the origin's pane, never the one it named.
-pub fn place(request: &mut Request, origin: Option<&Origin>, vault: &Path) {
+/// caller the origin's pane, never the one it named. An edit is an agent's only from that task's
+/// pane: from anywhere else, refused.
+pub fn place(request: &mut Request, origin: Option<&Origin>, vault: &Path) -> Result<(), Refusal> {
+    let pane_in = |task: &TaskId| origin.and_then(|origin| origin.pane_in(vault, task));
     match request {
         Request::Run { task, caller, .. }
         | Request::ReadPane { task, caller, .. }
         | Request::OpenPane { task, caller, .. }
         | Request::ClosePane { task, caller, .. }
-        | Request::OpenFile { task, caller, .. } => *caller = origin.and_then(|origin| origin.pane_in(vault, task)),
+        | Request::OpenFile { task, caller, .. } => *caller = pane_in(task),
+        Request::Wrote { task, pane, .. } => {
+            *pane = pane_in(task)
+                .ok_or_else(|| Refusal::failed(format!("only an agent in a pane of {task} writes as one")))?
+        }
         _ => {}
     }
+    Ok(())
 }
 
 /// The secrets handed out and not yet taken back, shared by the app's UI, which hands them out,
@@ -209,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn what_types_runs_opens_or_closes_acts_and_reading_or_waiting_does_not() {
+    fn what_types_runs_opens_closes_or_writes_as_an_agent_needs_proof_and_reading_or_waiting_does_not() {
         let t = || task("fix-auth");
         let acting = [
             Request::Run { task: t(), caller: None, pane: None, command: "ls".into(), name: None, now: false },
@@ -217,16 +225,16 @@ mod tests {
             Request::ClosePane { task: t(), caller: None, pane: PaneId(2) },
             Request::OpenFile { task: t(), caller: None, path: "/a".into(), line: None },
             Request::Send { task: t(), text: "hi".into() },
+            Request::Wrote { task: t(), pane: PaneId(2), path: "a.md".into() },
         ];
-        assert!(acting.iter().all(acts));
+        assert!(acting.iter().all(needs_proof));
         let open = [
             Request::Ping,
             Request::ReadPane { task: t(), caller: None, pane: None, lines: 5 },
             Request::WaitForExit { task: t(), pane: PaneId(2), seconds: 5 },
             Request::OpenSpace { task: t() },
-            Request::Wrote { task: t(), pane: PaneId(2), path: "a.md".into() },
         ];
-        assert!(!open.iter().any(acts));
+        assert!(!open.iter().any(needs_proof));
     }
 
     #[test]
@@ -245,7 +253,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         let placed = |mut request: Request, origin: Option<&Origin>| {
-            place(&mut request, origin, vault);
+            place(&mut request, origin, vault).unwrap();
             request
         };
         let from = |origin: Option<&Origin>| caller_of(placed(run(Some(3)), origin));
@@ -260,5 +268,19 @@ mod tests {
         let read = placed(read, Some(&pane("/v", "fix-auth", 1)));
         assert!(matches!(read, Request::ReadPane { caller: Some(PaneId(1)), .. }), "{read:?}");
         assert_eq!(placed(Request::Ping, None), Request::Ping);
+    }
+
+    #[test]
+    fn an_edit_is_an_agent_s_only_from_its_own_pane() {
+        let vault = Path::new("/v");
+        let wrote = || Request::Wrote { task: task("fix-auth"), pane: PaneId(3), path: "a.md".into() };
+        let mut from_its_pane = wrote();
+        assert_eq!(place(&mut from_its_pane, Some(&pane("/v", "fix-auth", 1)), vault), Ok(()));
+        assert!(matches!(from_its_pane, Request::Wrote { pane: PaneId(1), .. }), "its own, not 3: {from_its_pane:?}");
+        let hook = Origin { vault: Some("/v".into()), task: Some(task("fix-auth")), pane: None };
+        for origin in [hook, pane("/v", "other", 1), pane("/w", "fix-auth", 1)] {
+            let refused = place(&mut wrote(), Some(&origin), vault).unwrap_err();
+            assert!(refused.message.contains("pane"), "{origin:?}: {}", refused.message);
+        }
     }
 }

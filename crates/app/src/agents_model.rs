@@ -206,7 +206,10 @@ pub fn serve(socket: &AppSocket, cx: &mut App) {
                     }
                 };
                 // Its caller the pane its secret is, in this vault.
-                asked.place(&root);
+                if let Err(refused) = asked.place(&root) {
+                    asked.answer(Err(refused));
+                    continue;
+                }
                 match asked.request() {
                     Request::Status { .. } | Request::Ping | Request::Wrote { .. } => {
                         agents.update(cx, |agents, cx| {

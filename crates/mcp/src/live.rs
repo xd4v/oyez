@@ -37,8 +37,8 @@ impl App {
 const NOT_PASSED: &str = "oyez cannot tell this agent runs in its pane: its connection to oyez is out of date. Reconnect it in Settings \u{203a} Agents, then start it again";
 
 /// Tells the running app the agent wrote `path` of the vault at `root`, so its commit is the
-/// agent's (decisions.md §12). Without the app, or without its task or pane, nothing is said: the
-/// edit is committed all the same, as yours.
+/// agent's (decisions.md §12). Without the app, or without its task, pane or secret (the app then
+/// refuses it), nothing is said: the edit is committed all the same, as yours.
 pub fn wrote(app: Option<&App>, here: Option<&str>, root: &std::path::Path, path: &std::path::Path) {
     let (Some(app), Some(task)) = (app, here.and_then(|here| TaskId::parse(here).ok())) else { return };
     let (Some(pane), Ok(path)) = (app.pane, path.strip_prefix(root)) else { return };

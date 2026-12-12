@@ -135,9 +135,9 @@ impl Asked {
     }
 
     /// The request as asked of the vault at `vault`: its caller the pane its secret is, never the
-    /// one it named (`callers::place`).
-    pub fn place(&mut self, vault: &Path) {
-        callers::place(&mut self.request, self.origin.as_ref(), vault);
+    /// one it named (`callers::place`); refused when it cannot be the origin's.
+    pub fn place(&mut self, vault: &Path) -> Result<(), Refusal> {
+        callers::place(&mut self.request, self.origin.as_ref(), vault)
     }
 
     pub fn vault(&self) -> Option<&std::path::Path> {
@@ -228,7 +228,7 @@ fn answer(sent: Sent, inbox: &Inbox, callers: &Callers) -> Response {
     let origin = secret.and_then(|secret| callers.origin(&secret));
     match request {
         Request::Ping => Ok(Reply::Pong { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id() }),
-        request if origin.is_none() && callers::acts(&request) => Err(Refusal::failed(callers::OUTSIDE)),
+        request if origin.is_none() && callers::needs_proof(&request) => Err(Refusal::failed(callers::OUTSIDE)),
         request => {
             let request_waits = waits(&request);
             let (reply, answered) = mpsc::sync_channel(1);
