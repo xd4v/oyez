@@ -21,6 +21,13 @@ pub struct Machine {
     pub found_in: Option<PathBuf>,
 }
 
+/// Your login shell and what it is given before a command (`-l -c`), so the command has your
+/// `PATH`: what hooks run in, and Homebrew when oyez updates.
+pub fn login_shell() -> Vec<String> {
+    let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
+    vec![shell, "-l".into(), "-c".into()]
+}
+
 impl Machine {
     /// This machine's, for the vault at `vault`.
     pub fn here(vault: &Path) -> Machine {
@@ -32,11 +39,10 @@ impl Machine {
             Some(home) => crate::settings::support_dir(home),
             None => vault.join(crate::state::STATE_DIR),
         };
-        let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
         Machine {
             work,
             clones: support.join("repos.json"),
-            hooks_shell: vec![shell, "-l".into(), "-c".into()],
+            hooks_shell: login_shell(),
             hook_defaults: support.join("hooks.yml"),
             found_in: home,
         }

@@ -4,6 +4,8 @@
 
 use std::fmt;
 use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
 
 use crate::json::Json;
 
@@ -52,6 +54,65 @@ pub struct Release {
     pub headline: String,
     /// Its page on the site, always under `SITE`.
     pub notes: String,
+}
+
+/// The public halves of the feed's keys (ECDSA P-256, uncompressed points, base64), made on 13
+/// December 2026: the main one, whose private half signs every feed, then the spare, kept only in
+/// the encrypted backup to take over if the main one is lost or leaks. A feed either verifies is
+/// read. Never removed while a copy in use may trust it.
+pub const FEED_KEYS: &[&str] = &[
+    "BNjqsK+hRzd9fClM6uGUY9J9pLGoWa9NlLQKEiuvNVfNwdIkvZU06jAbfQu1CmxvlKBQpaECP3yq3LSbIWqim+0=",
+    "BNBgy2p7MOPy69i1eIFNvgsQJTbfeySOpt/gVUe/Q7B1ZNfQpAhylg6Ru3vlmqYgGhze/lB3lZmBUSPVRpSOZp0=",
+];
+
+/// Where every copy asks what is out, for as long as it is in use: never moved.
+pub const FEED: &str = "https://oyez.sh/releases/latest.txt";
+
+/// The bundle identifier of a release (M6.1, `docs/plans/signing-and-release.md`): only a
+/// release checks on its own; a development bundle or `cargo run` checks when asked.
+pub const RELEASE_IDENTIFIER: &str = "sh.oyez.app";
+
+/// How long after launch a release first checks on its own, then how often it checks again.
+pub const CHECK_AFTER_LAUNCH: Duration = Duration::from_secs(60);
+pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The longest Homebrew is given to update oyez: past it, stopped and said.
+pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Fetches the feed with the system's `curl`, as `oyez/<running>`: HTTPS only, never prompting,
+/// bounded in time and size. Why not, as curl says it.
+pub fn fetch(running: &str) -> Result<String, String> {
+    let ran = crate::process::output(
+        Command::new("/usr/bin/curl")
+            .args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https"])
+            .args(["--max-time", "20", "--max-filesize", &MAX_FEED.to_string()])
+            .args(["--user-agent", &format!("oyez/{running}"), FEED]),
+    )
+    .map_err(|e| format!("cannot run curl: {e}"))?;
+    if !ran.status.success() {
+        let said = String::from_utf8_lossy(&ran.stderr);
+        return Err(said.lines().next().unwrap_or("curl failed").trim_start_matches("curl: ").trim().to_string());
+    }
+    String::from_utf8(ran.stdout).map_err(|_| "the feed is not text".to_string())
+}
+
+/// Runs Homebrew's upgrade of oyez in `login_shell` (`machine::login_shell`), never prompting,
+/// its tap refreshed first so a release just out is seen; `Err` is what the status bar says.
+/// Never quits oyez: the cask has no `uninstall quit:`.
+pub fn upgrade(login_shell: &[String]) -> Result<(), String> {
+    let (shell, given) = login_shell.split_first().ok_or("oyez could not update: no shell to run Homebrew in")?;
+    let mut command = Command::new(shell);
+    command.args(given).arg(BREW_UPGRADE).env("HOMEBREW_AUTO_UPDATE_SECS", "0").env("HOMEBREW_NO_ENV_HINTS", "1");
+    match crate::process::output_within(command, UPGRADE_TIMEOUT) {
+        Ok(Some(ran)) if ran.status.success() => Ok(()),
+        Ok(Some(ran)) => {
+            let mut said = String::from_utf8_lossy(&ran.stdout).into_owned();
+            said.push_str(&String::from_utf8_lossy(&ran.stderr));
+            Err(failed_said(&said))
+        }
+        Ok(None) => Err("oyez could not update: Homebrew took more than 10 minutes".to_string()),
+        Err(e) => Err(format!("oyez could not update: cannot run {shell}: {e}")),
+    }
 }
 
 /// The most of a feed read, in bytes: a release is a line, and a fetch stops past this.
@@ -139,13 +200,16 @@ pub fn installed(exists: impl Fn(&Path) -> bool) -> Installed {
     }
 }
 
+/// What updates a copy Homebrew keeps.
+const BREW_UPGRADE: &str = "brew upgrade --cask oyez";
+
 /// Where Homebrew keeps oyez's cask, on Apple silicon and on Intel.
 const CASKROOMS: [&str; 2] = ["/opt/homebrew/Caskroom/oyez", "/usr/local/Caskroom/oyez"];
 
 impl Installed {
     pub fn update(self) -> Update {
         match self {
-            Installed::Homebrew => Update::Run("brew upgrade --cask oyez"),
+            Installed::Homebrew => Update::Run(BREW_UPGRADE),
             Installed::Download => Update::Open("https://github.com/xd4v/oyez/releases/latest"),
         }
     }
@@ -162,6 +226,23 @@ pub fn failed_said(output: &str) -> String {
         Some(line) => format!("oyez could not update: {line}"),
         None => "oyez could not update".to_string(),
     }
+}
+
+/// The version in a bundle's `Info.plist`, as written: what is on disk now, whatever runs.
+pub fn bundle_version(plist: &str) -> Option<Version> {
+    let (_, after) = plist.split_once("<key>CFBundleShortVersionString</key>")?;
+    let value = after.trim_start().strip_prefix("<string>")?.split_once("</string>")?.0;
+    Version::parse(value.trim())
+}
+
+/// The status bar once Homebrew put the new oyez in place.
+pub fn installed_said(version: Version) -> String {
+    format!("oyez {} installed, from your next launch", version.said())
+}
+
+/// The status bar when Homebrew ran but had nothing newer: its tap not yet told of the release.
+pub fn not_yet_said(version: Version) -> String {
+    format!("Homebrew has no oyez {} yet: try again later", version.said())
 }
 
 /// The feed (`releases/latest.txt`): the release on its first line, as JSON, and the signature
@@ -369,6 +450,30 @@ mod tests {
         let output = "==> Upgrading oyez\nError: Download failed on Cask 'oyez'\n\n";
         assert_eq!(failed_said(output), "oyez could not update: Error: Download failed on Cask 'oyez'");
         assert_eq!(failed_said(""), "oyez could not update");
+    }
+
+    #[test]
+    fn the_app_trusts_two_feed_keys_each_a_p256_point() {
+        assert_eq!(FEED_KEYS.len(), 2, "the main key and the spare");
+        for key in FEED_KEYS {
+            let point = crate::base64::decode(key.as_bytes()).unwrap();
+            assert_eq!((point.len(), point[0]), (65, 0x04), "an uncompressed P-256 point: {key}");
+        }
+        assert_ne!(FEED_KEYS[0], FEED_KEYS[1]);
+    }
+
+    #[test]
+    fn a_bundles_version_is_read_from_its_info_plist() {
+        let plist = "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleName</key>\n\t<string>oyez</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>0.4.0</string>\n</dict>\n</plist>\n";
+        assert_eq!(bundle_version(plist), Some(version("0.4.0")));
+        assert_eq!(bundle_version("<dict><key>CFBundleName</key><string>oyez</string></dict>"), None);
+        assert_eq!(bundle_version("<key>CFBundleShortVersionString</key><string>0.4</string>"), None);
+    }
+
+    #[test]
+    fn after_homebrew_ran_oyez_says_whether_the_new_one_is_there() {
+        assert_eq!(installed_said(version("0.4.0")), "oyez 0.4 installed, from your next launch");
+        assert_eq!(not_yet_said(version("0.4.0")), "Homebrew has no oyez 0.4 yet: try again later");
     }
 
     #[test]
