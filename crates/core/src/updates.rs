@@ -82,18 +82,20 @@ pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Fetches the feed with the system's `curl`, as `oyez/<running>`: HTTPS only, never prompting,
 /// bounded in time and size. Why not, as curl says it.
 pub fn fetch(running: &str) -> Result<String, String> {
-    let ran = crate::process::output(
-        Command::new("/usr/bin/curl")
-            .args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https"])
-            .args(["--max-time", "20", "--max-filesize", &MAX_FEED.to_string()])
-            .args(["--user-agent", &format!("oyez/{running}"), FEED]),
-    )
-    .map_err(|e| format!("cannot run curl: {e}"))?;
-    if !ran.status.success() {
-        let said = String::from_utf8_lossy(&ran.stderr);
-        return Err(said.lines().next().unwrap_or("curl failed").trim_start_matches("curl: ").trim().to_string());
-    }
-    String::from_utf8(ran.stdout).map_err(|_| "the feed is not text".to_string())
+    let fetched = crate::process::curl(&[
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        "20",
+        "--max-filesize",
+        &MAX_FEED.to_string(),
+        "--user-agent",
+        &format!("oyez/{running}"),
+        FEED,
+    ])?;
+    String::from_utf8(fetched).map_err(|_| "the feed is not text".to_string())
 }
 
 /// Runs Homebrew's upgrade of oyez in `login_shell` (`machine::login_shell`), never prompting,
@@ -103,7 +105,7 @@ pub fn upgrade(login_shell: &[String]) -> Result<(), String> {
     let (shell, given) = login_shell.split_first().ok_or("oyez could not update: no shell to run Homebrew in")?;
     let mut command = Command::new(shell);
     command.args(given).arg(BREW_UPGRADE).env("HOMEBREW_AUTO_UPDATE_SECS", "0").env("HOMEBREW_NO_ENV_HINTS", "1");
-    match crate::process::output_within(command, UPGRADE_TIMEOUT) {
+    match crate::process::output_within_group(command, UPGRADE_TIMEOUT) {
         Ok(Some(ran)) if ran.status.success() => Ok(()),
         Ok(Some(ran)) => {
             let mut said = String::from_utf8_lossy(&ran.stdout).into_owned();
@@ -163,7 +165,7 @@ impl Checked {
     pub fn said(&self, asked: bool) -> Option<String> {
         let feed = "oyez\u{2019}s update feed";
         match self {
-            Checked::Out(release) => Some(format!("oyez {} is out", release.version.said())),
+            Checked::Out(release) => Some(out_said(release.version)),
             Checked::UpToDate => asked.then(|| "oyez is up to date".to_string()),
             Checked::Unreachable(why) => asked.then(|| format!("could not check for updates: {why}")),
             Checked::Refused(Refused::NotVerified) => Some(format!("{feed} did not verify, ignored")),
@@ -213,6 +215,11 @@ impl Installed {
             Installed::Download => Update::Open("https://github.com/xd4v/oyez/releases/latest"),
         }
     }
+}
+
+/// The status bar when a newer release is out, before its *update*.
+pub fn out_said(version: Version) -> String {
+    format!("oyez {} is out", version.said())
 }
 
 /// The status bar while Homebrew updates oyez.
@@ -425,6 +432,11 @@ mod tests {
             Checked::Refused(Refused::LinksAway).said(false).as_deref(),
             Some("oyez\u{2019}s update feed links away from oyez.sh, ignored")
         );
+    }
+
+    #[test]
+    fn a_release_out_is_said_by_its_short_version() {
+        assert_eq!(out_said(version("0.4.0")), "oyez 0.4 is out");
     }
 
     #[test]

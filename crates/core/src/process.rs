@@ -32,12 +32,26 @@ pub fn output_within(command: Command, timeout: Duration) -> std::io::Result<Opt
     output_given(command, None, timeout)
 }
 
+/// As `output_within`, `command` in a process group of its own, stopped whole past `timeout`:
+/// what it started goes with it (Homebrew's own programs, when oyez updates).
+pub fn output_within_group(mut command: Command, timeout: Duration) -> std::io::Result<Option<Output>> {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+    run_within(command, None, timeout, true)
+}
+
 /// `output_within`, `input` written to the program as it runs (on a thread of its own, so a
 /// program that answers as it reads never waits on us).
-pub fn output_given(
+pub fn output_given(command: Command, input: Option<Vec<u8>>, timeout: Duration) -> std::io::Result<Option<Output>> {
+    run_within(command, input, timeout, false)
+}
+
+/// `output_given`; past `timeout`, the program stopped, or its whole group when it leads one.
+fn run_within(
     mut command: Command,
     input: Option<Vec<u8>>,
     timeout: Duration,
+    group: bool,
 ) -> std::io::Result<Option<Output>> {
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
     let mut child = spawn(command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
@@ -56,15 +70,73 @@ pub fn output_given(
     match receive.recv_timeout(timeout) {
         Ok(output) => output.map(Some),
         Err(_) => {
-            let _ = output(Command::new("kill").arg(id.to_string()));
+            let target = if group { format!("-{id}") } else { id.to_string() };
+            let _ = output(Command::new("kill").args(["--", &target]));
             Ok(None)
         }
+    }
+}
+
+/// Runs the system's `curl` with `args` after its usual ones (fail on an HTTP error, say only
+/// errors, follow redirects), never prompting: what it wrote, or why not as `curl_said` says.
+pub fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
+    let ran =
+        output(Command::new("/usr/bin/curl").args(["--fail", "--silent", "--show-error", "--location"]).args(args))
+            .map_err(|e| format!("cannot run curl: {e}"))?;
+    match ran.status.success() {
+        true => Ok(ran.stdout),
+        false => Err(curl_said(&String::from_utf8_lossy(&ran.stderr))),
+    }
+}
+
+/// Why curl failed, in its own words without its name and number:
+/// `curl: (6) Could not resolve host: oyez.sh` says `Could not resolve host: oyez.sh`.
+pub fn curl_said(stderr: &str) -> String {
+    let line = stderr.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    let line = line.strip_prefix("curl: ").unwrap_or(line);
+    let line = match line.strip_prefix('(').and_then(|rest| rest.split_once(") ")) {
+        Some((code, rest)) if code.bytes().all(|byte| byte.is_ascii_digit()) => rest,
+        _ => line,
+    };
+    match line {
+        "" => "curl failed".to_string(),
+        line => line.to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_past_its_time_is_stopped_with_all_it_started() {
+        let dir = std::env::temp_dir().join(format!("oyez-group-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid = dir.join("pid");
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg(format!("sleep 30 & echo $! > {}; wait", pid.display()));
+        let ran = output_within_group(command, Duration::from_millis(300)).unwrap();
+        assert!(ran.is_none(), "past its time");
+        let started = std::fs::read_to_string(&pid).unwrap().trim().to_string();
+        let alive = || output(Command::new("kill").args(["-0", &started])).is_ok_and(|ran| ran.status.success());
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "what it started is stopped too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn curl_says_why_in_its_own_words() {
+        assert_eq!(curl_said("curl: (6) Could not resolve host: oyez.sh\n"), "Could not resolve host: oyez.sh");
+        assert_eq!(
+            curl_said("curl: (22) The requested URL returned error: 404\nmore\n"),
+            "The requested URL returned error: 404"
+        );
+        assert_eq!(curl_said("something else"), "something else");
+        assert_eq!(curl_said(""), "curl failed");
+    }
 
     #[test]
     fn a_child_starts_only_while_no_other_is_starting() {

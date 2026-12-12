@@ -67,18 +67,19 @@ pub fn load(
 /// written beside it, then moved into place, so a picture is never read half written.
 pub fn fetch(url: &str, to: &Path) -> Result<(), String> {
     let partial = to.with_extension("part");
-    let ran = crate::process::output(
-        std::process::Command::new("/usr/bin/curl")
-            .args(["--fail", "--silent", "--show-error", "--location", "--max-time", "15"])
-            .args(["--max-filesize", &MAX_BYTES.to_string(), "--output"])
-            .arg(&partial)
-            .arg(url),
-    )
-    .map_err(|e| format!("cannot run curl: {e}"))?;
-    if !ran.status.success() {
+    let partial_arg = partial.to_string_lossy();
+    let fetched = crate::process::curl(&[
+        "--max-time",
+        "15",
+        "--max-filesize",
+        &MAX_BYTES.to_string(),
+        "--output",
+        &partial_arg,
+        url,
+    ]);
+    if let Err(why) = fetched {
         let _ = std::fs::remove_file(&partial);
-        let said = String::from_utf8_lossy(&ran.stderr);
-        return Err(said.lines().next().unwrap_or("curl failed").trim().to_string());
+        return Err(why);
     }
     std::fs::rename(&partial, to).map_err(|e| e.to_string())
 }
