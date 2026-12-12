@@ -28,7 +28,10 @@ sentence case.
    along its normal, corners kept square), then scaled back into Archivo's box: thickening only up
    and down flattened their diagonal spines and narrow bays into slots and points and squeezed
    their small counters into lenses; an offset keeps Archivo's curves. $'s bar
-   stops at its S, above and below, as Archivo 900 draws it, rather than crossing its bays. Small
+   stops at its S, above and below, as Archivo 900 draws it, rather than crossing its bays. B, P,
+   R, D, Ð and Þ are thickened as the rest, but their counters are Archivo's own, squashed to the
+   height thickening leaves (`ROUND_COUNTERS`): swept, a counter's round end came to a point, and
+   B's waist to a long sliver; now they end round and B's waist is a short notch, as Archivo's. Small
    forms (superiors, the fractions' figures, ª º ™) grow in proportion to their size and are
    scaled back into their own height. The accents are Archivo's own, unthickened, where Archivo
    puts them: swept with their letter they grew onto it (a gap of one unit over the cap) and turned
