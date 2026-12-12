@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::agents::{Detail, Report};
+use crate::callers::Secret;
 use crate::json::Json;
 use crate::space::PaneId;
 use crate::task::TaskId;
@@ -100,37 +101,41 @@ pub enum Code {
 /// The answer: done, or refused and why.
 pub type Response = Result<Reply, Refusal>;
 
-/// A request, and the vault it comes from: its pane's `OYEZ_VAULT` (decisions.md §4 Several
-/// vaults). An agent is that vault's, its task and pane that vault's; a request naming none (from
-/// an `oyez` before several vaults) is the one vault's when only one is open.
+/// A request, the vault it comes from (its pane's `OYEZ_VAULT`, decisions.md §4 Several vaults),
+/// and the secret of the pane or hook it comes from (`OYEZ_SECRET`, `callers`). An agent is that
+/// vault's, its task and pane that vault's; a request naming none (from an `oyez` before several
+/// vaults) is the one vault's when only one is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sent {
     pub vault: Option<PathBuf>,
+    pub secret: Option<Secret>,
     pub request: Request,
 }
 
 impl From<Request> for Sent {
-    /// A request naming no vault: a ping, a request from an `oyez` before several vaults.
+    /// A request naming no vault and carrying no secret: a ping, a request from outside oyez.
     fn from(request: Request) -> Sent {
-        Sent { vault: None, request }
+        Sent { vault: None, secret: None, request }
     }
 }
 
 impl Sent {
-    /// The line to send: the request's, its vault one more field.
+    /// The line to send: the request's, its vault and secret more fields.
     pub fn to_line(&self) -> String {
         let mut fields = self.request.fields();
         if let Some(vault) = &self.vault {
             fields.push(("vault", Json::str(vault.to_string_lossy())));
         }
+        fields.extend(self.secret.map(|secret| ("secret", Json::str(secret.to_hex()))));
         format!("{}\n", Json::object(fields))
     }
 
-    /// What a line asks, and from which vault.
+    /// What a line asks, from which vault, with which secret: one that is not a secret is none.
     pub fn from_line(line: &str) -> Result<Sent, Refusal> {
         let json = Request::parse(line)?;
         let vault = json.get("vault").and_then(Json::as_str).map(PathBuf::from);
-        Ok(Sent { vault, request: Request::from_json(&json)? })
+        let secret = json.get("secret").and_then(Json::as_str).and_then(Secret::parse);
+        Ok(Sent { vault, secret, request: Request::from_json(&json)? })
     }
 }
 
@@ -417,13 +422,26 @@ mod tests {
     #[test]
     fn a_request_names_its_vault_and_one_from_before_names_none() {
         let task = TaskId::parse("fix-auth").unwrap();
-        let sent = Sent { vault: Some("/Users/me/vault".into()), request: Request::OpenSpace { task } };
+        let sent = Sent { vault: Some("/Users/me/vault".into()), secret: None, request: Request::OpenSpace { task } };
         let line = sent.to_line();
         assert!(line.contains("\"vault\":\"/Users/me/vault\""), "{line}");
         assert_eq!(Sent::from_line(&line), Ok(sent));
         let before = Request::Ping.to_line();
-        assert_eq!(Sent::from_line(&before), Ok(Sent { vault: None, request: Request::Ping }));
-        assert_eq!(Sent { vault: None, request: Request::Ping }.to_line(), before, "nothing said, nothing written");
+        assert_eq!(Sent::from_line(&before), Ok(Request::Ping.into()));
+        assert_eq!(Sent::from(Request::Ping).to_line(), before, "nothing said, nothing written");
+    }
+
+    #[test]
+    fn a_request_carries_its_pane_s_secret_and_one_without_carries_none() {
+        let secret = Secret::random();
+        let task = TaskId::parse("fix-auth").unwrap();
+        let sent = Sent { vault: None, secret: Some(secret), request: Request::Send { task, text: "hi".into() } };
+        let line = sent.to_line();
+        assert!(line.contains(&format!("\"secret\":\"{}\"", secret.to_hex())), "{line}");
+        assert_eq!(Sent::from_line(&line), Ok(sent));
+        let garbled = r#"{"v":1,"kind":"ping","secret":"nope"}"#;
+        assert_eq!(Sent::from_line(garbled).unwrap().secret, None, "not a secret: none, refused where it must be");
+        assert!(!Sent::from(Request::Ping).to_line().contains("secret"), "nothing said, nothing written");
     }
 
     #[test]

@@ -422,7 +422,9 @@ fn status_with_input(env: &[(&str, &str)], args: &[&str], stdin: Option<&str>) -
     use std::process::Stdio;
     let mut command = Command::new(env!("CARGO_BIN_EXE_oyez"));
     command.arg("status").args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-    for name in ["TASK_ID", "OYEZ_PANE", "OYEZ_SOCKET", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME"] {
+    for name in
+        ["TASK_ID", "OYEZ_PANE", "OYEZ_SOCKET", "OYEZ_SECRET", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME"]
+    {
         command.env_remove(name);
     }
     command.envs(env.iter().copied());
@@ -464,10 +466,17 @@ fn status_takes_what_an_agent_s_hook_says_from_its_payload_and_flags() {
         }
     });
     let socket_path = path.to_str().unwrap();
-    let env =
-        [("TASK_ID", "fix-auth"), ("OYEZ_PANE", "2"), ("OYEZ_SOCKET", socket_path), ("OYEZ_VAULT", "/Users/me/vault")];
+    let secret = oyez_core::callers::Secret::random();
+    let hex = secret.to_hex();
+    let env = [
+        ("TASK_ID", "fix-auth"),
+        ("OYEZ_PANE", "2"),
+        ("OYEZ_SOCKET", socket_path),
+        ("OYEZ_VAULT", "/Users/me/vault"),
+        ("OYEZ_SECRET", &hex),
+    ];
     // Its profile in its environment, which the hook's resume already sets: not said twice.
-    let claude = [env[0], env[1], env[2], env[3], ("CLAUDE_CONFIG_DIR", "/Users/me/.claude-personal")];
+    let claude = [env[0], env[1], env[2], env[3], env[4], ("CLAUDE_CONFIG_DIR", "/Users/me/.claude-personal")];
     let payload = r#"{"session_id":"5f1c","message":"Claude needs your permission to use Bash"}"#;
     let resume = "CLAUDE_CONFIG_DIR=/Users/me/.claude-personal claude --resume {session}";
     let waiting = ["waiting", "--harness", "claude", "--resume", resume];
@@ -498,6 +507,7 @@ fn status_takes_what_an_agent_s_hook_says_from_its_payload_and_flags() {
         sent.iter().all(|sent| sent.vault.as_deref() == Some(std::path::Path::new("/Users/me/vault"))),
         "its pane's vault"
     );
+    assert!(sent.iter().all(|sent| sent.secret == Some(secret)), "its pane's secret");
     let heard: Vec<Request> = sent.into_iter().map(|sent| sent.request).collect();
     let detail = |request: &Request| match request {
         Request::Status { report, detail, .. } => (*report, detail.clone()),
@@ -612,7 +622,7 @@ fn status_reaches_the_app_that_owns_the_pane() {
 fn send(env: &[(&str, &str)], args: &[&str]) -> (i32, String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_oyez"));
     command.arg("send").args(args);
-    for name in ["TASK_ID", "OYEZ_PANE", "OYEZ_SOCKET", "OYEZ_VAULT"] {
+    for name in ["TASK_ID", "OYEZ_PANE", "OYEZ_SOCKET", "OYEZ_VAULT", "OYEZ_SECRET"] {
         command.env_remove(name);
     }
     command.envs(env.iter().copied());
@@ -634,7 +644,14 @@ fn send_types_into_its_task_s_agent_or_fails_saying_why() {
     let dir = socket_dir("send");
     let path = dir.join("oyez.sock");
     let socket_path = path.to_str().unwrap();
-    let env = [("TASK_ID", "fix-auth"), ("OYEZ_SOCKET", socket_path), ("OYEZ_VAULT", "/Users/me/vault")];
+    let secret = oyez_core::callers::Secret::random();
+    let hex = secret.to_hex();
+    let env = [
+        ("TASK_ID", "fix-auth"),
+        ("OYEZ_SOCKET", socket_path),
+        ("OYEZ_VAULT", "/Users/me/vault"),
+        ("OYEZ_SECRET", hex.as_str()),
+    ];
     let (code, _, err) = send(&env, &["/quality-check"]);
     assert_eq!(code, 1, "no app");
     assert!(err.contains("oyez is not running"), "{err}");
@@ -660,6 +677,7 @@ fn send_types_into_its_task_s_agent_or_fails_saying_why() {
     let task = TaskId::parse("fix-auth").unwrap();
     assert_eq!(heard[0].request, Request::Send { task, text: "/quality-check and add your report".into() });
     assert_eq!(heard[0].vault.as_deref(), Some(std::path::Path::new("/Users/me/vault")), "its task's vault");
+    assert_eq!(heard[0].secret, Some(secret), "its hook's secret, which proves it is one");
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -894,6 +912,7 @@ fn open_asks_the_app_to_show_a_file_beside_the_pane_it_runs_in() {
     let run = |env: &[(&str, &str)], args: &[&str]| {
         let mut oyez = Command::new(env!("CARGO_BIN_EXE_oyez"));
         oyez.args(args).current_dir(&dir).env("HOME", &dir).env_remove("TASK_ID").env_remove("OYEZ_PANE");
+        oyez.env_remove("OYEZ_SECRET");
         for (key, value) in env {
             oyez.env(key, value);
         }
@@ -909,14 +928,19 @@ fn open_asks_the_app_to_show_a_file_beside_the_pane_it_runs_in() {
         let mut stream = listener.accept().unwrap();
         let sent = socket::read_request(&mut stream).unwrap();
         socket::answer(&mut stream, &Ok(Reply::Said { text: "opened".into() })).unwrap();
-        sent.request
+        sent
     });
-    let env = [("TASK_ID", "fix-auth"), ("OYEZ_PANE", "2"), ("OYEZ_SOCKET", path.to_str().unwrap())];
+    let secret = oyez_core::callers::Secret::random();
+    let hex = secret.to_hex();
+    let env =
+        [("TASK_ID", "fix-auth"), ("OYEZ_PANE", "2"), ("OYEZ_SOCKET", path.to_str().unwrap()), ("OYEZ_SECRET", &hex)];
     let (code, err) = run(&env, &["open", "nope.md"]);
     assert!(code == 1 && err.contains("no file"), "{err}");
     let (code, err) = run(&env, &["open", "docs/plan.md", "--line", "3"]);
     assert_eq!(code, 0, "{err}");
-    let Request::OpenFile { caller, path: opened, line, .. } = app.join().unwrap() else { panic!("not an open") };
+    let sent = app.join().unwrap();
+    assert_eq!(sent.secret, Some(secret), "its pane's secret, which proves it is one");
+    let Request::OpenFile { caller, path: opened, line, .. } = sent.request else { panic!("not an open") };
     assert_eq!((caller, line), (Some(PaneId(2)), Some(3)));
     assert_eq!(std::fs::canonicalize(&opened).unwrap(), std::fs::canonicalize(dir.join("docs/plan.md")).unwrap());
     let _ = fs::remove_dir_all(dir);

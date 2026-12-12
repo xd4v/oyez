@@ -42,7 +42,9 @@ agent in a pane calls them from that pane, which `oyez mcp` knows from `OYEZ_PAN
   `still running`, from the UI thread, never blocking it. A connection waits for the UI at most 5
   seconds for anything else, as today.
 - Codex passes `OYEZ_PANE` and `OYEZ_SOCKET` to the server too (its `env_vars`): a Codex
-  profile connected before reads out of date until connected again.
+  profile connected before reads out of date until connected again. Since 12 December 2026,
+  `OYEZ_SECRET` too: the pane is proved by its secret, never taken from `OYEZ_PANE` (decisions.md
+  §10).
 
 ## Not in M3.5
 

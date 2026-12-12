@@ -139,6 +139,9 @@ pub struct SpaceView {
     focus: FocusHandle,
     /// Each pane's folder when it opened, for when its program has exited.
     opened_in: HashMap<PaneId, PathBuf>,
+    /// Each pane's secret (`OYEZ_SECRET`), known to the app's socket until its program ends or the
+    /// pane closes.
+    passes: HashMap<PaneId, oyez_core::callers::Pass>,
     /// What shell panes showed when oyez last quit, each taken as its pane opens.
     restoring: HashMap<PaneId, Vec<u8>>,
     /// Agent sessions carried from the saved space until agents run in panes (M3.3).
@@ -911,6 +914,7 @@ impl SpaceView {
             text_size: crate::theme::terminal::TEXT_SIZE,
             focus: cx.focus_handle(),
             opened_in: HashMap::new(),
+            passes: HashMap::new(),
             restoring: HashMap::new(),
             agents: BTreeMap::new(),
             saving: None,
@@ -1476,6 +1480,13 @@ impl SpaceView {
         let mut env = self.env.clone();
         // Which pane it is: `oyez status` from its agent's hooks names it.
         env.insert(PANE_ENV.to_string(), pane.0.to_string());
+        // And its proof: what it asks to type, run, open or close is answered as this pane's.
+        let vault = self.model.as_ref().map(|model| model.read(cx).root().to_path_buf());
+        let origin = oyez_core::callers::Origin { vault, task: self.task.clone(), pane: Some(pane) };
+        if let Some(pass) = crate::socket_server::admit(origin, cx) {
+            env.extend([pass.env()]);
+            self.passes.insert(pane, pass);
+        }
         if let (Some(task), Some(agents)) = (&self.task, self.agents_model(cx)) {
             agents.update(cx, |agents, _| agents.opened(task, pane));
         }
@@ -1497,6 +1508,8 @@ impl SpaceView {
         });
         let subscriptions = vec![
             cx.subscribe_in(&terminal, window, move |space, _, _: &Exited, window, cx| {
+                // Nothing of it runs to prove it is this pane, even when the last stays to show how.
+                space.passes.remove(&pane);
                 // Its agent ended with its program, even in the last pane, which stays to show how.
                 space.agent_gone(pane, cx);
                 space.close(pane, window, cx);
@@ -1727,6 +1740,7 @@ impl SpaceView {
             self.agent_gone(pane, cx);
         }
         self.opened_in.remove(&pane);
+        self.passes.remove(&pane);
         self.agents.remove(&pane);
         self._subscriptions.remove(&pane);
         self.focus_pane(window, cx);
@@ -3686,6 +3700,46 @@ mod tests {
             rang.get()
         });
         assert!(rang.get());
+    }
+
+    #[gpui::test]
+    fn a_pane_s_programs_hold_a_secret_the_app_knows_as_that_pane_until_they_end(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = crate::test_support::SocketDir::new();
+        let socket = crate::socket_server::AppSocket::start(&dir.socket()).unwrap();
+        let callers = socket.callers();
+        cx.update(|cx| cx.set_global(socket));
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+        with_keymap(cx);
+        let script = "echo \"secret=$OYEZ_SECRET.\"; read line";
+        let program = Some(("/bin/sh".to_string(), vec!["-c".into(), script.into()]));
+        let store = Store { vault: vault.0.clone(), task: task() };
+        let loaded = space_file::load_to_reopen(&vault.0, &task(), &vault.0);
+        let model = model(cx, &vault.0);
+        let root = model.read_with(cx, |model, _| model.root().to_path_buf());
+        let (space, cx) = cx.add_window_view(move |window, cx| {
+            SpaceView::reopen(program, store, model, Opened::bare(loaded), window, cx)
+        });
+        let terminal = space.read_with(cx, |space, _| space.focused_terminal().cloned()).unwrap();
+        let secret = |cx: &mut VisualTestContext| {
+            let text = terminal.read_with(cx, |terminal, _| terminal.screen_text());
+            let said = text.split("secret=").nth(1)?.split('.').next()?.to_string();
+            oyez_core::callers::Secret::parse(&said)
+        };
+        crate::test_support::until(|| {
+            settle_quick(cx);
+            secret(cx).is_some()
+        });
+        let secret = secret(cx).expect("a secret in its environment");
+        let origin = oyez_core::callers::Origin { vault: Some(root), task: Some(task()), pane: Some(PaneId(0)) };
+        assert_eq!(callers.origin(&secret), Some(origin));
+        // Its program ends: the secret is no longer known.
+        terminal.read_with(cx, |terminal, _| terminal.type_into("\n"));
+        let forgotten = crate::test_support::until(|| {
+            settle_quick(cx);
+            callers.origin(&secret).is_none()
+        });
+        assert!(forgotten, "forgotten once its program ended");
     }
 
     #[gpui::test]

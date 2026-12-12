@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use oyez_core::callers::{OUTSIDE, Secret};
 use oyez_core::json::Json;
 use oyez_core::protocol::{Reply, Request, Sent};
 use oyez_core::runs::{MAX_READ_LINES, MAX_WAIT};
@@ -18,16 +19,22 @@ use crate::tools::{TASK, Tool, arg};
 pub struct App {
     pub socket: PathBuf,
     pub pane: Option<PaneId>,
+    /// The pane's secret (`OYEZ_SECRET`), which proves the agent runs in it.
+    pub secret: Option<Secret>,
     /// The vault the server serves, named in every request.
     pub vault: PathBuf,
 }
 
 impl App {
-    /// Asks the app, naming the vault.
+    /// Asks the app, naming the vault, with the pane's secret.
     fn call(&self, request: Request, wait: Duration) -> Result<oyez_core::protocol::Response, ClientError> {
-        socket::call(&self.socket, &Sent { vault: Some(self.vault.clone()), request }, wait)
+        socket::call(&self.socket, &Sent { vault: Some(self.vault.clone()), secret: self.secret, request }, wait)
     }
 }
+
+/// Said when an agent in a pane, its secret not passed to this server, is refused as from outside
+/// oyez: Codex passes only what its config names, and one connected before the secret names none.
+const NOT_PASSED: &str = "oyez cannot tell this agent runs in its pane: its connection to oyez is out of date. Reconnect it in Settings \u{203a} Agents, then start it again";
 
 /// Tells the running app the agent wrote `path` of the vault at `root`, so its commit is the
 /// agent's (decisions.md §12). Without the app, or without its task or pane, nothing is said: the
@@ -196,6 +203,9 @@ pub(crate) fn call(name: &str, arguments: &Json, here: Option<&str>, app: Option
         }),
         Ok(Ok(Reply::Said { text })) => Ok(text),
         Ok(Ok(_)) => Err("oyez answered something this oyez does not expect: update oyez".into()),
+        Ok(Err(refusal)) if refusal.message == OUTSIDE && app.pane.is_some() && app.secret.is_none() => {
+            Err(NOT_PASSED.into())
+        }
         Ok(Err(refusal)) => Err(refusal.message),
         Err(ClientError::NotRunning) => Err("oyez is not running: the live tools need it open".into()),
         Err(ClientError::NoAnswer) => Err("oyez did not answer in time: try again".into()),

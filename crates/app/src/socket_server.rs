@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use oyez_core::callers::{self, Callers, Origin, Pass};
 use oyez_core::protocol::{Code, Refusal, Reply, Request, Response, Sent};
 use oyez_core::socket::{self, Acceptor, Listener};
 use oyez_terminal::wakeup::Wakeup;
@@ -27,6 +28,8 @@ pub struct AppSocket {
     path: PathBuf,
     listener: Option<Listener>,
     inbox: Arc<Inbox>,
+    /// The secrets of this app's panes and hooks, which the socket checks.
+    callers: Callers,
 }
 
 /// What waits for the UI: bounded by `MAX_CONNECTIONS`, each held by its connection's thread.
@@ -52,6 +55,12 @@ pub fn env(cx: &gpui::App) -> Option<(String, String)> {
     Some((socket::SOCKET_ENV.to_string(), socket.path().to_string_lossy().into_owned()))
 }
 
+/// A secret for a pane or a hook about to start, from `origin`: what it hands its programs
+/// (`OYEZ_SECRET`), known to the socket until the pass is dropped. None before the app listens.
+pub fn admit(origin: Origin, cx: &gpui::App) -> Option<Pass> {
+    Some(cx.try_global::<AppSocket>()?.admit(origin))
+}
+
 impl AppSocket {
     /// Listens at `preferred` (or beside it, if another app has it) and starts answering.
     pub fn start(preferred: &Path) -> Result<AppSocket, String> {
@@ -59,12 +68,24 @@ impl AppSocket {
         let listener = socket::listen(preferred).map_err(cannot)?;
         let acceptor = listener.acceptor().map_err(cannot)?;
         let inbox = Arc::new(Inbox::default());
-        let serving = inbox.clone();
+        let callers = Callers::default();
+        let (serving, checking) = (inbox.clone(), callers.clone());
         std::thread::Builder::new()
             .name("oyez-socket".into())
-            .spawn(move || serve(acceptor, serving))
+            .spawn(move || serve(acceptor, serving, checking))
             .map_err(cannot)?;
-        Ok(AppSocket { path: listener.path().to_path_buf(), listener: Some(listener), inbox })
+        Ok(AppSocket { path: listener.path().to_path_buf(), listener: Some(listener), inbox, callers })
+    }
+
+    /// A secret for a pane or a hook this app starts, known while the pass is kept.
+    pub fn admit(&self, origin: Origin) -> Pass {
+        self.callers.admit(origin)
+    }
+
+    /// The secrets it knows, for tests.
+    #[cfg(test)]
+    pub fn callers(&self) -> Callers {
+        self.callers.clone()
     }
 
     /// Where programs in this app's panes reach it (`OYEZ_SOCKET`).
@@ -99,12 +120,24 @@ pub struct Asked {
     request: Request,
     /// The vault it comes from (its pane's), when it says.
     vault: Option<std::path::PathBuf>,
+    /// The pane or hook it comes from, proved by its secret: none from outside oyez.
+    origin: Option<Origin>,
     reply: mpsc::SyncSender<Response>,
 }
 
 impl Asked {
     pub fn request(&self) -> &Request {
         &self.request
+    }
+
+    pub fn origin(&self) -> Option<&Origin> {
+        self.origin.as_ref()
+    }
+
+    /// The request as asked of the vault at `vault`: its caller the pane its secret is, never the
+    /// one it named (`callers::place`).
+    pub fn place(&mut self, vault: &Path) {
+        callers::place(&mut self.request, self.origin.as_ref(), vault);
     }
 
     pub fn vault(&self) -> Option<&std::path::Path> {
@@ -126,7 +159,7 @@ impl Asked {
 }
 
 /// Accepts connections for as long as the app runs, each answered on a thread of its own.
-fn serve(acceptor: Acceptor, inbox: Arc<Inbox>) {
+fn serve(acceptor: Acceptor, inbox: Arc<Inbox>, callers: Callers) {
     let open = Arc::new(AtomicUsize::new(0));
     loop {
         let mut stream = match acceptor.accept() {
@@ -147,10 +180,10 @@ fn serve(acceptor: Acceptor, inbox: Arc<Inbox>) {
         };
         // If the thread cannot start, the closure is dropped with its `Counted`: the count stays
         // right, and the client sees the connection close.
-        let inbox = inbox.clone();
+        let (inbox, callers) = (inbox.clone(), callers.clone());
         let _ = std::thread::Builder::new().name("oyez-request".into()).spawn(move || {
             let _counted = counted;
-            let response = socket::read_request(&mut stream).and_then(|request| answer(request, &inbox));
+            let response = socket::read_request(&mut stream).and_then(|request| answer(request, &inbox, &callers));
             // The client may have gone; nothing to tell anyone.
             let _ = socket::answer(&mut stream, &response);
         });
@@ -188,16 +221,18 @@ fn wait_for(waits: &Duration) -> Duration {
     *waits + UI_WAIT
 }
 
-/// The answer to a request: here if it needs nothing of the app, else from the UI, waited for on
-/// this connection's thread.
-fn answer(sent: Sent, inbox: &Inbox) -> Response {
-    let Sent { vault, request } = sent;
+/// The answer to a request: here if it needs nothing of the app (or is refused for coming from
+/// outside oyez), else from the UI, waited for on this connection's thread.
+fn answer(sent: Sent, inbox: &Inbox, callers: &Callers) -> Response {
+    let Sent { vault, secret, request } = sent;
+    let origin = secret.and_then(|secret| callers.origin(&secret));
     match request {
         Request::Ping => Ok(Reply::Pong { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id() }),
+        request if origin.is_none() && callers::acts(&request) => Err(Refusal::failed(callers::OUTSIDE)),
         request => {
             let request_waits = waits(&request);
             let (reply, answered) = mpsc::sync_channel(1);
-            let asked = Asked { request, vault, reply };
+            let asked = Asked { request, vault, origin, reply };
             inbox.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(asked);
             inbox.wakeup.signal();
             answered
@@ -258,6 +293,59 @@ mod tests {
             asked.answer(Ok(Reply::Noted));
         }
         assert_eq!(client.join().unwrap().unwrap(), Ok(Reply::Noted));
+    }
+
+    #[test]
+    fn a_request_that_acts_claiming_a_pane_without_its_secret_is_refused_before_the_ui() {
+        let dir = SocketDir::new();
+        let app = AppSocket::start(&dir.socket()).unwrap();
+        let run = Request::Run {
+            task: oyez_core::task::TaskId::parse("fix-auth").unwrap(),
+            caller: Some(oyez_core::space::PaneId(3)),
+            pane: None,
+            command: "echo hi".into(),
+            name: None,
+            now: false,
+        };
+        let start = Instant::now();
+        let refused = socket::call(&dir.socket(), &run.into(), crate::test_support::HANG).unwrap().unwrap_err();
+        assert!(refused.message.contains("outside oyez"), "{}", refused.message);
+        assert!(start.elapsed() < UI_WAIT, "at once, never asked of the UI: {:?}", start.elapsed());
+        assert!(app.take_asked().is_empty());
+    }
+
+    #[test]
+    fn a_request_with_a_secret_this_app_handed_out_reaches_the_ui_from_its_pane_until_it_closes() {
+        use oyez_core::callers::Secret;
+        let dir = SocketDir::new();
+        let app = AppSocket::start(&dir.socket()).unwrap();
+        let task = oyez_core::task::TaskId::parse("fix-auth").unwrap();
+        let origin =
+            Origin { vault: Some("/v".into()), task: Some(task.clone()), pane: Some(oyez_core::space::PaneId(1)) };
+        let pass = app.admit(origin.clone());
+        let secret = Secret::parse(&pass.env().1);
+        let send = Request::Send { task, text: "hi".into() };
+        let sent = Sent { vault: None, secret, request: send.clone() };
+        let path = dir.socket();
+        let asking = sent.clone();
+        let client = std::thread::spawn(move || socket::call(&path, &asking, crate::test_support::HANG));
+        let asked = loop {
+            let asked = app.take_asked();
+            if !asked.is_empty() {
+                break asked;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(asked[0].request(), &send);
+        assert_eq!(asked[0].origin(), Some(&origin));
+        for asked in asked {
+            asked.answer(Ok(Reply::Noted));
+        }
+        assert_eq!(client.join().unwrap().unwrap(), Ok(Reply::Noted));
+        // Its pane closed: the secret is no longer known.
+        drop(pass);
+        let refused = socket::call(&dir.socket(), &sent, crate::test_support::HANG).unwrap().unwrap_err();
+        assert_eq!(refused.message, callers::OUTSIDE);
     }
 
     #[test]

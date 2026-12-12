@@ -8,6 +8,7 @@ pub mod avatars;
 pub mod board;
 pub mod board_view;
 pub mod burst;
+pub mod callers;
 pub mod changes;
 pub mod checks;
 pub mod code_state;
