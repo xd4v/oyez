@@ -68,7 +68,7 @@ fn the_dmg_holds_the_app_and_a_way_to_applications_signed() {
     std::fs::write(&icon, b"icns").unwrap();
     let app = dir.0.join("oyez.app");
     bundle::make(&app, &[&main, &oyez], &icon, &bundle::info_plist(IDENTIFIER, "0.1.0"), Signing::AdHoc).unwrap();
-    let dmg = dir.0.join(release::dmg_name("0.1.0"));
+    let dmg = dir.0.join(release::DMG);
     release::disk_image(&app, &dmg, Signing::AdHoc).unwrap();
     said("codesign", &["--verify", path(&dmg)]);
     let mounted = dir.0.join("mounted");
@@ -81,8 +81,8 @@ fn the_dmg_holds_the_app_and_a_way_to_applications_signed() {
     said("hdiutil", &["detach", "-quiet", path(&mounted)]);
     assert!(inside.0, "the app, whole, with oyez inside");
     assert_eq!(inside.1, Some(PathBuf::from("/Applications")), "a link to drag it onto");
-    assert!(!dir.0.join("oyez-0.1.0.part.dmg").exists(), "nothing half made left beside it");
-    assert!(!dir.0.join("oyez-0.1.0.staging").exists(), "nor what it was made from");
+    assert!(!dir.0.join("oyez.part.dmg").exists(), "nothing half made left beside it");
+    assert!(!dir.0.join("oyez.staging").exists(), "nor what it was made from");
     // Made again over it: replaced.
     release::disk_image(&app, &dmg, Signing::AdHoc).unwrap();
     said("codesign", &["--verify", path(&dmg)]);

@@ -1,8 +1,9 @@
 //! `cargo xtask bundle [--release]`: builds the app and `oyez`, then makes
 //! `target/<profile>/oyez.app` (`docs/plans/dev-bundle.md`).
 //! `cargo xtask install`: the release bundle, copied into /Applications.
-//! `cargo xtask release`: oyez for every Mac, a universal bundle signed with the Developer ID,
-//! notarized and stapled, in a DMG signed, notarized and stapled too (`xtask::release`).
+//! `cargo xtask release [--publish]`: oyez for every Mac, a universal bundle signed with the
+//! Developer ID, notarized and stapled, in a DMG signed, notarized and stapled too
+//! (`xtask::release`); `--publish`, from main as pushed, asks, then a GitHub Release and the cask.
 //! `cargo xtask check [--all | --since <ref>]`: before a commit, formatting, clippy and the tests
 //! of what changed; `--since <ref>`, what a branch changed since it left `<ref>` too (a task signed
 //! off, all committed); `--all`, before a push, every test and a build (`xtask::check`).
@@ -16,7 +17,7 @@ use std::time::Instant;
 
 use xtask::{bundle, check, mockups, release, shot};
 
-const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
+const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
 
 /// The ports the mockups are served on, the first free one taken: one per checkout running it.
 const MOCKUP_PORTS: std::ops::Range<u16> = 4300..4320;
@@ -30,7 +31,8 @@ fn main() -> ExitCode {
         ["check", "--all"] => return said(run_check(true, None)),
         ["check", "--since", base] => return said(run_check(false, Some(base))),
         ["install"] => return said(install()),
-        ["release"] => return said(make_release()),
+        ["release"] => return said(make_release(false)),
+        ["release", "--publish"] => return said(make_release(true)),
         ["mockups"] => return said(serve_mockups()),
         ["shot", name] => return said(make_shot(name)),
         _ => {
@@ -82,18 +84,37 @@ fn install() -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask release`: what can stop it is checked first (the version, the Developer ID, the
-/// notarization key), then each step said with its time, the first to fail ending it. Nothing is
-/// published: the DMG is left in `target/universal/release/`.
-fn make_release() -> Result<(), String> {
+/// `cargo xtask release`: what can stop it is checked first (the version and its changelog entry,
+/// the Developer ID, the notarization key; to publish, main as pushed and nothing uncommitted),
+/// then each step said with its time, the first to fail ending it. The DMG is left in
+/// `target/universal/release/`; only `publish` sends it anywhere, and asks first.
+fn make_release(publish: bool) -> Result<(), String> {
     let version = env!("CARGO_PKG_VERSION");
     release::shippable(version)?;
+    let root = root()?;
+    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).map_err(|e| format!("CHANGELOG.md: {e}"))?;
+    let entry = release::changelog_entry(&changelog, version)?;
+    let commit = git(&root, &["rev-parse", "HEAD"])?.trim().to_string();
+    if publish {
+        git(&root, &["fetch", "--quiet", "origin", "main"])?;
+        let pushed = git(&root, &["rev-parse", "origin/main"])?;
+        release::publishable(&git(&root, &["status", "--porcelain"])?, &commit, pushed.trim())?;
+        let tag = format!("v{version}");
+        if Command::new("gh")
+            .args(["release", "view", &tag, "--repo", release::REPO])
+            .output()
+            .is_ok_and(|out| out.status.success())
+        {
+            return Err(format!("{tag} is released already: set the next version in Cargo.toml"));
+        }
+        gh(&["repo", "view", release::TAP, "--json", "name"])
+            .map_err(|why| format!("the tap {} cannot be reached: {why}", release::TAP))?;
+    }
     let found = Command::new("security").args(["find-identity", "-v", "-p", "codesigning"]).output();
     let found = found.map_err(|e| format!("security: {e}"))?;
     let identity = release::developer_id(&String::from_utf8_lossy(&found.stdout))?;
     release::notary_ready()?;
-    println!("release: oyez {version}, signed as {}", identity.name);
-    let root = root()?;
+    println!("release: oyez {version}, \"{}\", signed as {}", entry.headline, identity.name);
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let target = target(&root);
     let step = |label: &str, work: &mut dyn FnMut() -> Result<(), String>| -> Result<(), String> {
@@ -133,13 +154,97 @@ fn make_release() -> Result<(), String> {
     })?;
     step("notarize the app (Apple, a few minutes)", &mut || release::notarize(&app))?;
     step("staple the app", &mut || release::staple(&app))?;
-    let dmg = out.join(release::dmg_name(version));
+    let dmg = out.join(release::DMG);
     step("the DMG, signed", &mut || release::disk_image(&app, &dmg, signing))?;
     step("notarize the DMG (Apple, a few minutes)", &mut || release::notarize(&dmg))?;
     step("staple the DMG", &mut || release::staple(&dmg))?;
     step("Gatekeeper's verdict", &mut || release::assess(&app, &dmg))?;
-    println!("made {}\nsha256 {}", dmg.display(), release::sha256(&dmg)?);
+    let sha256 = release::sha256(&dmg)?;
+    println!("made {}\nsha256 {sha256}", dmg.display());
+    if !publish {
+        return Ok(());
+    }
+    let tag = format!("v{version}");
+    println!(
+        "\npublish oyez {version} from {commit}:\n  github.com/{}/releases/tag/{tag}, {} (a draft, checked, then the latest)\n  the cask in {}\n",
+        release::REPO,
+        release::DMG,
+        release::TAP
+    );
+    print!("publish? [y/N] ");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).map_err(|e| format!("stdin: {e}"))?;
+    if !answer.trim().eq_ignore_ascii_case("y") {
+        println!("release: not published; the DMG stays in {}", out.display());
+        return Ok(());
+    }
+    let notes = out.join("notes.md");
+    std::fs::write(&notes, release::notes(&entry, &commit, &sha256))
+        .map_err(|e| format!("{}: {e}", notes.display()))?;
+    step("a draft GitHub Release with the DMG", &mut || {
+        let (dmg, notes) = (dmg.to_string_lossy(), notes.to_string_lossy());
+        let title = format!("oyez {version}");
+        gh(&[
+            "release",
+            "create",
+            &tag,
+            &dmg,
+            "--repo",
+            release::REPO,
+            "--draft",
+            "--target",
+            &commit,
+            "--title",
+            &title,
+            "--notes-file",
+            &notes,
+        ])
+        .map(|_| ())
+    })?;
+    step("the DMG downloaded back and checked", &mut || {
+        let back = out.join("downloaded");
+        let _ = std::fs::remove_dir_all(&back);
+        let folder = back.to_string_lossy();
+        gh(&["release", "download", &tag, "--repo", release::REPO, "--pattern", release::DMG, "--dir", &folder])?;
+        let copy = back.join(release::DMG);
+        let downloaded = release::sha256(&copy)?;
+        if downloaded != sha256 {
+            return Err(format!("the copy on GitHub is not the DMG made: {downloaded}, not {sha256}"));
+        }
+        release::staple_holds(&copy)?;
+        release::assess_dmg(&copy)
+    })?;
+    step("the release published, the latest", &mut || {
+        gh(&["release", "edit", &tag, "--repo", release::REPO, "--draft=false", "--latest"]).map(|_| ())
+    })?;
+    step("the cask, in the tap", &mut || {
+        let tap = out.join("tap");
+        let _ = std::fs::remove_dir_all(&tap);
+        gh(&["repo", "clone", release::TAP, &tap.to_string_lossy(), "--", "--quiet", "--depth", "1"])?;
+        let casks = tap.join("Casks");
+        std::fs::create_dir_all(&casks).map_err(|e| format!("{}: {e}", casks.display()))?;
+        std::fs::write(casks.join("oyez.rb"), release::cask(version, &sha256)).map_err(|e| format!("oyez.rb: {e}"))?;
+        git(&tap, &["add", "Casks/oyez.rb"])?;
+        git(&tap, &["commit", "--quiet", "-m", &format!("oyez {version}")])?;
+        git(&tap, &["push", "--quiet"]).map(|_| ())
+    })?;
+    println!("published: https://github.com/{}/releases/tag/{tag}", release::REPO);
+    println!("the update feed (oyez.sh/releases/latest.txt) is not written yet: app-updates' step");
     Ok(())
+}
+
+/// What `gh <args>` printed, or why it failed.
+fn gh(args: &[&str]) -> Result<String, String> {
+    let out = Command::new("gh").args(args).output().map_err(|e| format!("gh: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "gh {} failed: {}",
+            args[..2.min(args.len())].join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Serves the mockups until stopped (⌃C).

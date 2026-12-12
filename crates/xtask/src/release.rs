@@ -90,9 +90,88 @@ pub fn accepted(said: &str) -> Result<String, Refused> {
     }
 }
 
-/// The DMG's file name.
-pub fn dmg_name(version: &str) -> String {
-    format!("oyez-{version}.dmg")
+/// Where releases are published: the DMG on GitHub Releases, the cask in the tap.
+pub const REPO: &str = "xd4v/oyez";
+pub const TAP: &str = "oyez-sh/homebrew-tap";
+
+/// The DMG's file name, the same for every version (the version is in the release's tag), so
+/// `releases/latest/download/oyez.dmg` always serves the newest.
+pub const DMG: &str = "oyez.dmg";
+
+/// A version's entry in `CHANGELOG.md`: its headline (the first line under its heading, what the
+/// what's-new banner says) and the rest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub headline: String,
+    pub body: String,
+}
+
+/// The top entry of `changelog`, which must be `version`'s, with a headline.
+pub fn changelog_entry(changelog: &str, version: &str) -> Result<Entry, String> {
+    // `## <version> · <date>`, its headline on the next line, then the rest up to the next entry.
+    let mut lines = changelog.lines().skip_while(|line| !line.starts_with("## "));
+    let heading = lines.next().ok_or_else(|| {
+        format!("CHANGELOG.md has no entry: it opens with `## {version}`, its headline on the next line")
+    })?;
+    let top = heading.trim_start_matches("## ").split_whitespace().next().unwrap_or("");
+    if top != version {
+        return Err(format!("CHANGELOG.md opens with {top}, not {version}: write {version}'s entry first"));
+    }
+    let headline = lines.next().unwrap_or("").trim();
+    if headline.is_empty() || headline.starts_with(['-', '*', '#']) {
+        return Err(format!(
+            "CHANGELOG.md's {version} has no headline: one line under its heading, a change a user would feel"
+        ));
+    }
+    let body: Vec<&str> = lines.take_while(|line| !line.starts_with("## ")).collect();
+    Ok(Entry { headline: headline.to_string(), body: body.join("\n").trim().to_string() })
+}
+
+/// Whether this checkout can be published: nothing uncommitted (`git status --porcelain`), and
+/// the commit built is `main`'s as GitHub has it, so every DMG traces to its source.
+pub fn publishable(status: &str, head: &str, origin_main: &str) -> Result<(), String> {
+    if !status.trim().is_empty() {
+        return Err("there are uncommitted changes: a release is built from a commit, whole".into());
+    }
+    if head != origin_main {
+        return Err(format!("{head} is not main as GitHub has it ({origin_main}): release from main, pushed"));
+    }
+    Ok(())
+}
+
+/// The GitHub Release's notes: the entry, then the commit it was built from and the DMG's SHA-256.
+pub fn notes(entry: &Entry, commit: &str, sha256: &str) -> String {
+    let mut notes = entry.headline.clone();
+    if !entry.body.is_empty() {
+        notes.push_str(&format!("\n\n{}", entry.body));
+    }
+    notes.push_str(&format!("\n\nBuilt from {commit}. `{DMG}` SHA-256: `{sha256}`\n"));
+    notes
+}
+
+/// The tap's `Casks/oyez.rb` for `version`.
+pub fn cask(version: &str, sha256: &str) -> String {
+    // No `auto_updates`, so `brew outdated` and `brew upgrade` see oyez; no `uninstall quit:`,
+    // which would quit oyez and every agent in it to upgrade (docs/plans/app-updates.md).
+    format!(
+        r##"cask "oyez" do
+  version "{version}"
+  sha256 "{sha256}"
+
+  url "https://github.com/{REPO}/releases/download/v#{{version}}/{DMG}"
+  name "oyez"
+  desc "Native Mac workspace for running coding agents"
+  homepage "https://oyez.sh/"
+
+  depends_on macos: ">= :catalina"
+
+  app "oyez.app"
+  binary "#{{appdir}}/oyez.app/Contents/MacOS/oyez"
+
+  zap trash: "~/Library/Application Support/oyez"
+end
+"##
+    )
 }
 
 /// Joins `parts`, one binary per Mac, into one universal binary at `out`.
@@ -177,13 +256,23 @@ pub fn notarize(path: &Path) -> Result<(), String> {
 /// Staples Apple's ticket to `path`, so it opens offline too, and checks it holds.
 pub fn staple(path: &Path) -> Result<(), String> {
     run(Command::new("xcrun").args(["stapler", "staple"]).arg(path))?;
-    run(Command::new("xcrun").args(["stapler", "validate"]).arg(path))
+    staple_holds(path)
 }
 
 /// Gatekeeper's own verdict, as on a Mac that downloads them: the app runs, the DMG opens.
 pub fn assess(app: &Path, dmg: &Path) -> Result<(), String> {
     run(Command::new("spctl").args(["--assess", "--type", "execute"]).arg(app))?;
+    assess_dmg(dmg)
+}
+
+/// Gatekeeper's verdict on a DMG alone.
+pub fn assess_dmg(dmg: &Path) -> Result<(), String> {
     run(Command::new("spctl").args(["--assess", "--type", "open", "--context", "context:primary-signature"]).arg(dmg))
+}
+
+/// Whether `path` still carries its stapled ticket (a copy downloaded back, say).
+pub fn staple_holds(path: &Path) -> Result<(), String> {
+    run(Command::new("xcrun").args(["stapler", "validate"]).arg(path))
 }
 
 /// The SHA-256 of `path`, in hex, as the cask says it.
@@ -271,8 +360,59 @@ mod tests {
         assert!(garbled.status.contains("401"), "what it said is kept: {}", garbled.status);
     }
 
+    const CHANGELOG: &str = "# Changelog\n\n## 0.2.0 · 2026-12-20\nReorder kanban boards\n\n- Drag a board in the sidebar.\n\n## 0.1.0 · 2026-12-13\nThe first oyez\n";
+
     #[test]
-    fn the_dmg_is_named_by_its_version() {
-        assert_eq!(dmg_name("0.1.0"), "oyez-0.1.0.dmg");
+    fn the_top_entry_gives_the_headline_and_the_rest() {
+        let entry = changelog_entry(CHANGELOG, "0.2.0").unwrap();
+        assert_eq!(entry.headline, "Reorder kanban boards");
+        assert_eq!(entry.body, "- Drag a board in the sidebar.");
+    }
+
+    #[test]
+    fn a_version_the_changelog_does_not_open_with_is_refused() {
+        let why = changelog_entry(CHANGELOG, "0.1.0").unwrap_err();
+        assert!(why.contains("0.2.0") && why.contains("CHANGELOG.md"), "{why}");
+        assert!(changelog_entry("# Changelog\n", "0.1.0").is_err(), "no entry at all");
+        let headless = changelog_entry("## 0.1.0 · 2026-12-13\n\n- a change\n", "0.1.0").unwrap_err();
+        assert!(headless.contains("headline"), "{headless}");
+        let listed = changelog_entry("## 0.1.0\n- a change\n", "0.1.0").unwrap_err();
+        assert!(listed.contains("headline"), "a list item is no headline: {listed}");
+    }
+
+    #[test]
+    fn only_main_as_github_has_it_and_nothing_uncommitted_is_published() {
+        assert_eq!(publishable("", "abc123", "abc123"), Ok(()));
+        let dirty = publishable(" M crates/app/src/lib.rs\n", "abc123", "abc123").unwrap_err();
+        assert!(dirty.contains("uncommitted"), "{dirty}");
+        let elsewhere = publishable("", "abc123", "def456").unwrap_err();
+        assert!(elsewhere.contains("main"), "{elsewhere}");
+    }
+
+    #[test]
+    fn the_notes_say_what_changed_and_where_it_was_built_from() {
+        let entry = Entry { headline: "Reorder kanban boards".into(), body: "- Drag a board.".into() };
+        let notes = notes(&entry, "0123abcd", "c25c2f1a");
+        assert!(notes.starts_with("Reorder kanban boards\n\n- Drag a board.\n"), "{notes}");
+        assert!(notes.contains("Built from 0123abcd"), "{notes}");
+        assert!(notes.contains("c25c2f1a"), "{notes}");
+    }
+
+    #[test]
+    fn the_cask_installs_the_app_and_the_command_and_never_quits_it() {
+        let cask = cask("0.2.0", "c25c2f1a");
+        for line in [
+            "cask \"oyez\" do",
+            "  version \"0.2.0\"",
+            "  sha256 \"c25c2f1a\"",
+            "  url \"https://github.com/xd4v/oyez/releases/download/v#{version}/oyez.dmg\"",
+            "  depends_on macos: \">= :catalina\"",
+            "  app \"oyez.app\"",
+            "  binary \"#{appdir}/oyez.app/Contents/MacOS/oyez\"",
+        ] {
+            assert!(cask.lines().any(|said| said == line), "{line} in:\n{cask}");
+        }
+        assert!(!cask.contains("auto_updates"), "brew outdated and brew upgrade see oyez");
+        assert!(!cask.contains("quit"), "Homebrew never quits oyez and its agents");
     }
 }
