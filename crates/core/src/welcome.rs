@@ -161,7 +161,7 @@ impl Menu {
             })
             .collect();
         let question = vec![
-            ("Which agent sets this vault up? It starts with this prompt:".to_string(), true),
+            ("What agent do you want to use to set up oyez? We'll send it this prompt:".to_string(), true),
             (format!("  {prompt}"), false),
         ];
         Menu::of(
@@ -347,7 +347,7 @@ mod tests {
         assert_eq!(
             menu.lines(&Ink::plain(), false),
             [
-                "\u{258d} Which agent sets this vault up? It starts with this prompt:",
+                "\u{258d} What agent do you want to use to set up oyez? We'll send it this prompt:",
                 "\u{258d}   Set oyez up with me.",
                 "\u{258d} \u{203a} Claude Code  ~/.claude",
                 "\u{258d}   pi           ~/.pi/agent",
