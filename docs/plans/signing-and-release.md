@@ -35,7 +35,8 @@ A failed step stops the release and says which and why (notarytool's log for a r
 Nothing is uploaded until every check has passed.
 
 **Secrets never in the repo:** the certificate and its private key stay in the login keychain
-(and a backup in 1Password, as a `.p12`); notarization reads a profile saved once in the keychain
+(and a backup as a `.p12`: the file in David's Google Drive, its password in Apple's Passwords,
+apart); notarization reads a profile saved once in the keychain
 (`xcrun notarytool store-credentials oyez`), made from an App Store Connect API key.
 
 ## Its calls (David)
@@ -66,19 +67,28 @@ Nothing is uploaded until every check has passed.
 
 ## David's part, once (only the account holder can)
 
+**Done, 12 December 2026**, checked from the terminal: `security find-identity -v -p codesigning`
+lists one valid `Developer ID Application: David Baussart (3H…)`, and `xcrun notarytool history
+--keychain-profile oyez` answers. The certificate carries David's own name, not the SASU's: the
+account seems enrolled as an Individual. If it is converted to an Organization (Apple Developer
+Support, with the D-U-N-S number; the team ID stays), step 1 is made again in the SASU's name.
+Apps signed before keep opening.
+
 1. **The Developer ID Application certificate**: developer.apple.com › Certificates › `+` ›
    Developer ID Application (the G2 sub-authority). It asks for a signing request: Keychain
    Access › Certificate Assistant › Request a Certificate From a Certificate Authority, saved to
    disk. Download the `.cer` and double-click it into the login keychain. Then export it with its
-   key as a `.p12` into 1Password: lose that key and you must make a new certificate.
+   key as a `.p12`, kept apart from its password: lose that key and you must make a new
+   certificate (the old one revoked; apps it signed keep opening).
 2. **Apple's intermediate certificate** "Developer ID - G2" from apple.com/certificateauthority,
    double-clicked into the keychain (Xcode would install it; the Command Line Tools do not).
    `security find-identity -v -p codesigning` then lists
-   `Developer ID Application: <the SASU's name> (<team ID>)`.
+   `Developer ID Application: <the account's name> (<team ID>)`.
 3. **An App Store Connect API key** for notarization: appstoreconnect.apple.com › Users and
    Access › Integrations › Team Keys, role Developer. Download the `.p8` (once only), note its
    Key ID and Issuer ID, then run `xcrun notarytool store-credentials oyez --key <p8> --key-id
-   <id> --issuer <issuer>`, and keep the `.p8` in 1Password.
+   <id> --issuer <issuer>`. The keychain then holds it, so the `.p8` is deleted, not kept: a lost
+   one is revoked and made again.
 
 ## Done when
 
