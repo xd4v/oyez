@@ -3381,10 +3381,10 @@ mod tests {
         known_clone(&vault, "api");
         let (workspace, cx) = workspace(cx, &vault, None);
         // What `oyez setup` would do, here a mark in the folder the pane starts in.
-        cx.update(|_, cx| cx.set_global(crate::shell::SetupLine("touch set-up-here".into())));
+        cx.update(|_, cx| cx.set_global(crate::shell::Oyez("touch".into())));
         workspace.update_in(cx, |w, window, cx| w.open_task(&task("api-task"), window, cx));
         let space = until_started(&workspace, cx, "api-task");
-        let mark = root_work(&vault).join("b/api-task/api/set-up-here");
+        let mark = root_work(&vault).join("b/api-task/api/setup");
         let ran = crate::test_support::until(|| {
             settle(cx);
             mark.exists()
@@ -3396,6 +3396,32 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!shell.read_with(cx, |terminal, _| terminal.exited()), "then your shell, not the end of the pane");
+    }
+
+    #[gpui::test]
+    fn the_first_task_s_shell_greets_you_once_with_oyez_welcome(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[]);
+        oyez_core::first_task::create(&vault.0, "tasks", "2026-12-12").unwrap();
+        let (workspace, cx) = workspace(cx, &vault, None);
+        // The `oyez` beside the app, here `touch`: its command a mark in the folder the pane starts in.
+        cx.update(|_, cx| cx.set_global(crate::shell::Oyez("touch".into())));
+        let first = task(oyez_core::first_task::ID);
+        workspace.update_in(cx, |w, window, cx| w.open_task(&first, window, cx));
+        until_started(&workspace, cx, oyez_core::first_task::ID);
+        let mark = root_work(&vault).join("tasks/set-up-oyez/welcome");
+        let ran = crate::test_support::until(|| {
+            settle(cx);
+            mark.exists()
+        });
+        assert!(ran, "oyez welcome, at its first prompt");
+        // Once: saved without it, it does not greet you again.
+        let saved = || oyez_core::space_file::load(&vault.0, &first).unwrap().unwrap();
+        let again = crate::test_support::until(|| {
+            cx.executor().advance_clock(crate::theme::motion::SAVE_SETTLE);
+            settle(cx);
+            saved().panes.values().all(|pane| pane.first.is_none())
+        });
+        assert!(again, "said once");
     }
 
     /// `api-task`'s worktree of `github.com/org/api`, made by hand, with a committed change to a

@@ -6,6 +6,10 @@
 /// Its id, and its file's name in the first board.
 pub const ID: &str = "set-up-oyez";
 
+/// The `oyez` command its shell runs at its first prompt: the banner, the agents to connect, one
+/// to start on this task.
+pub const WELCOME: &str = "welcome";
+
 /// The brief, as shipped: a task file whose `{created}` is the day it is made.
 pub const BRIEF: &str = include_str!("first_task/brief.md");
 
@@ -39,6 +43,12 @@ pub fn create(root: &std::path::Path, board: &str, created: &str) -> Result<(), 
     if space_file::load(root, &id).map_err(state)?.is_none() {
         let mut space = space_file::fresh();
         space.panes.values_mut().filter(|pane| pane.task_file).for_each(|pane| pane.preview = true);
+        // Its shell greets you first: the banner, the agents to connect, one to start.
+        let shell =
+            space.layout.tabs().into_iter().find(|tab| !space.panes.get(tab).is_some_and(|pane| pane.task_file));
+        if let Some(shell) = shell {
+            space.panes.entry(shell).or_default().first = Some(WELCOME.to_string());
+        }
         space_file::save(root, &id, &space).map_err(state)?;
     }
     crate::windows::save(root, &[crate::windows::Location::Space(id)]).map_err(state)

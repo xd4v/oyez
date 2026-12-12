@@ -230,16 +230,8 @@ impl SettingsView {
         let setup = self.setup.clone();
         let loading = cx.background_executor().spawn(async move {
             let found = (setup.find)();
-            let mut profiles = connect::profiles(&setup.home);
-            // An agent found with no config folder yet: its default, made on connect.
-            for agent in found.iter().filter(|agent| agent.program.is_some()) {
-                if !profiles.iter().any(|profile| profile.harness == agent.harness) {
-                    profiles
-                        .push(Profile { harness: agent.harness, folder: agent.harness.default_folder(&setup.home) });
-                }
-            }
-            profiles.sort_by_key(|profile| Harness::ALL.iter().position(|harness| *harness == profile.harness));
-            let rows = profiles
+            // Each config folder, and an agent found with none yet: its default, made on connect.
+            let rows = connect::offered(&setup.home, &found)
                 .into_iter()
                 .map(|profile| Row {
                     state: profile.linked(&setup.oyez),

@@ -70,6 +70,7 @@ pub mod timeline;
 pub mod vault;
 #[cfg(feature = "watch")]
 pub mod watch;
+pub mod welcome;
 pub mod windows;
 pub mod words;
 pub mod you;

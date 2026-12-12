@@ -28,6 +28,9 @@ usage: oyez [--vault <path>] [--json] <command>
   task edit <task> [--title <t>] [--set key=value]...
   setup                               this task's copies of its repos set up (repos.yml), and what
                                       they lack said; a new task's first pane runs it
+  welcome                             the banner, the agents on this Mac to connect, and one to start
+                                      on this task with its prompt shown; the first task's shell
+                                      runs it
   link <file>                         a file of your checkout linked into this copy, and into every
                                       task's (repos.yml), e.g. oyez link .env
   open <file> [--line <n>]            the file in a tab of this pane's space, beside it, e.g. oyez
@@ -56,6 +59,8 @@ pub enum Command {
     Mcp,
     /// Sets this pane's task's copies up (`repos.yml`), and says what they lack.
     Setup,
+    /// The banner, the agents to connect, and one to start on setting oyez up (the first task's).
+    Welcome,
     /// Links a file from your checkout into this copy, and into every task's (`repos.yml`).
     Link(String),
     /// Opens a file in a tab of this pane's space, at a line if given.
@@ -119,6 +124,10 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
         ["setup"] => {
             options(&flags, "setup", &[])?;
             Command::Setup
+        }
+        ["welcome"] => {
+            options(&flags, "welcome", &[])?;
+            Command::Welcome
         }
         ["link"] => return usage("`link` needs a file from your checkout, like `oyez link .env`"),
         ["link", file] => {
@@ -308,6 +317,7 @@ mod tests {
     #[test]
     fn setup_and_link_set_a_task_s_copies_up() {
         assert_eq!(command("setup"), Command::Setup);
+        assert_eq!(command("welcome"), Command::Welcome);
         assert_eq!(command("link .env"), Command::Link(".env".into()));
         assert_eq!(command("open docs/plan.md"), Command::Open { path: "docs/plan.md".into(), line: None });
         assert_eq!(command("open a.yml --line 12"), Command::Open { path: "a.yml".into(), line: Some(12) });

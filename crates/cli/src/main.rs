@@ -48,6 +48,7 @@ fn main() -> ExitCode {
     }
     let done = match &cli.command {
         Command::Setup => Some(setup(cli.vault.as_deref())),
+        Command::Welcome => Some(welcome()),
         Command::Link(file) => Some(link(cli.vault.as_deref(), file)),
         Command::Open { path, line } => Some(open(path, *line)),
         Command::Send(text) => Some(send(text)),
@@ -119,6 +120,127 @@ fn task_copies(root: &Path) -> Result<(Machine, Vec<Copy>, Vec<String>), String>
     let machine = Machine::here(root);
     let (copies, trouble) = setup::of_task(root, &machine, &task, home().as_deref())?;
     Ok((machine, copies, trouble))
+}
+
+/// `oyez welcome`, the first task's shell's greeting (`oyez_core::welcome`): the banner, the agents
+/// on this Mac to connect, several at once, connected as Settings › Agents does, then the one to
+/// start on this task, the prompt it starts with shown first. Picked, the pane becomes the agent's.
+fn welcome() -> Result<ExitCode, String> {
+    use oyez_core::connect::{self, Hooked};
+    use oyez_core::welcome::{self, Offer};
+    for line in banner() {
+        println!("{line}");
+    }
+    let ink = ink();
+    let bar = format!("{}\u{258d}{}", ink.automation, ink.reset);
+    let home = std::env::var("HOME").ok().filter(|home| !home.is_empty()).map(PathBuf::from);
+    let home = home.ok_or("no home folder: connect your agent in Settings \u{203a} Agents")?;
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let oyez = std::env::current_exe().map_err(|e| format!("cannot tell where oyez is: {e}"))?;
+    let backups = settings::support_dir(&home).join("backups");
+    let found = connect::find_agents(Path::new(&shell));
+    let offer = |profile: connect::Profile| {
+        let agent = found.iter().find(|agent| agent.harness == profile.harness);
+        // Its hooks running another `oyez` (the app's, a build moved) still reach this app: a
+        // pane says which. Connected; Settings › Agents brings it up to date.
+        let connected = matches!(profile.linked(&oyez), Ok(Hooked::Yes | Hooked::Stale));
+        Offer {
+            program: agent.and_then(|agent| agent.program.clone()),
+            version: agent.and_then(|agent| agent.version.clone()),
+            connected,
+            profile,
+        }
+    };
+    let mut offers: Vec<Offer> = connect::offered(&home, &found).into_iter().map(offer).collect();
+    let missing: Vec<_> = found
+        .iter()
+        .filter(|agent| agent.program.is_none() && !offers.iter().any(|offer| offer.profile.harness == agent.harness))
+        .map(|agent| agent.harness)
+        .collect();
+    println!();
+    if offers.is_empty() {
+        println!(
+            "{bar} {}No agent found on this Mac: oyez looked for claude, pi and codex on your PATH.{}",
+            ink.secondary, ink.reset
+        );
+        println!(
+            "{bar} {}Install one, then run oyez welcome again; or follow this task's brief by hand.{}",
+            ink.secondary, ink.reset
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    for line in welcome::offered(&offers, &missing, Some(&home), &ink) {
+        println!("{line}");
+    }
+    if offers.iter().any(|offer| !offer.connected) {
+        let chosen = loop {
+            let Some(said) = answer() else { return Ok(ExitCode::SUCCESS) };
+            match welcome::to_connect(&said, &offers) {
+                Ok(chosen) => break chosen,
+                Err(how) => println!("{bar} {}{how}{}", ink.secondary, ink.reset),
+            }
+        };
+        for index in chosen {
+            let offer = &mut offers[index];
+            let (title, folder) =
+                (offer.profile.harness.title(), oyez_core::paths::tilde(&offer.profile.folder, Some(&home)));
+            match offer.profile.link(&oyez, &backups, offer.program.as_deref()) {
+                Ok(()) => {
+                    println!(
+                        "{bar} {}\u{2713} {title}, {folder}: connected; Settings \u{203a} Agents takes it out exactly{}",
+                        ink.secondary, ink.reset
+                    );
+                    offer.connected = true;
+                }
+                Err(why) => println!("{bar} {}\u{d7} {title}, {folder}: {why}{}", ink.failed, ink.reset),
+            }
+        }
+    }
+    let startable: Vec<&Offer> = offers.iter().filter(|offer| offer.connected && offer.program.is_some()).collect();
+    if startable.is_empty() {
+        println!(
+            "{bar} {}Connect one in Settings \u{203a} Agents, then type its name here and say go.{}",
+            ink.secondary, ink.reset
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let task_file = std::env::var("TASK_FILE").ok().filter(|file| !file.is_empty());
+    let task_file = task_file.ok_or("run it in a task's pane: its agent is started on its task")?;
+    let prompt = welcome::prompt(Path::new(&task_file));
+    println!();
+    for line in welcome::start_question(&startable, &prompt, Some(&home), &ink) {
+        println!("{line}");
+    }
+    let chosen = loop {
+        let Some(said) = answer() else { return Ok(ExitCode::SUCCESS) };
+        match welcome::to_start(&said, startable.len()) {
+            Ok(chosen) => break chosen,
+            Err(how) => println!("{bar} {}{how}{}", ink.secondary, ink.reset),
+        }
+    };
+    let Some(chosen) = chosen else {
+        println!("{bar} {}Type claude, codex or pi here when you like, and say go.{}", ink.secondary, ink.reset);
+        return Ok(ExitCode::SUCCESS);
+    };
+    let launch = welcome::launch(startable[chosen], &prompt).ok_or("its program is not found")?;
+    println!("{bar} {}starting {}{}", ink.secondary, startable[chosen].profile.harness.title(), ink.reset);
+    use std::os::unix::process::CommandExt;
+    // The pane becomes the agent's: it ends, your shell's prompt is back.
+    let failed = std::process::Command::new(&launch.program).args(&launch.args).envs(launch.env).exec();
+    Err(format!("could not start {}: {failed}", launch.program.display()))
+}
+
+/// A line the person typed after `› `; none when the terminal closed.
+fn answer() -> Option<String> {
+    use std::io::{BufRead, Write};
+    let mut out = std::io::stdout();
+    let _ = write!(out, "\u{203a} ");
+    let _ = out.flush();
+    let mut said = String::new();
+    match std::io::stdin().lock().read_line(&mut said) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(said),
+    }
 }
 
 /// The box `--help` opens with (`oyez_core::banner`), in a terminal only: a script or an agent

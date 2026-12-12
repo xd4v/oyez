@@ -524,3 +524,28 @@ fn a_profile_without_atelier_s_is_left_alone_by_the_move() {
     assert_eq!(connect::migrate(&dir.0, oyez(), &backups(&dir), None), Ok(0));
     assert_eq!(fs::read_to_string(pi.folder.join("extensions/atelier.ts")).unwrap(), "// mine\n");
 }
+
+#[test]
+fn the_profiles_offered_are_each_folder_and_an_installed_agent_s_default_in_harness_order() {
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.0.join(".pi/agent")).unwrap();
+    fs::create_dir_all(dir.0.join(".claude-personal")).unwrap();
+    fs::create_dir_all(dir.0.join(".claude")).unwrap();
+    let found = |harness, installed: bool| connect::Found {
+        harness,
+        program: installed.then(|| PathBuf::from(format!("/bin/{}", harness.name()))),
+        version: None,
+    };
+    // Codex installed with no folder yet: its default, made when it connects.
+    let offered = connect::offered(&dir.0, &[found(Harness::Codex, true), found(Harness::Pi, false)]);
+    let said: Vec<(Harness, PathBuf)> = offered.into_iter().map(|p| (p.harness, p.folder)).collect();
+    assert_eq!(
+        said,
+        [
+            (Harness::Claude, dir.0.join(".claude")),
+            (Harness::Claude, dir.0.join(".claude-personal")),
+            (Harness::Pi, dir.0.join(".pi/agent")),
+            (Harness::Codex, dir.0.join(".codex")),
+        ]
+    );
+}

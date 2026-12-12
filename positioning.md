@@ -59,7 +59,8 @@ attention when it is needed (§8 here).
 **Not for** (say so: it builds trust with the people it is for):
 
 - Anyone who wants agents to run unseen in the cloud and hand back a pull request.
-- Anyone who wants oyez to pick, start or prompt their agents for them (§3: it never does).
+- Anyone who wants oyez to pick, start or prompt their agents for them (§3: it never does of its
+  own accord; setting up, it starts the one you pick, its prompt shown first).
 - Teams looking for a project tracker with sprints, estimates and reports.
 - Windows users. Linux later (§13).
 
@@ -75,7 +76,7 @@ each terminal is _for_; unlike background and cloud agents, the work happens whe
 and step in; unlike a task tracker, the board is alive with what the agents are doing right now.
 
 **Category:** _a workspace for running coding agents._ Not "agent orchestration" (it orchestrates
-nothing: it never starts an agent or tells it what to do, §3), not "AI IDE" (it has no AI and no
+nothing: it never starts an agent or tells it what to do of its own accord, §3), not "AI IDE" (it has no AI and no
 editor ambitions), not "terminal" (it is one, but that sells it short).
 
 **In one line** (title tags, a bio, a cask's description): oyez, a native Mac workspace for
@@ -124,7 +125,8 @@ says before your shell starts: dependencies installed, `.env` linked, and the ig
 copy still lacks named (§5).
 
 - Agents run in real terminal panes. You type `claude`, `codex` or `pi` and use them exactly as
-  you do today. oyez never starts or prompts one (§3).
+  you do today. oyez never starts or prompts one of its own accord (§3); setting up a new vault,
+  it starts the one you pick, on a prompt it shows you first.
 - A long command an agent runs pops into its own pane after 10 seconds, with a timer, and goes
   `quiet 1m` when it stops printing: slow keeps printing, stuck goes quiet (§6).
 - Close the app, come back: the layout, the folders, each agent's session and what each shell
@@ -212,7 +214,8 @@ the release build, on a stated Mac, before it is said in public (L0 call 8).
 Said plainly, on purpose. Each is true of the product (§1, §3, §11, §6).
 
 - It doesn't run agents in the cloud. They run on your Mac, where you can see them.
-- It doesn't start or prompt your agents. You do.
+- It doesn't start or prompt your agents. You do. (Setting up, you can pick one for it to start,
+  and you read the prompt first.)
 - It has no AI of its own. No model, no tokens, no bill from us.
 - It doesn't impose a process. Your columns, your hooks, your template.
 - No plugins, no git panel, no embedded browser. A column's hook is one line of YAML, and it can
@@ -408,8 +411,10 @@ when it lands, is new outlines in `crates/core/src/banner.rs`, not a new drawing
   them; quadrants (2 by 2) anywhere else, every monospace font having them. In the terminal's own
   text colour (bone with true colour, never lime, blue, coral or violet), then the headline in
   bold with the version at the 80th column, then the close. Under 80 columns the 40-column box,
-  under 40 ` OYEZ. ` in reverse video, with `TERM=dumb` the words alone. Only on `--help`; when
-  its output is not a terminal, plain text. Nothing else in the command is branded. The text
+  under 40 ` OYEZ. ` in reverse video, with `TERM=dumb` the words alone. On `--help`, and on the
+  first task's welcome (`oyez welcome`, David, 12 December 2026: the first thing a new vault's
+  shell shows); when its output is not a terminal, plain text. Nothing else in the command is
+  branded. The text
   masters in `assets/Terminal/` are the same box for a cell twice as tall, for the README.
 - **Motion:** it does not move, it cuts. Hard cuts and linear slides; nothing loops. The breathing
   dot is the product's, and the only thing that breathes.
@@ -527,7 +532,7 @@ surface, it is a bug.
 | "checks run first", "a failing check stops the move"                                     | 9 and 10 December 2026 (§9)                                    | the task moves at once; its checks run after; one that fails takes it back |
 | a teams plan, "teams will pay for a hosted relay later", "free for solo use"             | 11 December 2026 (David)                                       | free for individuals; nothing about paid plans                             |
 | Grille, the speaker-grille icon with a lit lens; a lime dot in the icon or the logotype  | 9 December 2026, Cell (§2)                                     | the box's icon, its `O.` black on bone                                     |
-| the app starting an agent, telling it its task, a Claude Code tab with ⌥⌘T               | 6 December 2026 (revamp item 2, §3)                            | you type `claude`, `codex` or `pi`; oyez never starts or prompts one       |
+| the app starting an agent, telling it its task, a Claude Code tab with ⌥⌘T               | 6 December 2026 (revamp item 2, §3)                            | you type `claude`, `codex` or `pi`; oyez never starts or prompts one of its own accord (the first run's welcome starts the one you pick, its prompt shown first: 12 December 2026) |
 | a command log, a summary and commands list at sign-off                                   | 5 December 2026 (revamp item 3, §8)                            | what runs is shown, never kept; the task file is the record                |
 | saved views and filters                                                                  | 5 December 2026 (revamp item 11, §6)                           | `1 waiting on you` and ⇧⌘U                                                 |
 | a "ready for review" notification                                                        | 6 December 2026 (§7)                                           | a turn over is a banner like any (`pi finished`)                           |

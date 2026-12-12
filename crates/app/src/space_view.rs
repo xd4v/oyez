@@ -225,7 +225,7 @@ pub struct Opened {
     /// What its shell panes showed when oyez last quit, each with its `restored` line.
     pub histories: HashMap<PaneId, Vec<u8>>,
     /// Its folder just made copies of its repos: its first shell pane sets them up before your
-    /// shell (`shell::SetupLine`).
+    /// shell (`shell::Oyez`).
     pub setup: bool,
 }
 
@@ -368,7 +368,11 @@ impl SpaceView {
     ) -> SpaceView {
         let Opened { loaded, env, diff, histories, setup } = opened;
         // What its first shell pane runs before your shell, when its copies were just made.
-        let mut setup = setup.then(|| cx.try_global::<crate::shell::SetupLine>().map(|line| line.0.clone())).flatten();
+        let oyez = cx.try_global::<crate::shell::Oyez>().map(|oyez| oyez.0.clone());
+        let line = |command: &str| oyez.as_ref().map(|oyez| format!("{oyez} {command}"));
+        let mut setup = setup.then(|| line("setup")).flatten();
+        // A saved pane's first command (the first task's `welcome`), with the same `oyez`.
+        let first_of = |command: Option<String>| command.and_then(|command| line(&command));
         let task = store.task.clone();
         let mut space = SpaceView::empty(program, cx);
         space.diff_source = diff;
@@ -385,6 +389,8 @@ impl SpaceView {
                 space.layout = saved.layout;
                 let arrange = saved.arrange;
                 let mut panes = saved.panes;
+                // A pane's first command runs once: the space is saved without it.
+                let mut greeted = false;
                 for pane in space.layout.tabs() {
                     let saved = panes.remove(&pane).unwrap_or_default();
                     if saved.task_file && space.task_file().is_none() {
@@ -409,7 +415,12 @@ impl SpaceView {
                             space.restoring.remove(&pane);
                         }
                         // Not in an agent's pane: what resumes it would be read as an answer.
-                        let first = if saved.agent.is_none() { setup.take() } else { None };
+                        let greeting = saved.agent.is_none().then(|| first_of(saved.first)).flatten();
+                        greeted |= greeting.is_some();
+                        let first = match saved.agent.is_none() {
+                            true => greeting.or_else(|| setup.take()),
+                            false => None,
+                        };
                         space.open_first(pane, saved.cwd, first, window, cx);
                         if let Some(agent) = saved.agent {
                             space.resume(pane, &agent, cx);
@@ -429,6 +440,9 @@ impl SpaceView {
                     jobs: 0,
                     last_write: Arc::default(),
                 });
+                if greeted {
+                    space.save_soon(cx);
+                }
                 // Its task landed in a column with a layout while it was closed: arranged now, and
                 // saved so, the request with it, as any change to its layout is.
                 if let Some(preset) = arrange {
@@ -956,6 +970,17 @@ impl SpaceView {
         }
     }
 
+    /// Saves the space once it holds still, though its layout is as it was saved (a pane's first
+    /// command used up).
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        let Some(saving) = &mut self.saving else { return };
+        saving.changed_at = cx.background_executor().now();
+        if !saving.armed {
+            saving.armed = true;
+            self.save_when_settled(motion::SAVE_SETTLE, cx);
+        }
+    }
+
     fn save_when_settled(&mut self, wait: Duration, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
@@ -1026,6 +1051,7 @@ impl SpaceView {
                             file: read.get(&pane).cloned(),
                             diff: diff == Some(pane),
                             preview: previewing.contains(&pane),
+                            first: None,
                         },
                     )
                 })
@@ -4694,6 +4720,7 @@ mod tests {
                 file: None,
                 diff: false,
                 preview: false,
+                first: None,
             },
         );
         panes.insert(
@@ -4705,6 +4732,7 @@ mod tests {
                 file: None,
                 diff: false,
                 preview: false,
+                first: None,
             },
         );
         let saved = SavedSpace { layout: layout.clone(), panes, arrange: None };

@@ -994,6 +994,19 @@ fn atelier_hooks(text: &str) -> bool {
     handlers(&fields).iter().any(atelier) || allowed(&fields).into_iter().any(atelier_rule)
 }
 
+/// The profiles to offer for connecting: each config folder in `home`, and the default of an agent
+/// `found` installed with none yet (made when it connects), in the agents' order.
+pub fn offered(home: &Path, found: &[Found]) -> Vec<Profile> {
+    let mut offered = profiles(home);
+    for agent in found.iter().filter(|agent| agent.program.is_some()) {
+        if !offered.iter().any(|profile| profile.harness == agent.harness) {
+            offered.push(Profile { harness: agent.harness, folder: agent.harness.default_folder(home) });
+        }
+    }
+    offered.sort_by_key(|profile| Harness::ALL.iter().position(|harness| *harness == profile.harness));
+    offered
+}
+
 /// The agents' config folders in a home folder: the default of each, then its other profiles
 /// (`~/.claude-personal`), folders only.
 pub fn profiles(home: &Path) -> Vec<Profile> {

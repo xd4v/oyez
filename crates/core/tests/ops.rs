@@ -282,6 +282,8 @@ fn a_vault_set_up_by_an_agent_opens_on_its_first_task() {
     let file = space.panes.values().find(|pane| pane.task_file).expect("the task file");
     assert!(file.preview, "read, not edited: the brief in its preview");
     assert_eq!(space.layout.tabs().len(), 2, "beside a shell, where the agent is started");
+    let shell = space.panes.values().find(|pane| !pane.task_file).expect("the shell");
+    assert_eq!(shell.first.as_deref(), Some("welcome"), "which greets you first: oyez welcome");
 
     // Again (the vault there already): its task, as you left it, is opened, never written over.
     fs::write(&path, "# Set up oyez\n\nmine\n").unwrap();
