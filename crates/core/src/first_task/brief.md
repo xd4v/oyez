@@ -63,8 +63,9 @@ github.com/acme/api:
 ```
 
 Try each command before writing it: clone the repo into the vault's `.oyez/scratch/<name>` with
-`git clone --local <checkout>`, run the command there with `run` (`cd` into it first,
-`MAIN_CHECKOUT` set to the checkout), and keep only what passes. Delete the scratch clone after.
+`git clone --local <checkout>`, run the command there (`cd` into it first, `MAIN_CHECKOUT` set
+to the checkout; with `run` when oyez offers it, so the person sees it), and keep only what
+passes. Delete the scratch clone after.
 oyez finds a checkout directly in the home folder; one elsewhere it asks for the first time a task
 names its repo: tell the person.
 

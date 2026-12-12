@@ -372,8 +372,8 @@ mod tests {
 
     #[test]
     fn the_vault_made_is_remembered_unless_oyez_vault_chose_it_for_this_launch() {
-        let dir = std::env::temp_dir().join(format!("oyez-first-run-{}", std::process::id()));
-        let (settings, root) = (dir.join("settings.json"), dir.join("oyez"));
+        let dir = crate::test_support::TempDir::new();
+        let (settings, root) = (dir.0.join("settings.json"), dir.0.join("oyez"));
         assert_eq!(remember(Some(&settings), true, &root), None, "remembered, nothing to say");
         let remembered = settings::load(&settings).unwrap();
         assert_eq!(remembered.current(), Some(root.as_path()));
@@ -382,7 +382,6 @@ mod tests {
         assert_eq!(remember(None, true, &root), None);
         assert!(!settings.exists(), "that vault alone, for this launch (decisions.md §4)");
         assert!(remember(None, false, &root).unwrap().contains("no home folder"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

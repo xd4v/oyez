@@ -44,38 +44,38 @@ pub fn create(root: &std::path::Path, board: &str, created: &str) -> Result<(), 
     crate::windows::save(root, &[crate::windows::Location::Space(id)]).map_err(state)
 }
 
-/// Each example of a vault file the brief shows: the file named first, in backticks, in the
-/// paragraph before its fence (`repos.yml`), and the example's text.
-pub fn examples(brief: &str) -> Vec<(String, String)> {
-    let named = |line: &str| {
-        let words = line.split('`').skip(1).step_by(2);
-        words.into_iter().find(|word| word.ends_with(".yml") || word.ends_with(".md")).map(String::from)
-    };
-    let (mut examples, mut paragraph, mut said) = (Vec::new(), false, None);
-    let mut lines = brief.lines();
-    while let Some(line) = lines.next() {
-        if line.trim_start().starts_with("```") {
-            let body = lines.by_ref().take_while(|line| !line.trim_start().starts_with("```"));
-            let body: String = body.map(|line| format!("{line}\n")).collect();
-            examples.extend(said.take().map(|file| (file, body)));
-            paragraph = false;
-        } else if line.trim().is_empty() {
-            paragraph = false;
-        } else {
-            if !paragraph {
-                said = None;
-            }
-            said = said.or_else(|| named(line));
-            paragraph = true;
-        }
-    }
-    examples
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::task::{Task, Value};
+
+    /// Each example of a vault file the brief shows: the file named first, in backticks, in the
+    /// paragraph before its fence (`repos.yml`), and the example's text.
+    fn examples(brief: &str) -> Vec<(String, String)> {
+        let named = |line: &str| {
+            let words = line.split('`').skip(1).step_by(2);
+            words.into_iter().find(|word| word.ends_with(".yml") || word.ends_with(".md")).map(String::from)
+        };
+        let (mut examples, mut paragraph, mut said) = (Vec::new(), false, None);
+        let mut lines = brief.lines();
+        while let Some(line) = lines.next() {
+            if line.trim_start().starts_with("```") {
+                let body = lines.by_ref().take_while(|line| !line.trim_start().starts_with("```"));
+                let body: String = body.map(|line| format!("{line}\n")).collect();
+                examples.extend(said.take().map(|file| (file, body)));
+                paragraph = false;
+            } else if line.trim().is_empty() {
+                paragraph = false;
+            } else {
+                if !paragraph {
+                    said = None;
+                }
+                said = said.or_else(|| named(line));
+                paragraph = true;
+            }
+        }
+        examples
+    }
 
     #[test]
     fn the_first_task_is_a_task_made_today() {
