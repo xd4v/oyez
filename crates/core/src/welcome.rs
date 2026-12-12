@@ -26,6 +26,14 @@ pub fn prompt(task_file: &Path) -> String {
     format!("Set oyez up. See {}: read the brief, ask me what the brief asks, and follow it.", task_file.display())
 }
 
+/// The line said first, above the banner: how to have the welcome again.
+pub fn rerun(ink: &Ink) -> String {
+    let Ink { automation, secondary, reset, .. } = ink;
+    format!(
+        "{automation}\u{258d}{reset} {secondary}You can re-run this setup using{reset} oyez welcome{secondary}.{reset}"
+    )
+}
+
 /// A key, as the menus take them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -135,13 +143,10 @@ impl Menu {
         let question = vec![
             ("Which agents do you use? Connected, an agent's dot follows it everywhere,".to_string(), true),
             ("and it gets oyez's tools.".to_string(), true),
+            // A line between the question and the list.
+            (String::new(), true),
         ];
-        Menu::of(
-            question,
-            rows,
-            true,
-            "\u{2191}\u{2193} move \u{b7} space tick \u{b7} \u{21b5} connect \u{b7} esc skip",
-        )
+        Menu::of(question, rows, true, "\u{2191}\u{2193} move \u{b7} space tick \u{b7} \u{21b5} submit \u{b7} esc exit")
     }
 
     /// The agent to start, of `startable`, showing the `prompt` it starts with.
@@ -160,13 +165,9 @@ impl Menu {
         let question = vec![
             ("What agent do you want to use to set up oyez? We'll send it this prompt:".to_string(), true),
             (format!("  {prompt}"), false),
+            (String::new(), true),
         ];
-        Menu::of(
-            question,
-            rows,
-            false,
-            "\u{2191}\u{2193} move \u{b7} \u{21b5} start \u{b7} esc none, I'll start one myself",
-        )
+        Menu::of(question, rows, false, "\u{2191}\u{2193} move \u{b7} \u{21b5} submit \u{b7} esc exit")
     }
 
     fn of(question: Vec<(String, bool)>, rows: Vec<Row>, several: bool, hint: &'static str) -> Menu {
@@ -210,9 +211,10 @@ impl Menu {
         let mut lines: Vec<String> = self
             .question
             .iter()
-            .map(|(text, quiet)| match quiet {
-                true => format!("{bar} {secondary}{text}{reset}"),
-                false => format!("{bar} {text}"),
+            .map(|(text, quiet)| match (text.is_empty(), quiet) {
+                (true, _) => bar.clone(),
+                (false, true) => format!("{bar} {secondary}{text}{reset}"),
+                (false, false) => format!("{bar} {text}"),
             })
             .collect();
         for (index, row) in self.rows.iter().enumerate() {
@@ -287,6 +289,11 @@ mod tests {
     }
 
     #[test]
+    fn it_says_first_how_to_run_it_again() {
+        assert_eq!(rerun(&Ink::plain()), "\u{258d} You can re-run this setup using oyez welcome.");
+    }
+
+    #[test]
     fn keys_are_read_as_a_terminal_sends_them() {
         use Key::*;
         assert_eq!(keys(b"\x1b[A\x1b[B\x1bOA\x1bOB"), [Up, Down, Up, Down], "arrows, either form");
@@ -306,11 +313,12 @@ mod tests {
             [
                 "\u{258d} Which agents do you use? Connected, an agent's dot follows it everywhere,",
                 "\u{258d} and it gets oyez's tools.",
+                "\u{258d}",
                 "\u{258d}   [x] Claude Code  ~/.claude           claude \u{b7} 2.1.4  connected",
                 "\u{258d} \u{203a} [ ] Claude Code  ~/.claude-personal  claude \u{b7} 2.1.4",
                 "\u{258d}   [ ] pi           ~/.pi/agent         pi \u{b7} 0.84.2",
                 "\u{258d}       Codex        not found on your PATH",
-                "\u{258d} \u{2191}\u{2193} move \u{b7} space tick \u{b7} \u{21b5} connect \u{b7} esc skip",
+                "\u{258d} \u{2191}\u{2193} move \u{b7} space tick \u{b7} \u{21b5} submit \u{b7} esc exit",
             ],
             "the cursor on the first not connected"
         );
@@ -320,7 +328,7 @@ mod tests {
         assert_eq!(menu.press(Key::Down), None, "the last it can be on: it stays");
         assert_eq!(menu.press(Key::Up), None);
         assert_eq!(menu.press(Key::Up), None, "never on one connected: it stays");
-        assert!(menu.lines(&Ink::plain(), false)[3].starts_with("\u{258d} \u{203a} [x] Claude Code"));
+        assert!(menu.lines(&Ink::plain(), false)[4].starts_with("\u{258d} \u{203a} [x] Claude Code"));
         assert_eq!(menu.press(Key::Enter), Some(Outcome::Chosen(vec![1, 2])));
         let ended = menu.lines(&Ink::plain(), true);
         assert!(ended.iter().all(|line| !line.contains('\u{203a}') && !line.contains("move")), "{ended:?}");
@@ -346,9 +354,10 @@ mod tests {
             [
                 "\u{258d} What agent do you want to use to set up oyez? We'll send it this prompt:",
                 "\u{258d}   Set oyez up.",
+                "\u{258d}",
                 "\u{258d} \u{203a} Claude Code  ~/.claude",
                 "\u{258d}   pi           ~/.pi/agent",
-                "\u{258d} \u{2191}\u{2193} move \u{b7} \u{21b5} start \u{b7} esc none, I'll start one myself",
+                "\u{258d} \u{2191}\u{2193} move \u{b7} \u{21b5} submit \u{b7} esc exit",
             ]
         );
         assert_eq!(menu.press(Key::Toggle), None, "one is chosen: no ticks");

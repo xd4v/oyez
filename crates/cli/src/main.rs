@@ -128,10 +128,11 @@ fn task_copies(root: &Path) -> Result<(Machine, Vec<Copy>, Vec<String>), String>
 fn welcome() -> Result<ExitCode, String> {
     use oyez_core::connect::{self, Hooked};
     use oyez_core::welcome::{self, Offer};
+    let ink = ink();
+    println!("{}", welcome::rerun(&ink));
     for line in banner() {
         println!("{line}");
     }
-    let ink = ink();
     let bar = format!("{}\u{258d}{}", ink.automation, ink.reset);
     let home = std::env::var("HOME").ok().filter(|home| !home.is_empty()).map(PathBuf::from);
     let home = home.ok_or("no home folder: connect your agent in Settings \u{203a} Agents")?;
