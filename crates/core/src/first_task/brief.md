@@ -6,13 +6,9 @@ created: {created}
 # Set up oyez
 
 ## Spec
-Fit this vault to your repos and the way you work. Your agent asks you a few questions, writes
-the vault's files, tries each setup command, and moves this task to review with what it wrote.
-You read it, and move it on. Rather do it by hand? This is the checklist.
-
-**To start:** the shell beside this pane asks which of your agents to connect, then which to
-start on this task, showing the prompt it starts with (`oyez welcome`). Or connect one in
-Settings › Agents (⌘,), type `claude`, `codex` or `pi` there and say `go`.
+Fit this vault to the person's repos and the way they work: ask them what this brief asks, write
+the vault's files, try each setup command, and move this task to review with what you wrote. They
+read it, and move it on.
 
 ### oyez in five lines
 - A board is a folder in `boards/`; a task is a markdown file in it, in the column its `status:` names.

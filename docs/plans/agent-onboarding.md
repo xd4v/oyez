@@ -45,7 +45,7 @@ the task in review with its summary, your call.
 
 Shipped with the app, versioned with it, written as a task file (`set-up-oyez.md`). It is the
 whole of what the agent is told: oyez types nothing into it (§3). Read without an agent, it is the
-checklist. Draft:
+checklist. Draft (since 12 December 2026 it speaks to the agent alone: David, the person chose it in the welcome):
 
 ````markdown
 ---

@@ -194,10 +194,7 @@ fn welcome() -> Result<ExitCode, String> {
             "{bar} {}No agent found on this Mac: oyez looked for claude, pi and codex on your PATH.{}",
             ink.secondary, ink.reset
         );
-        println!(
-            "{bar} {}Install one, then run oyez welcome again; or follow this task's brief by hand.{}",
-            ink.secondary, ink.reset
-        );
+        println!("{bar} {}Install one, then run oyez welcome again.{}", ink.secondary, ink.reset);
         return Ok(ExitCode::SUCCESS);
     }
     let mut menu = welcome::Menu::connect(&offers, &missing, Some(&home));

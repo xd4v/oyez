@@ -1,7 +1,7 @@
 //! The first task a new vault can start with (`docs/plans/agent-onboarding.md`): setting oyez up.
-//! Its spec is a brief your agent reads to fit the vault to your repos and the way you work, and
-//! a checklist without one. Shipped with the app, versioned with it, and tested against the
-//! formats it teaches, so it never drifts from them.
+//! Its spec is a brief for the agent the person chose in the welcome, who starts it on this file:
+//! to fit the vault to their repos and the way they work. Shipped with the app, versioned with it,
+//! and tested against the formats it teaches, so it never drifts from them.
 
 /// Its id, and its file's name in the first board.
 pub const ID: &str = "set-up-oyez";
@@ -97,6 +97,16 @@ mod tests {
         assert_eq!(task.field("created"), Some(&Value::Text("2026-12-12".into())));
         let sections: Vec<_> = task.sections().map(|(name, _)| name).collect();
         assert_eq!(sections, ["Spec", "Implementation", "Open questions"]);
+    }
+
+    #[test]
+    fn it_speaks_to_the_agent_the_person_chose_never_about_it() {
+        // The person chose the agent in the welcome, which starts it on this file (David, 12
+        // December 2026): what the brief says is for that agent alone.
+        let spec = Task::from_raw(&file("2026-12-12")).section_named("Spec").unwrap_or_default().to_string();
+        for aside in ["your agent", "To start", "by hand", "Settings \u{203a} Agents (\u{2318},)"] {
+            assert!(!spec.contains(aside), "{aside:?} is said to the person, not the agent");
+        }
     }
 
     #[test]
