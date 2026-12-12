@@ -9,6 +9,12 @@ use std::time::Duration;
 
 use crate::board::Hook;
 
+/// What a setup command is given beside your login shell's environment: this Mac's checkout of
+/// the repo, and the copy's name (`api`).
+pub const MAIN_CHECKOUT: &str = "MAIN_CHECKOUT";
+pub const REPO: &str = "REPO";
+pub const VARIABLES: [&str; 2] = [MAIN_CHECKOUT, REPO];
+
 /// One copy of a repo in a task's folder, and how it is set up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Copy {
@@ -67,6 +73,7 @@ pub enum Answer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ink {
     pub automation: String,
+    pub you: String,
     pub secondary: String,
     pub quiet: String,
     pub failed: String,
@@ -76,9 +83,10 @@ pub struct Ink {
 impl Ink {
     /// As a terminal shows them: 24-bit colour.
     pub fn terminal() -> Ink {
-        use crate::ink::{AUTOMATION, FAILED, QUIET, RESET, SECONDARY, fg};
+        use crate::ink::{AUTOMATION, FAILED, QUIET, RESET, SECONDARY, YOU, fg};
         Ink {
             automation: fg(AUTOMATION),
+            you: fg(YOU),
             secondary: fg(SECONDARY),
             quiet: fg(QUIET),
             failed: fg(FAILED),
@@ -90,6 +98,7 @@ impl Ink {
     pub fn plain() -> Ink {
         Ink {
             automation: String::new(),
+            you: String::new(),
             secondary: String::new(),
             quiet: String::new(),
             failed: String::new(),

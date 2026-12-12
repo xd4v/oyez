@@ -106,7 +106,14 @@ pub fn pixel_span(start: f32, end: f32, scale: f32) -> (f32, f32) {
 
 /// Whether `c` is drawn as shapes rather than from a font.
 pub fn is_drawn(c: char) -> bool {
-    matches!(c, '\u{e0b0}'..='\u{e0bf}' | '\u{2500}'..='\u{259f}')
+    matches!(c, '\u{e0b0}'..='\u{e0bf}' | '\u{2500}'..='\u{259f}') || dotted(c).is_some()
+}
+
+/// The dots of a block character beyond `U+2580` to `U+259F` (an octant, a quarter Unicode had
+/// before them): a font rarely has them, and none draws them the cell's size.
+fn dotted(c: char) -> Option<u8> {
+    let elsewhere = c == ' ' || ('\u{2580}'..='\u{259f}').contains(&c);
+    if elsewhere { None } else { oyez_core::blocks::dots(c) }
 }
 
 /// The shapes that draw `c` in `cell`; none for a character a font draws.
@@ -115,7 +122,7 @@ pub fn shapes(c: char, cell: Cell) -> Vec<Shape> {
         '\u{e0b0}'..='\u{e0bf}' => powerline(c, cell),
         '\u{2500}'..='\u{257f}' => box_drawing(c, cell),
         '\u{2580}'..='\u{259f}' => block(c, cell),
-        _ => Vec::new(),
+        _ => dotted(c).map(|dots| octants(dots, cell)).unwrap_or_default(),
     }
 }
 
@@ -476,6 +483,25 @@ fn block(c: char, cell: Cell) -> Vec<Shape> {
     }
 }
 
+/// A cell's dots, 2 across and 4 down (`oyez_core::blocks`): each a rectangle out to the cell's
+/// edges, its inner edges on whole device pixels, so dots join from cell to cell.
+fn octants(dots: u8, cell: Cell) -> Vec<Shape> {
+    let (w, h, scale) = (cell.width, cell.height, cell.scale);
+    let snap_x = |x: f32| ((cell.origin.0 + x) * scale).round() / scale - cell.origin.0;
+    let snap_y = |y: f32| ((cell.origin.1 + y) * scale).round() / scale - cell.origin.1;
+    let across = [0.0, snap_x(w / 2.0), w];
+    let down = [0.0, snap_y(h / 4.0), snap_y(h / 2.0), snap_y(h * 3.0 / 4.0), h];
+    let shapes = (0..8)
+        .filter(|dot| dots & 1 << dot != 0)
+        .map(|dot| {
+            let (column, row) = (dot % 2, dot / 2);
+            let (x0, x1, y0, y1) = (across[column], across[column + 1], down[row], down[row + 1]);
+            Shape::Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+        })
+        .collect();
+    merged(shapes)
+}
+
 /// Rectangles that are one line in two pieces (the same row or column, touching), as one.
 fn merged(shapes: Vec<Shape>) -> Vec<Shape> {
     let mut out: Vec<Shape> = Vec::new();
@@ -737,6 +763,28 @@ mod tests {
         assert_eq!(shapes('\u{2592}', CELL), [Shape::Shade(0.5)]);
         assert_eq!(shapes('\u{2593}', CELL), [Shape::Shade(0.75)]);
         assert!(('\u{2580}'..='\u{259f}').all(|c| is_drawn(c) && !shapes(c, CELL).is_empty()));
+    }
+
+    #[test]
+    fn an_octant_fills_its_dots_two_across_and_four_down_to_the_cell_s_edges() {
+        use oyez_core::blocks::octant;
+        let (w, h) = (CELL.width, CELL.height);
+        // Each dot's centre: in a shape exactly when the pattern has it.
+        let filled = |c: char, x: f32, y: f32| {
+            rects(c).iter().any(|(rx, ry, rw, rh)| (*rx..rx + rw).contains(&x) && (*ry..ry + rh).contains(&y))
+        };
+        for pattern in 0..=255u8 {
+            let c = octant(pattern);
+            assert!(c == ' ' || is_drawn(c), "{c:?} drawn, not from a font");
+            for dot in 0..8 {
+                let (x, y) = ((dot % 2) as f32 * w / 2.0 + w / 4.0, (dot / 2) as f32 * h / 4.0 + h / 8.0);
+                assert_eq!(filled(c, x, y), pattern & 1 << dot != 0, "{c:?} ({pattern}), dot {dot}");
+            }
+        }
+        // To the edges, its inner edges on whole device pixels, so octants join and read as one.
+        assert_eq!(rects(octant(0b0000_0001)), [(0.0, 0.0, 4.0, 5.0)], "BLOCK OCTANT-1's place");
+        assert_eq!(rects(octant(0b1000_0000)), [(4.0, 15.0, w - 4.0, 5.0)], "the bottom right");
+        assert!(!is_drawn('\u{1CEA1}'), "a three quarters' quarter is no pattern of dots: its font's");
     }
 
     #[test]

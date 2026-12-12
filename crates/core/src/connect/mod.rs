@@ -399,8 +399,21 @@ pub fn find_in_path(path: &str, name: &str, is_program: impl Fn(&Path) -> bool) 
 /// The PATH your login shell sets (where your terminal finds programs), else the app's own. Runs
 /// your shell: off the UI thread.
 pub fn login_path(shell: &Path) -> String {
+    use std::os::unix::process::CommandExt;
     let mut login = std::process::Command::new(shell);
     login.args(["-l", "-i", "-c", &format!("printf '%s%s%s' {PATH_MARK} \"$PATH\" {PATH_MARK}")]);
+    // In a session of its own, with no terminal: an interactive zsh takes the one it has, and a
+    // prompt (powerlevel10k's) draws on it, stopping `oyez welcome` as it reads keys.
+    unsafe extern "C" {
+        fn setsid() -> i32;
+    }
+    // SAFETY: `setsid` is async-signal-safe, called in the child between fork and exec.
+    unsafe {
+        login.pre_exec(|| {
+            setsid();
+            Ok(())
+        })
+    };
     let output = crate::process::output_within(login, FIND_TIMEOUT).ok().flatten();
     let shell_path = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
     let path = shell_path.as_deref().and_then(marked_path).map(String::from).or_else(|| std::env::var("PATH").ok());
@@ -992,6 +1005,19 @@ fn atelier_hooks(text: &str) -> bool {
     let Ok(fields) = fields(Some(text)) else { return false };
     let atelier = |handler: &&Json| ours(handler).is_some_and(|program| program_name(&program) == renamed::PROGRAM);
     handlers(&fields).iter().any(atelier) || allowed(&fields).into_iter().any(atelier_rule)
+}
+
+/// The profiles to offer for connecting: each config folder in `home`, and the default of an agent
+/// `found` installed with none yet (made when it connects), in the agents' order.
+pub fn offered(home: &Path, found: &[Found]) -> Vec<Profile> {
+    let mut offered = profiles(home);
+    for agent in found.iter().filter(|agent| agent.program.is_some()) {
+        if !offered.iter().any(|profile| profile.harness == agent.harness) {
+            offered.push(Profile { harness: agent.harness, folder: agent.harness.default_folder(home) });
+        }
+    }
+    offered.sort_by_key(|profile| Harness::ALL.iter().position(|harness| *harness == profile.harness));
+    offered
 }
 
 /// The agents' config folders in a home folder: the default of each, then its other profiles

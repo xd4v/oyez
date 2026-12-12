@@ -23,6 +23,10 @@ Everything else is text, as before.
 2. Box drawing, `U+2500` to `U+257F`: light, heavy and double lines, dashes, rounded corners,
    diagonals.
 3. Block elements, `U+2580` to `U+259F`: halves, eighths, quadrants, shades.
+4. Octants (12 December 2026), a cell's 2 by 4 dots: `U+1CD00` to `U+1CDE5`, and the four
+   quarters of a half Unicode encoded before them (`U+1CEA0`, `U+1CEA3`, `U+1CEA8`, `U+1CEAB`)
+   with `U+1FB82`, `U+1FB85`, `U+1FBE6`, `U+1FBE7`; which dots each fills is `core::blocks`. The
+   banner of `oyez --help` is drawn in them in oyez's own panes; fonts rarely have them.
 
 ## How it is built
 

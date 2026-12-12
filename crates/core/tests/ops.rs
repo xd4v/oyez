@@ -224,6 +224,78 @@ fn a_vault_is_made_only_where_nothing_else_is() {
     ops::create_vault(&empty, "tasks").unwrap();
 }
 
+/// A vault whose `board.yml` and `repos.yml` each hold a mistake, as an agent might write them.
+fn vault_with_mistakes() -> TempDir {
+    let dir = TempDir::new();
+    dir.file("boards/b/board.yml", "columns: [todo, done]\nhooks:\n  on_status:\n    done:\n      - name: push\n");
+    dir.file("boards/b/one.md", "---\nstatus: todo\n---\n# One\n");
+    dir.file("repos.yml", "acme/api:\n  setup:\n    - npm ci\ngithub.com/acme/web:\n  - npm ci\n");
+    dir
+}
+
+#[test]
+fn every_command_says_what_repos_yml_gets_wrong_as_it_does_board_yml() {
+    use oyez_core::actions::{Action, perform};
+    let dir = vault_with_mistakes();
+    let done = perform(&dir.0, Action::BoardList, false, "2026-12-12").unwrap();
+    let said = done.problems.unwrap_or_default();
+    assert!(said.contains("boards/b/board.yml: line 5"), "{said}");
+    assert!(said.contains("repos.yml: line 1: `acme/api` is not a repo"), "{said}");
+    assert!(said.contains("line 4: `github.com/acme/web`: its commands go under `setup:`"), "{said}");
+}
+
+#[test]
+fn check_says_each_mistake_with_its_file_and_line_and_fails_until_none() {
+    use oyez_core::actions::{Action, perform};
+    let dir = vault_with_mistakes();
+    let done = perform(&dir.0, Action::Check, false, "2026-12-12").unwrap();
+    assert!(done.failed, "a mistake fails it, so an agent or a script knows");
+    assert!(done.out.contains("repos.yml: line 1:") && done.out.contains("boards/b/board.yml: line 5"), "{}", done.out);
+    assert_eq!(done.problems, None, "said once, as its answer");
+    let json = perform(&dir.0, Action::Check, true, "2026-12-12").unwrap();
+    let list = oyez_core::json::Json::parse(json.out.trim()).unwrap();
+    let files: Vec<&str> =
+        list.as_array().unwrap().iter().filter_map(|p| p.get("file").and_then(|f| f.as_str())).collect();
+    assert_eq!(files, ["boards/b/board.yml", "repos.yml"], "in the JSON itself, not only on stderr");
+    // Fixed: it says so, and passes.
+    dir.file("boards/b/board.yml", "columns: [todo, done]\n");
+    dir.file("repos.yml", "github.com/acme/api:\n  setup:\n    - npm ci\n");
+    let done = perform(&dir.0, Action::Check, false, "2026-12-12").unwrap();
+    assert!(!done.failed && done.out == "every file reads as written\n", "{}", done.out);
+    assert_eq!(perform(&dir.0, Action::Check, true, "2026-12-12").unwrap().out, "[]\n");
+}
+
+#[test]
+fn a_vault_set_up_by_an_agent_opens_on_its_first_task() {
+    use oyez_core::first_task;
+    use oyez_core::windows::{self, Location};
+    let dir = TempDir::new();
+    let root = dir.0.join("oyez");
+    first_task::create(&root, "tasks", "2026-12-12").unwrap();
+    let vault = Vault::load(&root).unwrap();
+    let id = TaskId::parse(first_task::ID).unwrap();
+    let path = root.join("boards/tasks/set-up-oyez.md");
+    assert_eq!(fs::read_to_string(&path).unwrap(), first_task::file("2026-12-12"), "the brief, made today");
+    assert!(vault.is_taken(first_task::ID) && root.join(".git").is_dir(), "a vault, with its task");
+    assert_eq!(windows::load(&root).unwrap(), [Location::Space(id.clone())], "the window opens on its space");
+    let space = space_file::load(&root, &id).unwrap().expect("its space");
+    // Its shell alone, the task file closed (David, 12 December 2026: the welcome first; ⇧⌘E
+    // shows the brief).
+    assert_eq!(space.layout.tabs(), [PaneId(0)], "one pane: its shell");
+    let shell = &space.panes[&PaneId(0)];
+    assert!(!shell.task_file, "the task file closed at first");
+    assert_eq!(shell.first.as_deref(), Some("welcome"), "which greets you first: oyez welcome");
+
+    // Again (the vault there already): its task, as you left it, is opened, never written over.
+    fs::write(&path, "# Set up oyez\n\nmine\n").unwrap();
+    first_task::create(&root, "tasks", "2026-12-13").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# Set up oyez\n\nmine\n");
+    let code = dir.0.join("code");
+    fs::create_dir_all(&code).unwrap();
+    fs::write(code.join("Cargo.toml"), "").unwrap();
+    assert!(invalid(first_task::create(&code, "tasks", "2026-12-12")).contains("not empty"), "as Create refuses");
+}
+
 #[test]
 fn a_team_s_vault_is_cloned_and_must_be_a_vault() {
     let dir = TempDir::new();

@@ -20,11 +20,12 @@ pub struct ShellStart {
 
 impl Global for ShellStart {}
 
-/// The line a new task's first pane runs before your shell (`oyez setup`, the `oyez` beside this
-/// app): set at launch. None, nothing runs first.
-pub struct SetupLine(pub String);
+/// The `oyez` beside this app, as a shell word: a new task's first pane runs its `setup` before
+/// your shell, and a saved pane its first command (the first task's `welcome`). Set at launch;
+/// none, nothing runs first.
+pub struct Oyez(pub String);
 
-impl Global for SetupLine {}
+impl Global for Oyez {}
 
 /// The `oyez` beside this app: what panes find first on their `PATH`, connected hooks run, and a
 /// new task's first pane runs.

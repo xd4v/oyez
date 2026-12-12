@@ -253,7 +253,7 @@ impl TerminalView {
     /// output below: shown, never run.
     ///
     /// `first`: a line run before the program, in its session, the program taking over after it
-    /// (a new task's setup before your shell, `shell::SetupLine`).
+    /// (a new task's setup before your shell, `shell::Oyez`).
     pub fn restored(
         program: Option<(String, Vec<String>)>,
         cwd: Option<PathBuf>,

@@ -524,3 +524,52 @@ fn a_profile_without_atelier_s_is_left_alone_by_the_move() {
     assert_eq!(connect::migrate(&dir.0, oyez(), &backups(&dir), None), Ok(0));
     assert_eq!(fs::read_to_string(pi.folder.join("extensions/atelier.ts")).unwrap(), "// mine\n");
 }
+
+#[test]
+fn the_profiles_offered_are_each_folder_and_an_installed_agent_s_default_in_harness_order() {
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.0.join(".pi/agent")).unwrap();
+    fs::create_dir_all(dir.0.join(".claude-personal")).unwrap();
+    fs::create_dir_all(dir.0.join(".claude")).unwrap();
+    let found = |harness, installed: bool| connect::Found {
+        harness,
+        program: installed.then(|| PathBuf::from(format!("/bin/{}", harness.name()))),
+        version: None,
+    };
+    // Codex installed with no folder yet: its default, made when it connects.
+    let offered = connect::offered(&dir.0, &[found(Harness::Codex, true), found(Harness::Pi, false)]);
+    let said: Vec<(Harness, PathBuf)> = offered.into_iter().map(|p| (p.harness, p.folder)).collect();
+    assert_eq!(
+        said,
+        [
+            (Harness::Claude, dir.0.join(".claude")),
+            (Harness::Claude, dir.0.join(".claude-personal")),
+            (Harness::Pi, dir.0.join(".pi/agent")),
+            (Harness::Codex, dir.0.join(".codex")),
+        ]
+    );
+}
+
+/// Your login shell, asked for its PATH, never touches the terminal oyez runs in: an interactive
+/// zsh takes it over (and your prompt draws on it), stopping `oyez welcome` as it reads keys.
+#[test]
+fn the_login_shell_asked_for_path_has_no_terminal_of_yours() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new();
+    let shell = dir.0.join("shell");
+    let mark = connect::PATH_MARK;
+    fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\ngroup=$(ps -o pgid= -p $$ | tr -d ' ')\n\
+             if (: </dev/tty) 2>/dev/null; then tty=yes; else tty=none; fi\n\
+             printf '%s%s %s %s%s' {mark} \"$group\" \"$$\" \"$tty\" {mark}\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+    let said = connect::login_path(&shell);
+    let [group, pid, tty] = said.split(' ').collect::<Vec<_>>()[..] else { panic!("the shell said {said:?}") };
+    assert_eq!(group, pid, "a session of its own: {said}");
+    assert_eq!(tty, "none", "no terminal to take: {said}");
+}

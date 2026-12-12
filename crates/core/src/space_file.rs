@@ -38,6 +38,9 @@ pub struct SavedPane {
     pub diff: bool,
     /// A markdown file, the task file's or another's, showing its preview.
     pub preview: bool,
+    /// An `oyez` command a shell pane runs at its first prompt, once (`welcome`, the first task's):
+    /// a command of the `oyez` beside the app, never a line of its own.
+    pub first: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +98,9 @@ impl SavedSpace {
             if saved.diff {
                 fields.push(("diff".into(), Json::Bool(true)));
             }
+            if let Some(first) = &saved.first {
+                fields.push(("first".into(), Json::str(first)));
+            }
             Json::Object(fields)
         });
         let mut fields = vec![
@@ -138,10 +144,15 @@ impl SavedSpace {
             let task_file = entry.get("task_file") == Some(&Json::Bool(true));
             let file = entry.get("file").and_then(Json::as_str).map(PathBuf::from);
             let diff = entry.get("diff") == Some(&Json::Bool(true));
-            if cwd.is_some() || agent.is_some() || task_file || file.is_some() || diff {
+            // A shell's: one word, an `oyez` command, never a line to run of its own.
+            let command = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase() || c == '-');
+            let shell = !task_file && file.is_none() && !diff && agent.is_none();
+            let first =
+                entry.get("first").and_then(Json::as_str).filter(|word| shell && command(word)).map(String::from);
+            if cwd.is_some() || agent.is_some() || task_file || file.is_some() || diff || first.is_some() {
                 // Only a file's pane previews: the task file, or a markdown file.
                 let preview = (task_file || file.is_some()) && entry.get("preview") == Some(&Json::Bool(true));
-                panes.insert(id, SavedPane { cwd, agent, task_file, file, diff, preview });
+                panes.insert(id, SavedPane { cwd, agent, task_file, file, diff, preview, first });
             }
         }
         let layout = Layout::restore(root, focused, names).map_err(|why| invalid(&why))?;
@@ -299,6 +310,7 @@ mod tests {
                 file: None,
                 diff: false,
                 preview: false,
+                first: None,
             },
         );
         panes.insert(
@@ -314,6 +326,7 @@ mod tests {
                 diff: false,
                 file: None,
                 preview: false,
+                first: None,
             },
         );
         SavedSpace { layout, panes, arrange: None }
@@ -401,6 +414,20 @@ mod tests {
         space.panes.entry(pane).or_default().task_file = true;
         let back = SavedSpace::from_json(&Json::parse(&space.to_json().to_string()).unwrap()).unwrap();
         assert!(back.panes[&pane].task_file);
+    }
+
+    #[test]
+    fn a_shell_s_first_oyez_command_is_kept_until_it_runs() {
+        let mut space = fresh();
+        space.panes.insert(PaneId(0), SavedPane { first: Some("welcome".into()), ..SavedPane::default() });
+        let json = space.to_json().to_string();
+        assert!(json.contains(r#""first":"welcome""#), "{json}");
+        let back = SavedSpace::from_json(&Json::parse(&json).unwrap()).unwrap();
+        assert_eq!(back.panes[&PaneId(0)].first.as_deref(), Some("welcome"));
+        // Only an oyez command, a word: never a line of its own to run.
+        let line = json.replace(r#""first":"welcome""#, r#""first":"welcome; rm -rf ~""#);
+        let back = SavedSpace::from_json(&Json::parse(&line).unwrap()).unwrap();
+        assert_eq!(back.panes.get(&PaneId(0)).and_then(|pane| pane.first.clone()), None);
     }
 
     #[test]

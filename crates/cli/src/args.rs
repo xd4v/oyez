@@ -11,6 +11,9 @@ usage: oyez [--vault <path>] [--json] <command>
 
   board list                          boards, with their tasks per column
   board new <name> [--columns a,b,c]  a new board (columns default to todo, ongoing, review, done)
+  check                               what of the vault's files oyez cannot use as written
+                                      (board.yml, repos.yml), each with its file and line;
+                                      fails while there is any
   task list [--board <b>] [--status <s>]
   task new <title> --board <b> [--status <s>] [--id <id>] [--spec <text>] [--repo <address>]...
                                       in a task's pane, its repos unless --repo names some
@@ -25,12 +28,16 @@ usage: oyez [--vault <path>] [--json] <command>
   task edit <task> [--title <t>] [--set key=value]...
   setup                               this task's copies of its repos set up (repos.yml), and what
                                       they lack said; a new task's first pane runs it
+  welcome                             the banner, the agents on this Mac to connect, and one to start
+                                      on this task with its prompt shown; the first task's shell
+                                      runs it
   link <file>                         a file of your checkout linked into this copy, and into every
                                       task's (repos.yml), e.g. oyez link .env
   open <file> [--line <n>]            the file in a tab of this pane's space, beside it, e.g. oyez
                                       open docs/plan.md
   send <text>                         typed into this task's agent's pane and sent, as ⌘L does,
-                                      e.g. from a column's hook: oyez send /quality-check
+                                      e.g. from a column's hook: oyez send /quality-check, and
+                                      says where it went: sent to Claude Code in fix-auth · pane 3
   status working|waiting|done         an agent's state, from its hooks, in a task's pane
   mcp                                 the MCP server, for an agent (its MCP config runs it)
 
@@ -53,6 +60,8 @@ pub enum Command {
     Mcp,
     /// Sets this pane's task's copies up (`repos.yml`), and says what they lack.
     Setup,
+    /// The banner, the agents to connect, and one to start on setting oyez up (the first task's).
+    Welcome,
     /// Links a file from your checkout into this copy, and into every task's (`repos.yml`).
     Link(String),
     /// Opens a file in a tab of this pane's space, at a line if given.
@@ -117,6 +126,10 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
             options(&flags, "setup", &[])?;
             Command::Setup
         }
+        ["welcome"] => {
+            options(&flags, "welcome", &[])?;
+            Command::Welcome
+        }
         ["link"] => return usage("`link` needs a file from your checkout, like `oyez link .env`"),
         ["link", file] => {
             options(&flags, "link", &[])?;
@@ -134,6 +147,10 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
         ["send", text @ ..] => {
             options(&flags, "send", &[])?;
             Command::Send(text.join(" "))
+        }
+        ["check"] => {
+            options(&flags, "check", &[])?;
+            Command::Act(Action::Check)
         }
         ["board"] => return usage("`board` needs a subcommand: board list, board new <name>"),
         ["board", "list"] => {
@@ -269,6 +286,20 @@ mod tests {
         cli(line).unwrap_err().0
     }
 
+    /// The first task's brief teaches `oyez` (`oyez_core::first_task`): each command it names
+    /// parses, so a command renamed fails here until the brief follows.
+    #[test]
+    fn every_command_the_first_task_names_is_one_oyez_has() {
+        let brief = oyez_core::first_task::BRIEF;
+        let named: Vec<&str> = brief.split('`').skip(1).step_by(2).filter(|code| code.starts_with("oyez ")).collect();
+        assert!(!named.is_empty(), "it shows how to make a board");
+        for line in named {
+            let line = line.replace(['<', '>'], "");
+            let words: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
+            assert!(parse(&words).is_ok(), "`{line}` is no oyez command");
+        }
+    }
+
     #[test]
     fn no_command_or_help_is_help() {
         assert_eq!(command(""), Command::Help);
@@ -287,6 +318,7 @@ mod tests {
     #[test]
     fn setup_and_link_set_a_task_s_copies_up() {
         assert_eq!(command("setup"), Command::Setup);
+        assert_eq!(command("welcome"), Command::Welcome);
         assert_eq!(command("link .env"), Command::Link(".env".into()));
         assert_eq!(command("open docs/plan.md"), Command::Open { path: "docs/plan.md".into(), line: None });
         assert_eq!(command("open a.yml --line 12"), Command::Open { path: "a.yml".into(), line: Some(12) });
@@ -306,6 +338,7 @@ mod tests {
         assert_eq!(parse(&words).unwrap().command, Command::Send("two  spaces kept".into()), "quoted, as written");
         assert!(usage("send").contains("what to send"), "{}", usage("send"));
         assert!(usage("send hi --task x").contains("--task"));
+        assert!(HELP.contains("says where it went"), "its help says it answers: {HELP}");
     }
 
     #[test]
@@ -318,6 +351,7 @@ mod tests {
     #[test]
     fn board_commands() {
         assert_eq!(command("board list"), Command::Act(Action::BoardList));
+        assert_eq!(command("check"), Command::Act(Action::Check));
         assert_eq!(command("board new core"), Command::Act(Action::BoardNew { name: "core".into(), columns: None }));
         assert_eq!(
             command("board new core --columns todo,doing,,done"),

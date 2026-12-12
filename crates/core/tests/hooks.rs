@@ -172,6 +172,20 @@ fn a_column_s_hooks_are_prepared_in_the_task_s_folder_then_run_one_by_one() {
 }
 
 #[test]
+fn a_hook_run_is_handed_what_is_its_own_alone() {
+    use oyez_core::hooks::prepare;
+    let dir = TempDir::new();
+    let vault = dir.0.join("vault");
+    fs::create_dir_all(&vault).unwrap();
+    let config = "columns: [todo, done]\nhooks:\n  on_status:\n    done: [\"echo \\\"[$OYEZ_SECRET]\\\" >> $OYEZ_VAULT/said\"]\n";
+    let done = prepare(&vault, &machine(&dir), &run("done", config));
+    let handed = [("OYEZ_SECRET".to_string(), "its-own".to_string())];
+    assert!(done.run_hook_with(0, &handed).iter().all(|ran| ran.outcome == Outcome::Ok));
+    assert!(done.run_hook(0).iter().all(|ran| ran.outcome == Outcome::Ok));
+    assert_eq!(fs::read_to_string(vault.join("said")).unwrap(), "[its-own]\n[]\n", "the next run is not handed it");
+}
+
+#[test]
 fn a_hook_with_no_shell_to_run_in_never_passes() {
     use oyez_core::hooks::prepare;
     let dir = TempDir::new();

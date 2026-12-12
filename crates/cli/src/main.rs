@@ -11,6 +11,7 @@ use args::{Cli, Command};
 use oyez_core::actions::{self, Action};
 use oyez_core::agents::{self, Detail, Report};
 use oyez_core::board::Hook;
+use oyez_core::callers::{self, Secret};
 use oyez_core::date::today;
 use oyez_core::json::Json;
 use oyez_core::machine::Machine;
@@ -37,6 +38,9 @@ fn main() -> ExitCode {
         }
     };
     if cli.command == Command::Help {
+        for line in banner() {
+            println!("{line}");
+        }
         print!("{}", args::HELP);
         return ExitCode::SUCCESS;
     }
@@ -45,9 +49,10 @@ fn main() -> ExitCode {
     }
     let done = match &cli.command {
         Command::Setup => Some(setup(cli.vault.as_deref())),
+        Command::Welcome => Some(welcome()),
         Command::Link(file) => Some(link(cli.vault.as_deref(), file)),
         Command::Open { path, line } => Some(open(path, *line)),
-        Command::Send(text) => Some(send(text)),
+        Command::Send(text) => Some(send(text, cli.json)),
         _ => None,
     };
     if let Some(done) = done {
@@ -60,9 +65,9 @@ fn main() -> ExitCode {
         };
     }
     match vault_root(cli.vault.as_deref()).and_then(|root| run(&root, cli)) {
-        Ok(out) => {
+        Ok((out, failed)) => {
             print!("{out}");
-            ExitCode::SUCCESS
+            if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
         }
         Err(message) => {
             eprintln!("oyez: {message}");
@@ -84,7 +89,7 @@ fn mcp(vault: Option<&str>) -> ExitCode {
     let here = std::env::var("TASK_ID").ok().filter(|task| !task.is_empty());
     // The agent's pane, for the live tools: what it runs shows beside it.
     let pane = std::env::var(socket::PANE_ENV).ok().and_then(|pane| pane.parse().ok()).map(PaneId);
-    let mut server = oyez_mcp::Server::new(root, today, here).with_app(app_socket(), pane);
+    let mut server = oyez_mcp::Server::new(root, today, here).with_app(app_socket(), pane, secret());
     // Settings › Agents, as the agent starts: off, no tool to open a pane; an unreadable file, on.
     let settings = home().and_then(|home| settings::load(&settings::file(&home)).ok());
     if settings.is_some_and(|settings| !settings.agents.open_panes) {
@@ -118,6 +123,276 @@ fn task_copies(root: &Path) -> Result<(Machine, Vec<Copy>, Vec<String>), String>
     Ok((machine, copies, trouble))
 }
 
+/// `oyez welcome`, the first task's shell's greeting (`oyez_core::welcome`): the banner, the agents
+/// on this Mac to connect, several at once, connected as Settings › Agents does, then the one to
+/// start on this task, the prompt it starts with shown first. Picked, the pane becomes the agent's.
+fn welcome() -> Result<ExitCode, String> {
+    use oyez_core::connect::{self, Hooked};
+    use oyez_core::welcome::{self, Offer};
+    let ink = ink();
+    for line in welcome::opening(&banner(), &ink) {
+        println!("{line}");
+    }
+    let bar = format!("{}\u{258d}{}", ink.automation, ink.reset);
+    let home = std::env::var("HOME").ok().filter(|home| !home.is_empty()).map(PathBuf::from);
+    let home = home.ok_or("no home folder: connect your agent in Settings \u{203a} Agents")?;
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let oyez = std::env::current_exe().map_err(|e| format!("cannot tell where oyez is: {e}"))?;
+    let backups = settings::support_dir(&home).join("backups");
+    // The agents are found while you say who you are.
+    let finding = {
+        let shell = shell.clone();
+        std::thread::spawn(move || connect::find_agents(Path::new(&shell)))
+    };
+    let settings_file = settings::file(&home);
+    let set = settings::load(&settings_file).ok().and_then(|settings| settings.username);
+    // In the field already: what is set, else what GitHub, then GitLab, greet you by over ssh.
+    let known = set
+        .clone()
+        .or_else(|| oyez_core::you::greeted_anywhere(|host| oyez_core::you::ask_ssh(&oyez_core::you::ssh_args(host))));
+    let mut field = welcome::Field::username(known.as_deref());
+    let welcome::Answered::Username(name) = ask(&mut field, &ink, welcome::Answered::Cancelled) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    if name != set {
+        match settings::set_username(&settings_file, name.as_deref()) {
+            Ok(()) => match &name {
+                Some(name) => {
+                    println!("{bar} {}\u{2713} tasks you start are assigned to {name}{}", ink.secondary, ink.reset)
+                }
+                None => println!(
+                    "{bar} {}\u{2713} no username set: tasks you start are assigned to no one{}",
+                    ink.secondary, ink.reset
+                ),
+            },
+            Err(e) => println!("{bar} {}\u{d7} your username could not be kept: {e}{}", ink.failed, ink.reset),
+        }
+    }
+    println!();
+    let found = finding.join().unwrap_or_default();
+    let offer = |profile: connect::Profile| {
+        let agent = found.iter().find(|agent| agent.harness == profile.harness);
+        // Its hooks running another `oyez` (the app's, a build moved) still reach this app: a
+        // pane says which. Connected; Settings › Agents brings it up to date.
+        let connected = matches!(profile.linked(&oyez), Ok(Hooked::Yes | Hooked::Stale));
+        Offer {
+            program: agent.and_then(|agent| agent.program.clone()),
+            version: agent.and_then(|agent| agent.version.clone()),
+            connected,
+            profile,
+        }
+    };
+    let mut offers: Vec<Offer> = connect::offered(&home, &found).into_iter().map(offer).collect();
+    let missing: Vec<_> = found
+        .iter()
+        .filter(|agent| agent.program.is_none() && !offers.iter().any(|offer| offer.profile.harness == agent.harness))
+        .map(|agent| agent.harness)
+        .collect();
+    if offers.is_empty() {
+        println!(
+            "{bar} {}No agent found on this Mac: oyez looked for claude, pi and codex on your PATH.{}",
+            ink.secondary, ink.reset
+        );
+        println!("{bar} {}Install one, then run oyez welcome again.{}", ink.secondary, ink.reset);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut menu = welcome::Menu::connect(&offers, &missing, Some(&home));
+    if menu.asks() {
+        let welcome::Outcome::Chosen(chosen) = ask(&mut menu, &ink, welcome::Outcome::Cancelled) else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        for index in chosen {
+            let offer = &mut offers[index];
+            let (title, folder) =
+                (offer.profile.harness.title(), oyez_core::paths::tilde(&offer.profile.folder, Some(&home)));
+            match offer.profile.link(&oyez, &backups, offer.program.as_deref()) {
+                Ok(()) => {
+                    println!(
+                        "{bar} {}\u{2713} {title}, {folder}: connected; Settings \u{203a} Agents takes it out exactly{}",
+                        ink.secondary, ink.reset
+                    );
+                    offer.connected = true;
+                }
+                Err(why) => println!("{bar} {}\u{d7} {title}, {folder}: {why}{}", ink.failed, ink.reset),
+            }
+        }
+    } else {
+        for line in menu.lines(&ink, true) {
+            println!("{line}");
+        }
+    }
+    let startable: Vec<&Offer> = offers.iter().filter(|offer| offer.connected && offer.program.is_some()).collect();
+    if startable.is_empty() {
+        println!(
+            "{bar} {}Connect one in Settings \u{203a} Agents, then type its name here and say go.{}",
+            ink.secondary, ink.reset
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let task_file = std::env::var("TASK_FILE").ok().filter(|file| !file.is_empty());
+    let task_file = task_file.ok_or("run it in a task's pane: its agent is started on its task")?;
+    let prompt = welcome::prompt(Path::new(&task_file));
+    println!();
+    let mut menu = welcome::Menu::start(&startable, &prompt, Some(&home));
+    let welcome::Outcome::Chosen(chosen) = ask(&mut menu, &ink, welcome::Outcome::Cancelled) else {
+        println!("{bar} {}Type claude, codex or pi here when you like, and say go.{}", ink.secondary, ink.reset);
+        return Ok(ExitCode::SUCCESS);
+    };
+    let Some(&chosen) = chosen.first() else { return Ok(ExitCode::SUCCESS) };
+    let launch = welcome::launch(startable[chosen], &prompt).ok_or("its program is not found")?;
+    println!("{bar} {}starting {}{}", ink.secondary, startable[chosen].profile.harness.title(), ink.reset);
+    // The brief beside it, as markdown: what it reads is this file (David, 12 December 2026).
+    if let Err(why) = open(&task_file, None) {
+        println!("{bar} {}the brief is not shown beside: {why}{}", ink.secondary, ink.reset);
+    }
+    use std::os::unix::process::CommandExt;
+    // The pane becomes the agent's: it ends, your shell's prompt is back.
+    let failed = std::process::Command::new(&launch.program).args(&launch.args).envs(launch.env).exec();
+    Err(format!("could not start {}: {failed}", launch.program.display()))
+}
+
+/// Asks `asked` (a menu, a field) and takes keys until it is answered: drawn in place, the
+/// terminal without its line editing or echo meanwhile, given back as it was however it ends. Not
+/// in a terminal, it ends `cancelled`, said.
+fn ask<A: oyez_core::welcome::Asked>(asked: &mut A, ink: &Ink, cancelled: A::Answer) -> A::Answer {
+    use std::io::{Read, Write};
+    let Some(_keys) = Keys::take() else {
+        // Never silent: what it could not ask is said.
+        eprintln!("oyez: welcome asks in a terminal: run it in one, or connect your agent in Settings \u{203a} Agents");
+        return cancelled;
+    };
+    let columns = window().0.max(1);
+    let mut out = std::io::stdout();
+    // Rows a line takes on screen: a long one wraps.
+    let rows = |line: &String| visible(line).chars().count().max(1).div_ceil(columns);
+    // Its question once; the rest drawn again in place, `drawn` the screen rows it takes.
+    for line in &asked.lines(ink, false)[..asked.question_len()] {
+        let _ = write!(out, "{line}\r\n");
+    }
+    let mut drawn = 0;
+    let mut draw = |asked: &A, ended: bool, out: &mut std::io::Stdout| {
+        let lines = asked.lines(ink, ended);
+        let body = &lines[asked.question_len()..];
+        if drawn > 0 {
+            let _ = write!(out, "\x1b[{drawn}A\r\x1b[J");
+        }
+        for line in body {
+            let _ = write!(out, "{line}\r\n");
+        }
+        drawn = body.iter().map(rows).sum();
+        let _ = out.flush();
+    };
+    let _ = write!(out, "\x1b[?25l");
+    draw(asked, false, &mut out);
+    let mut bytes = [0u8; 64];
+    let ended = loop {
+        let read = match std::io::stdin().read(&mut bytes) {
+            Ok(0) | Err(_) => break cancelled,
+            Ok(read) => read,
+        };
+        if let Some(answer) = asked.take(&bytes[..read]) {
+            break answer;
+        }
+        draw(asked, false, &mut out);
+    };
+    draw(asked, true, &mut out);
+    let _ = write!(out, "\x1b[?25h");
+    let _ = out.flush();
+    ended
+}
+
+/// `line` without its colours: what takes room on screen.
+fn visible(line: &str) -> String {
+    let mut seen = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            chars.by_ref().find(|c| c.is_ascii_alphabetic());
+        } else {
+            seen.push(c);
+        }
+    }
+    seen
+}
+
+/// The terminal taking keys one at a time, unechoed (`stty`), for a menu: given back as it was
+/// when dropped.
+struct Keys {
+    saved: String,
+}
+
+impl Keys {
+    fn take() -> Option<Keys> {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            return None;
+        }
+        // Given the terminal: `output` alone hands `stty` no input, so nothing to read or set.
+        let stty = |args: &[&str]| {
+            let mut stty = std::process::Command::new("stty");
+            stty.args(args).stdin(std::process::Stdio::inherit());
+            stty.output().ok().filter(|done| done.status.success())
+        };
+        let saved = String::from_utf8(stty(&["-g"])?.stdout).ok()?.trim().to_string();
+        stty(&["-icanon", "-echo", "-isig", "min", "1", "time", "0"])?;
+        Some(Keys { saved })
+    }
+}
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("stty").arg(&self.saved).status();
+    }
+}
+
+/// The box `--help` opens with (`oyez_core::banner`), in a terminal only: a script or an agent
+/// reading the help gets its words alone.
+fn banner() -> Vec<String> {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() {
+        return Vec::new();
+    }
+    let (columns, cell) = window();
+    let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let terminal = oyez_core::banner::Terminal {
+        columns,
+        cell,
+        term: var("TERM"),
+        program: var("TERM_PROGRAM"),
+        colour: var("COLORTERM"),
+    };
+    oyez_core::banner::header(&terminal, env!("CARGO_PKG_VERSION"))
+}
+
+/// The terminal's width in columns, and a cell's size in pixels when it says (most do: oyez,
+/// Ghostty, kitty, iTerm2, WezTerm), from the kernel: no question asked of the terminal, no wait.
+fn window() -> (usize, Option<(f32, f32)>) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Winsize {
+        rows: u16,
+        columns: u16,
+        width: u16,
+        height: u16,
+    }
+    #[cfg(target_os = "macos")]
+    const TIOCGWINSZ: u64 = 0x4008_7468;
+    #[cfg(not(target_os = "macos"))]
+    const TIOCGWINSZ: u64 = 0x5413;
+    unsafe extern "C" {
+        fn ioctl(fd: i32, request: u64, ...) -> i32;
+    }
+    let mut size = Winsize::default();
+    // SAFETY: `size` is a valid `struct winsize` (four `unsigned short`) for the kernel to fill.
+    if unsafe { ioctl(1, TIOCGWINSZ, &mut size as *mut Winsize) } != 0 || size.columns == 0 {
+        // Not said: the help's own width.
+        return (80, None);
+    }
+    let cell = (size.width > 0 && size.height > 0 && size.rows > 0)
+        .then(|| (f32::from(size.width) / f32::from(size.columns), f32::from(size.height) / f32::from(size.rows)));
+    (usize::from(size.columns), cell)
+}
+
 /// The colours `oyez` writes its lines in: a terminal's where one shows them, none for an agent or
 /// a script reading the output.
 fn ink() -> Ink {
@@ -136,8 +411,8 @@ fn exec(machine: &Machine, copy: &Copy, hook: &Hook) -> Ended {
         .args(args)
         .arg(&hook.cmd)
         .current_dir(&copy.dir)
-        .env("MAIN_CHECKOUT", &copy.main_checkout)
-        .env("REPO", &copy.name)
+        .env(oyez_core::setup::MAIN_CHECKOUT, &copy.main_checkout)
+        .env(oyez_core::setup::REPO, &copy.name)
         .status();
     let exit = status.map(|status| status.code()).map_err(|e| format!("{shell}: {e}"));
     Ended { exit, took: started.elapsed() }
@@ -259,23 +534,38 @@ fn open(path: &str, line: Option<u32>) -> Result<ExitCode, String> {
     }
     let request =
         Request::OpenFile { task, caller, path: path.to_string_lossy().into_owned(), line: line.map(u64::from) };
-    ask_app(request)
+    ask_app(request).map(|_| ExitCode::SUCCESS)
 }
 
 /// Types `text` into this task's agent's pane and sends it (`oyez send`), from its pane or a
-/// column's hook: refused outside a task, and failing when it could not, so a hook says so.
-fn send(text: &str) -> Result<ExitCode, String> {
-    let outside = "oyez send types into a task's agent: run it in a task's pane or hook in oyez";
+/// column's hook: says who got it, in which task and pane, so whoever sent it can say so; refused
+/// outside a task, and failing when it could not, so a hook says so.
+fn send(text: &str, json: bool) -> Result<ExitCode, String> {
+    let outside = "oyez send types into a task's agent: run it in a task's pane or hook in oyez, or name the \
+                   task, TASK_ID=<id> oyez send ...";
     let task = std::env::var("TASK_ID").ok().and_then(|task| TaskId::parse(&task).ok()).ok_or(outside)?;
-    ask_app(Request::Send { task, text: text.to_string() })
+    let said = match ask_app(Request::Send { task: task.clone(), text: text.to_string() })? {
+        Reply::Sent { agent, pane } => oyez_core::output::sent(&agent, &task, pane, json),
+        // An app before it says its words alone.
+        _ if json => format!("{}\n", Json::object([("sent", Json::Bool(true)), ("task", Json::str(task.as_str()))])),
+        Reply::Said { text } => format!("{text} in {task}\n"),
+        _ => format!("sent in {task}\n"),
+    };
+    print!("{said}");
+    Ok(ExitCode::SUCCESS)
 }
 
-/// Asks the app that owns this pane (`oyez open`, `oyez send`), from its task's vault: done, or why
-/// not.
-fn ask_app(request: Request) -> Result<ExitCode, String> {
+/// The secret of the pane or hook this runs in (`OYEZ_SECRET`): what proves to the app it is one.
+fn secret() -> Option<Secret> {
+    std::env::var(callers::SECRET_ENV).ok().and_then(|secret| Secret::parse(&secret))
+}
+
+/// Asks the app that owns this pane (`oyez open`, `oyez send`), from its task's vault and with its
+/// secret: what it answered, or why not.
+fn ask_app(request: Request) -> Result<Reply, String> {
     let vault = std::env::var("OYEZ_VAULT").ok().filter(|vault| !vault.is_empty()).map(PathBuf::from);
-    match socket::call(&app_socket(), &Sent { vault, request }, APP_WAIT) {
-        Ok(Ok(_)) => Ok(ExitCode::SUCCESS),
+    match socket::call(&app_socket(), &Sent { vault, secret: secret(), request }, APP_WAIT) {
+        Ok(Ok(reply)) => Ok(reply),
         Ok(Err(refused)) => Err(refused.message),
         Err(ClientError::NotRunning) => Err("oyez is not running: open it, then again".into()),
         Err(failed) => Err(failed.to_string()),
@@ -404,7 +694,7 @@ fn status(args: &[String]) {
     };
     let request = Request::Status { task, pane: PaneId(pane), report, detail };
     // Its pane's vault: the app finds the agent there, then its task and pane (several vaults).
-    let sent = Sent { vault: var("OYEZ_VAULT").map(PathBuf::from), request };
+    let sent = Sent { vault: var("OYEZ_VAULT").map(PathBuf::from), secret: secret(), request };
     match socket::call(&path, &sent, STATUS_TIMEOUT) {
         Ok(Ok(Reply::Said { text })) if turn => {
             print!("{}", oyez_core::news::for_harness(printed_for.as_deref(), &text))
@@ -428,8 +718,10 @@ fn vault_root(flag: Option<&str>) -> Result<PathBuf, String> {
         .ok_or_else(|| "cannot find your home folder: pass --vault <path>".to_string())
 }
 
-fn run(root: &Path, cli: Cli) -> Result<String, String> {
-    let Command::Act(action) = cli.command else { return Ok(args::HELP.to_string()) };
+/// Does what `cli` asks of the vault at `root`: its answer, and whether it is a failure (`oyez
+/// check` finding a mistake), for the exit code.
+fn run(root: &Path, cli: Cli) -> Result<(String, bool), String> {
+    let Command::Act(action) = cli.command else { return Ok((args::HELP.to_string(), false)) };
     // A task command naming none: the task of the pane it runs in, else of the branch checked out
     // there.
     let here = || {
@@ -449,5 +741,5 @@ fn run(root: &Path, cli: Cli) -> Result<String, String> {
     if let Some(problems) = done.problems {
         eprint!("{problems}");
     }
-    Ok(done.out)
+    Ok((done.out, done.failed))
 }

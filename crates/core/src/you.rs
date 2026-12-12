@@ -44,6 +44,19 @@ pub fn assign(task: &mut Task, you: Option<String>) -> Result<Assigned, EditErro
     Ok(Assigned::You(you))
 }
 
+/// Where `oyez welcome` asks who you are when nothing says it, the first the one that wins.
+pub const HOSTS: [&str; 2] = ["git@github.com", "git@gitlab.com"];
+
+/// The username the first of `HOSTS` to name you greets you by, `ask` saying what each said. All
+/// asked at once: a network that drops ssh costs one timeout, not one a host.
+pub fn greeted_anywhere(ask: impl Fn(&str) -> Option<String> + Sync) -> Option<String> {
+    let ask = &ask;
+    std::thread::scope(|scope| {
+        let asking: Vec<_> = HOSTS.map(|host| scope.spawn(move || ask(host).as_deref().and_then(greeted))).into();
+        asking.into_iter().find_map(|asked| asked.join().ok().flatten())
+    })
+}
+
 /// The username an SSH greeting names: GitHub's `Hi <user>!`, GitLab's `Welcome to GitLab,
 /// @<user>!`. Anything else names nobody.
 pub fn greeted(said: &str) -> Option<String> {
@@ -57,6 +70,22 @@ pub fn greeted(said: &str) -> Option<String> {
         let allowed = name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
         (!name.is_empty() && allowed && !name.starts_with(['-', '.'])).then(|| name.to_string())
     })
+}
+
+/// A username as typed (the welcome, Settings › General): GitHub's or GitLab's, its `@` dropped;
+/// nothing typed clears it. `Err` says what one is.
+pub fn username(typed: &str) -> Result<Option<String>, String> {
+    let name = typed.trim();
+    let name = name.strip_prefix('@').unwrap_or(name);
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let allowed = name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let ends = |c: char| name.starts_with(c) || name.ends_with(c);
+    match allowed && !ends('-') && !ends('.') && name.len() <= 255 {
+        true => Ok(Some(name.to_string())),
+        false => Err(format!("`{name}` is not a username: letters, digits, - _ and ., like xd4v")),
+    }
 }
 
 /// Where git reaches a remote over SSH, as ssh is to be asked: `git@github.com-xd4v` for
@@ -96,8 +125,8 @@ pub const SSH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const KEPT: &str = "greeted.json";
 
 /// What `assign` says when you are not known, and where to say who you are.
-pub const UNKNOWN: &str = "no assignee set: oyez does not know your GitHub username; \
-                           set it as \"username\" in ~/Library/Application Support/oyez/settings.json";
+pub const UNKNOWN: &str = "no assignee set: oyez does not know your GitHub or GitLab username; \
+                           oyez welcome asks it";
 
 /// Runs ssh with these arguments: what it said (out, then err) whatever its exit, `None` when it
 /// could not run or took too long. A stand-in in tests: real ssh never runs there.
@@ -252,6 +281,27 @@ pub fn edit_file(
 mod tests {
     use super::*;
 
+    #[test]
+    fn greeted_anywhere_asks_every_host_at_once_and_github_wins() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let gitlab = "Welcome to GitLab, @jane!";
+        let github = "Hi xd4v! You've successfully authenticated, but GitHub does not provide shell access.";
+        // Each host waits for the other to be asked: asked one after the other, neither answers.
+        let asked = AtomicUsize::new(0);
+        let both = |host: &str| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while asked.load(Ordering::SeqCst) < HOSTS.len() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            (asked.load(Ordering::SeqCst) == HOSTS.len()).then(|| if host.contains("github") { github } else { gitlab })
+        };
+        assert_eq!(greeted_anywhere(|host| both(host).map(String::from)).as_deref(), Some("xd4v"), "at once");
+        let gitlab_only = |host: &str| host.contains("gitlab").then(|| gitlab.to_string());
+        assert_eq!(greeted_anywhere(gitlab_only).as_deref(), Some("jane"), "GitHub saying nothing");
+        assert_eq!(greeted_anywhere(|_| Some("Permission denied (publickey).".into())), None);
+    }
+
     const TODO: &str = "---\nstatus: todo # where it is\ntags: [a]\n---\n\n# Undo moves\n\nBody.\n";
 
     fn moved(raw: &str, status: &str, you: Option<&str>) -> (String, Assigned) {
@@ -345,6 +395,17 @@ mod tests {
             "",
         ] {
             assert_eq!(destination(not), None, "{not:?}");
+        }
+    }
+
+    #[test]
+    fn a_username_typed_is_read_kindly_and_a_name_that_is_none_is_said() {
+        assert_eq!(username(" xd4v "), Ok(Some("xd4v".into())));
+        assert_eq!(username("@xd4v"), Ok(Some("xd4v".into())), "its @ dropped");
+        assert_eq!(username("jane.doe_2"), Ok(Some("jane.doe_2".into())), "GitLab's dots and underscores");
+        assert_eq!(username(""), Ok(None), "nothing typed: none set");
+        for none in ["Jane Doe", "-x", "x-", ".x", "a/b", "jane@doe"] {
+            assert!(username(none).unwrap_err().contains("letters, digits"), "{none}");
         }
     }
 

@@ -13,6 +13,8 @@ use crate::vault::Vault;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     BoardList,
+    /// What of the vault's files oyez cannot use, each with its file and line.
+    Check,
     BoardNew {
         name: String,
         columns: Option<Vec<String>>,
@@ -59,6 +61,18 @@ pub enum Action {
     },
 }
 
+/// What `repos.yml` at `root` gets wrong: each entry left out, with its line, or why it cannot be
+/// read at all. None when it reads, or is not there.
+fn repos_problems(root: &Path) -> Option<crate::vault::Problem> {
+    let path = std::path::PathBuf::from(crate::repos_file::FILE);
+    let message = match crate::repos_file::load(root) {
+        Ok(repos) if repos.bad.is_empty() => return None,
+        Ok(repos) => repos.bad.iter().map(|(line, why)| format!("line {line}: {why}")).collect::<Vec<_>>().join("; "),
+        Err(why) => why,
+    };
+    Some(crate::vault::Problem { path, message })
+}
+
 /// The task `oyez` means when none is named: its pane's (`TASK_ID`), else the branch checked out
 /// where it runs, when it is a task's (`task/<id>`).
 /// What a task command says when it names none and runs outside a task.
@@ -87,6 +101,8 @@ pub struct Done {
     pub problems: Option<String>,
     /// The file of the vault it wrote, if it wrote one.
     pub wrote: Option<std::path::PathBuf>,
+    /// Its answer is a failure (`oyez check` finding a mistake): `oyez` exits 1.
+    pub failed: bool,
 }
 
 /// Does `action` to the vault at `root`, today being `today` (`YYYY-MM-DD`): its answer as text,
@@ -104,10 +120,22 @@ pub fn perform(root: &Path, action: Action, json: bool, today: &str) -> Result<D
         }
         Err(e) => return Err(format!("cannot read the vault at {}: {e}", root.display())),
     };
-    let problems = output::problems(&vault);
+    // Every file of the vault oyez reads, said as it reads it: the boards', and `repos.yml`, read
+    // where it is used but said here too, so an agent that wrote it knows before a task opens.
+    let mut found = vault.problems();
+    found.extend(repos_problems(root));
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut problems = output::problems(&found);
+    let mut failed = false;
     let mut wrote = None;
     let out = match action {
         Action::BoardList => output::boards(&vault, json),
+        Action::Check => {
+            failed = !found.is_empty();
+            // Its answer, said once.
+            problems = None;
+            output::check(&found, json)
+        }
         Action::BoardNew { name, columns } => {
             let (path, columns) =
                 ops::create_board(root, &vault, &name, columns.as_deref()).map_err(|e| e.to_string())?;
@@ -261,7 +289,7 @@ pub fn perform(root: &Path, action: Action, json: bool, today: &str) -> Result<D
             }
         }
     };
-    Ok(Done { out, problems, wrote })
+    Ok(Done { out, problems, wrote, failed })
 }
 
 /// Moves a task to `board` (`ops::move_to_board`) with `edits`, its folder in this Mac's work

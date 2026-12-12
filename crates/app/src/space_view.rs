@@ -139,6 +139,9 @@ pub struct SpaceView {
     focus: FocusHandle,
     /// Each pane's folder when it opened, for when its program has exited.
     opened_in: HashMap<PaneId, PathBuf>,
+    /// Each pane's secret (`OYEZ_SECRET`), known to the app's socket until its program ends or the
+    /// pane closes.
+    passes: HashMap<PaneId, oyez_core::callers::Pass>,
     /// What shell panes showed when oyez last quit, each taken as its pane opens.
     restoring: HashMap<PaneId, Vec<u8>>,
     /// Agent sessions carried from the saved space until agents run in panes (M3.3).
@@ -225,7 +228,7 @@ pub struct Opened {
     /// What its shell panes showed when oyez last quit, each with its `restored` line.
     pub histories: HashMap<PaneId, Vec<u8>>,
     /// Its folder just made copies of its repos: its first shell pane sets them up before your
-    /// shell (`shell::SetupLine`).
+    /// shell (`shell::Oyez`).
     pub setup: bool,
 }
 
@@ -368,7 +371,11 @@ impl SpaceView {
     ) -> SpaceView {
         let Opened { loaded, env, diff, histories, setup } = opened;
         // What its first shell pane runs before your shell, when its copies were just made.
-        let mut setup = setup.then(|| cx.try_global::<crate::shell::SetupLine>().map(|line| line.0.clone())).flatten();
+        let oyez = cx.try_global::<crate::shell::Oyez>().map(|oyez| oyez.0.clone());
+        let line = |command: &str| oyez.as_ref().map(|oyez| format!("{oyez} {command}"));
+        let mut setup = setup.then(|| line("setup")).flatten();
+        // A saved pane's first command (the first task's `welcome`), with the same `oyez`.
+        let first_of = |command: Option<String>| command.and_then(|command| line(&command));
         let task = store.task.clone();
         let mut space = SpaceView::empty(program, cx);
         space.diff_source = diff;
@@ -385,6 +392,8 @@ impl SpaceView {
                 space.layout = saved.layout;
                 let arrange = saved.arrange;
                 let mut panes = saved.panes;
+                // A pane's first command runs once: the space is saved without it.
+                let mut greeted = false;
                 for pane in space.layout.tabs() {
                     let saved = panes.remove(&pane).unwrap_or_default();
                     if saved.task_file && space.task_file().is_none() {
@@ -409,7 +418,12 @@ impl SpaceView {
                             space.restoring.remove(&pane);
                         }
                         // Not in an agent's pane: what resumes it would be read as an answer.
-                        let first = if saved.agent.is_none() { setup.take() } else { None };
+                        let greeting = saved.agent.is_none().then(|| first_of(saved.first)).flatten();
+                        greeted |= greeting.is_some();
+                        let first = match saved.agent.is_none() {
+                            true => greeting.or_else(|| setup.take()),
+                            false => None,
+                        };
                         space.open_first(pane, saved.cwd, first, window, cx);
                         if let Some(agent) = saved.agent {
                             space.resume(pane, &agent, cx);
@@ -429,6 +443,9 @@ impl SpaceView {
                     jobs: 0,
                     last_write: Arc::default(),
                 });
+                if greeted {
+                    space.save_soon(cx);
+                }
                 // Its task landed in a column with a layout while it was closed: arranged now, and
                 // saved so, the request with it, as any change to its layout is.
                 if let Some(preset) = arrange {
@@ -637,18 +654,19 @@ impl SpaceView {
     }
 
     /// A note (from the diff, a hook's output, `oyez send`) typed into the agent's pane and sent, as
-    /// you would type it: the name of the agent's tab, or `None` with no agent in the space.
-    fn send_to_agent(&mut self, note: &str, cx: &mut Context<Self>) -> Option<SharedString> {
+    /// you would type it: the name of the agent's tab and its pane, or `None` with no agent in the
+    /// space.
+    fn send_to_agent(&mut self, note: &str, cx: &mut Context<Self>) -> Option<(SharedString, PaneId)> {
         let pane = self.agent_pane(cx)?;
         let terminal = self.panes.get(&pane)?;
         terminal.update(cx, |terminal, _| terminal.send_message(note));
-        Some(self.face(pane, cx).map_or_else(|| format!("pane {}", pane.0).into(), |face| face.label))
+        Some((self.face(pane, cx).map_or_else(|| format!("pane {}", pane.0).into(), |face| face.label), pane))
     }
 
-    /// A message for the space's agent, from `oyez send`: who got it, or why nobody did.
+    /// A message for the space's agent, from `oyez send`: who got it and where, or why nobody did.
     pub fn send_for(&mut self, text: &str, cx: &mut Context<Self>) -> Response {
         match self.send_to_agent(text, cx) {
-            Some(agent) => Ok(Reply::Said { text: format!("sent to {agent}") }),
+            Some((agent, pane)) => Ok(Reply::Sent { agent: agent.to_string(), pane }),
             None => {
                 let task = self.task.as_ref().map_or_else(String::new, |task| format!(" of `{task}`"));
                 Err(Refusal::failed(format!("no agent in the space{task}: start one in a pane, then again")))
@@ -778,11 +796,32 @@ impl SpaceView {
         }
         let was = self.layout.focused();
         let from = caller.filter(|caller| self.panes.contains_key(caller)).unwrap_or(was);
+        // Its own task file: its pane, which merges your edits with the agent's, not a reader of it.
+        if self.is_task_file(&path, cx) {
+            if self.file_pane(false).is_none() {
+                self.layout.focus(from);
+                let pane = self.layout.split(Axis::Row);
+                self.open_task_file(pane, window, cx);
+            }
+            self.layout.focus(was);
+            self.focus_pane(window, cx);
+            cx.notify();
+            return Ok(Reply::Said { text: format!("showed the task's file beside pane {}", from.0) });
+        }
         let said = format!("opened {} beside pane {}", path.display(), from.0);
         self.open_file(from, path, line, None, window, cx);
         self.layout.focus(was);
         self.focus_pane(window, cx);
         Ok(Reply::Said { text: said })
+    }
+
+    /// Whether `path` is this space's task's own file, where the vault has it.
+    fn is_task_file(&self, path: &Path, cx: &App) -> bool {
+        let (Some(model), Some(task)) = (&self.model, &self.task) else { return false };
+        let model = model.read(cx);
+        let Some(board) = model.vault().board_of(task) else { return false };
+        // As `TASK_FILE` says it, from the same root: compared as written, no disk touched here.
+        path == model.root().join(oyez_core::vault::task_path(board, task))
     }
 
     /// The tab a file is open in, if it is.
@@ -911,6 +950,7 @@ impl SpaceView {
             text_size: crate::theme::terminal::TEXT_SIZE,
             focus: cx.focus_handle(),
             opened_in: HashMap::new(),
+            passes: HashMap::new(),
             restoring: HashMap::new(),
             agents: BTreeMap::new(),
             saving: None,
@@ -949,6 +989,17 @@ impl SpaceView {
         saving.written = self.layout.clone();
         saving.written_agents = self.agents.clone();
         saving.written_preview = previewing;
+        saving.changed_at = cx.background_executor().now();
+        if !saving.armed {
+            saving.armed = true;
+            self.save_when_settled(motion::SAVE_SETTLE, cx);
+        }
+    }
+
+    /// Saves the space once it holds still, though its layout is as it was saved (a pane's first
+    /// command used up).
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        let Some(saving) = &mut self.saving else { return };
         saving.changed_at = cx.background_executor().now();
         if !saving.armed {
             saving.armed = true;
@@ -1026,6 +1077,7 @@ impl SpaceView {
                             file: read.get(&pane).cloned(),
                             diff: diff == Some(pane),
                             preview: previewing.contains(&pane),
+                            first: None,
                         },
                     )
                 })
@@ -1476,6 +1528,13 @@ impl SpaceView {
         let mut env = self.env.clone();
         // Which pane it is: `oyez status` from its agent's hooks names it.
         env.insert(PANE_ENV.to_string(), pane.0.to_string());
+        // And its proof: what it asks to type, run, open or close is answered as this pane's.
+        let vault = self.model.as_ref().map(|model| model.read(cx).root().to_path_buf());
+        let origin = oyez_core::callers::Origin { vault, task: self.task.clone(), pane: Some(pane) };
+        if let Some(pass) = crate::socket_server::admit(origin, cx) {
+            env.extend([pass.env()]);
+            self.passes.insert(pane, pass);
+        }
         if let (Some(task), Some(agents)) = (&self.task, self.agents_model(cx)) {
             agents.update(cx, |agents, _| agents.opened(task, pane));
         }
@@ -1497,6 +1556,8 @@ impl SpaceView {
         });
         let subscriptions = vec![
             cx.subscribe_in(&terminal, window, move |space, _, _: &Exited, window, cx| {
+                // Nothing of it runs to prove it is this pane, even when the last stays to show how.
+                space.passes.remove(&pane);
                 // Its agent ended with its program, even in the last pane, which stays to show how.
                 space.agent_gone(pane, cx);
                 space.close(pane, window, cx);
@@ -1727,6 +1788,7 @@ impl SpaceView {
             self.agent_gone(pane, cx);
         }
         self.opened_in.remove(&pane);
+        self.passes.remove(&pane);
         self.agents.remove(&pane);
         self._subscriptions.remove(&pane);
         self.focus_pane(window, cx);
@@ -3689,6 +3751,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_pane_s_programs_hold_a_secret_the_app_knows_as_that_pane_until_they_end(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = crate::test_support::SocketDir::new();
+        let socket = crate::socket_server::AppSocket::start(&dir.socket()).unwrap();
+        let callers = socket.callers();
+        cx.update(|cx| cx.set_global(socket));
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+        with_keymap(cx);
+        let script = "echo \"secret=$OYEZ_SECRET.\"; read line";
+        let program = Some(("/bin/sh".to_string(), vec!["-c".into(), script.into()]));
+        let store = Store { vault: vault.0.clone(), task: task() };
+        let loaded = space_file::load_to_reopen(&vault.0, &task(), &vault.0);
+        let model = model(cx, &vault.0);
+        let root = model.read_with(cx, |model, _| model.root().to_path_buf());
+        let (space, cx) = cx.add_window_view(move |window, cx| {
+            SpaceView::reopen(program, store, model, Opened::bare(loaded), window, cx)
+        });
+        let terminal = space.read_with(cx, |space, _| space.focused_terminal().cloned()).unwrap();
+        let secret = |cx: &mut VisualTestContext| {
+            let text = terminal.read_with(cx, |terminal, _| terminal.screen_text());
+            let said = text.split("secret=").nth(1)?.split('.').next()?.to_string();
+            oyez_core::callers::Secret::parse(&said)
+        };
+        crate::test_support::until(|| {
+            settle_quick(cx);
+            secret(cx).is_some()
+        });
+        let secret = secret(cx).expect("a secret in its environment");
+        let origin = oyez_core::callers::Origin { vault: Some(root), task: Some(task()), pane: Some(PaneId(0)) };
+        assert_eq!(callers.origin(&secret), Some(origin));
+        // Its program ends: the secret is no longer known.
+        terminal.read_with(cx, |terminal, _| terminal.type_into("\n"));
+        let forgotten = crate::test_support::until(|| {
+            settle_quick(cx);
+            callers.origin(&secret).is_none()
+        });
+        assert!(forgotten, "forgotten once its program ended");
+    }
+
+    #[gpui::test]
     fn a_pane_s_agent_knows_its_pane_and_goes_when_the_pane_closes(cx: &mut TestAppContext) {
         let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
         with_keymap(cx);
@@ -4109,6 +4211,30 @@ mod tests {
             space.open_for(Some(PaneId(0)), vault.0.join("nope.md"), None, window, cx)
         });
         assert!(missing.is_err_and(|refusal| refusal.message.contains("no file")));
+    }
+
+    #[gpui::test]
+    fn its_own_task_file_asked_for_opens_as_its_task_file_in_its_editor(cx: &mut TestAppContext) {
+        // The first task's welcome shows the brief as it starts the agent: the markdown itself
+        // (David, 12 December 2026), the pane that merges your edits with the agent's.
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+        let space = SavedSpace { layout: Layout::default(), panes: BTreeMap::new(), arrange: None };
+        space_file::save(&vault.0, &task(), &space).unwrap();
+        let (space, cx) = saved_space(cx, &vault.0, &vault.0);
+        let file = vault.0.join("boards/b/fix-auth.md");
+        let opened =
+            space.update_in(cx, |space, window, cx| space.open_for(Some(PaneId(0)), file.clone(), None, window, cx));
+        assert!(opened.is_ok(), "{opened:?}");
+        settle(cx);
+        assert!(space.read_with(cx, |space, _| space.task_file().is_some()), "its task file pane");
+        assert!(!space.read_with(cx, |space, cx| space.has_file_open(&file, cx)), "not a reader of it beside");
+        assert!(!previewing(&space, cx), "its markdown, in the editor");
+        assert_eq!(focused(&space, cx), 0, "the keyboard where it was");
+        // Asked again: shown, not opened twice.
+        let again =
+            space.update_in(cx, |space, window, cx| space.open_for(Some(PaneId(0)), file.clone(), None, window, cx));
+        assert!(again.is_ok());
+        assert_eq!(space.read_with(cx, |space, _| space.layout.tabs().len()), 2);
     }
 
     #[gpui::test]
@@ -4694,6 +4820,7 @@ mod tests {
                 file: None,
                 diff: false,
                 preview: false,
+                first: None,
             },
         );
         panes.insert(
@@ -4705,6 +4832,7 @@ mod tests {
                 file: None,
                 diff: false,
                 preview: false,
+                first: None,
             },
         );
         let saved = SavedSpace { layout: layout.clone(), panes, arrange: None };

@@ -262,6 +262,11 @@ pub fn set_keys(path: &Path, keys: &[(String, String)]) -> Result<(), StateFileE
     change(path, |settings| settings.keys = keys.to_vec())
 }
 
+/// Sets your username in the settings at `path` (`None` forgets it); what else the file knew stays.
+pub fn set_username(path: &Path, username: Option<&str>) -> Result<(), StateFileError> {
+    change(path, |settings| settings.username = username.map(String::from))
+}
+
 /// Renames `vault` in the settings at `path`: only its name changes.
 pub fn rename(path: &Path, vault: &Path, name: &str) -> Result<(), StateFileError> {
     change(path, |settings| {
@@ -513,6 +518,15 @@ mod tests {
         assert_eq!(load(&path).unwrap().username.as_deref(), Some("xd4v"));
         set_agents(&path, Agents { open_panes: false }).unwrap();
         assert_eq!(load(&path).unwrap().username.as_deref(), Some("xd4v"), "kept through a switch");
+        set_username(&path, Some("jane")).unwrap();
+        let settings = load(&path).unwrap();
+        assert_eq!(
+            (settings.username.as_deref(), settings.agents.open_panes),
+            (Some("jane"), false),
+            "set, the rest kept"
+        );
+        set_username(&path, None).unwrap();
+        assert_eq!(load(&path).unwrap().username, None, "forgotten");
         for none in [r#"{"schema":2}"#, r#"{"schema":2,"username":"  "}"#, r#"{"schema":2,"username":3}"#] {
             assert_eq!(read(&Json::parse(none).unwrap(), 2).username, None, "{none}");
         }

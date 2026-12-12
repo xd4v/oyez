@@ -1,5 +1,5 @@
 //! The vault's auto-commit (decisions.md §12, `docs/plans/auto-commit.md`): what changed under
-//! `boards/` (and `repos.yml`) found by git, said in a structured message, its agents' edits authored by them.
+//! `boards/` (and `repos.yml`, `template.md`) found by git, said in a structured message, its agents' edits authored by them.
 //! Pure here but for `pending` and `commit`, which run git (never prompting): off the UI thread.
 
 use std::collections::{BTreeSet, HashMap};
@@ -15,8 +15,9 @@ pub const COMMIT_SETTLE: Duration = Duration::from_secs(5);
 pub const COMMIT_MAX_WAIT: Duration = Duration::from_secs(60);
 /// What is committed: the boards, nothing else of the vault.
 pub const BOARDS: &str = "boards";
-/// And how each repo's copy is set up, which reaches every Mac as the boards do.
-pub const REPOS: &str = crate::repos_file::FILE;
+/// And the files shared beside them, which reach every Mac as the boards do: how each repo's copy
+/// is set up, and what a new task holds.
+pub const SHARED: [&str; 2] = [crate::repos_file::FILE, crate::template::FILE];
 /// A write's temp file (`crate::fs::write_atomic`): never staged.
 pub const TEMP_SUFFIX: &str = ".oyez-tmp";
 
@@ -195,8 +196,10 @@ pub fn pending(vault: &Path) -> Result<Vec<(Changed, Line)>, String> {
     if git::run(vault, &["rev-parse", "--is-inside-work-tree"]).is_err() {
         return Err("the vault is not a git repository: its changes are not versioned".into());
     }
-    let status =
-        git::run_untrimmed(vault, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", BOARDS, REPOS])?;
+    let status = git::run_untrimmed(
+        vault,
+        &[&["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", BOARDS][..], &SHARED].concat(),
+    )?;
     let changed = parse_status(&status);
     // Each file as last committed, all in one git process however many changed.
     let specs: Vec<String> =

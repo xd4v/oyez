@@ -1,6 +1,8 @@
 //! The first run (decisions.md §6 First run, `mockups/oyez-first-run.html`): no vault yet.
-//! Start fresh, where you choose (Create, ⌘↵), or join a team by cloning its vault (into the same
-//! folder). Then the window becomes the vault's, and this Mac remembers where it is.
+//! Start fresh, where you choose: set up with an agent (⌘↵), the vault opening on its first task,
+//! whose brief your agent reads (`oyez_core::first_task`), or Create empty; or join a team by
+//! cloning its vault (into the same folder). Then the window becomes the vault's, and this Mac
+//! remembers where it is.
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +11,7 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_base::input::{Input, InputState};
-use oyez_core::{ops, settings};
+use oyez_core::{first_task, ops, settings};
 
 use crate::form::{self, Confirm, NextField, PreviousField};
 use crate::theme::{colour, layout, text};
@@ -36,7 +38,8 @@ pub struct FirstRun {
     vault: Entity<InputState>,
     remote: Entity<InputState>,
     home: Option<PathBuf>,
-    /// Where this Mac remembers the vault; nowhere without a home folder.
+    /// Where this Mac remembers the vault; nowhere without a home folder, or when OYEZ_VAULT
+    /// chose it for this launch.
     settings: Option<PathBuf>,
     busy: Option<Busy>,
     /// What went wrong, and under which section: start fresh (`false`) or join a team.
@@ -64,7 +67,16 @@ impl FirstRun {
         FirstRun { vault, remote, home, settings, busy: None, error: None, focus: cx.focus_handle() }
     }
 
-    /// Start fresh: makes the vault where the field says (off the UI thread: git).
+    /// Start fresh, set up with an agent: makes the vault where the field says with its first task,
+    /// the window opening on its space (off the UI thread: git).
+    pub fn set_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.target(false, cx) else { return };
+        self.run(Busy::Creating, window, cx, move || {
+            first_task::create(&root, FIRST_BOARD, &oyez_core::date::today()).map(|()| root)
+        });
+    }
+
+    /// Start fresh, empty: makes the vault where the field says (off the UI thread: git).
     pub fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.target(false, cx) else { return };
         self.run(Busy::Creating, window, cx, move || ops::create_vault(&root, FIRST_BOARD).map(|()| root));
@@ -108,16 +120,17 @@ impl FirstRun {
         self.busy = Some(busy);
         self.error = None;
         cx.notify();
-        let settings_path = self.settings.clone();
+        let (settings_path, home) = (self.settings.clone(), self.home.is_some());
+        let support = self.home.as_deref().map(settings::support_dir);
         let work = cx.background_executor().spawn(async move {
             let root = job().map_err(|e| e.to_string())?;
             // This Mac remembers it; if it cannot, the vault still opens and the window says so.
-            let note = match settings_path {
-                Some(path) => settings::remember(&path, &root, None)
-                    .err()
-                    .map(|e| format!("this Mac could not remember the vault ({e}): set OYEZ_VAULT")),
-                None => Some("no home folder: this Mac cannot remember the vault, set OYEZ_VAULT".into()),
-            };
+            let remembered = remember(settings_path.as_deref(), home, &root);
+            // Made anew: what panes of a vault once at its path showed is not its own.
+            let forgot = support.and_then(|support| oyez_core::histories::forget_vault(&support, &root).err());
+            let forgot = forgot.map(|e| format!("panes' histories of a vault once here are kept still ({e})"));
+            let said: Vec<String> = remembered.into_iter().chain(forgot).collect();
+            let note = (!said.is_empty()).then(|| said.join(" \u{b7} "));
             Ok::<_, String>(VaultReady { root, note })
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -151,12 +164,12 @@ impl FirstRun {
         .detach();
     }
 
-    /// ⌘↵: Clone from the remote's field, Create anywhere else.
+    /// ⌘↵: Clone from the remote's field, set up with an agent anywhere else.
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.remote.read(cx).focus_handle(cx).is_focused(window) {
             self.clone_vault(window, cx);
         } else {
-            self.create(window, cx);
+            self.set_up(window, cx);
         }
     }
 
@@ -248,17 +261,37 @@ impl Render for FirstRun {
                 div()
                     .pt(px(layout::SECTION_BUTTON_TOP))
                     .flex()
-                    .items_center()
-                    .gap(px(layout::FIRST_RUN_BUTTON_GAP))
+                    .flex_col()
+                    .gap(px(layout::FIELD_LABEL_GAP))
                     .child(
-                        form::solid_button(
-                            "create-vault",
-                            "Create",
-                            Some(crate::keymap::shown(crate::keymap::Command::Confirm)),
-                        )
-                        .on_click(cx.listener(|first_run, _, window, cx| first_run.create(window, cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(layout::FIRST_RUN_BUTTON_GAP))
+                            .child(
+                                form::solid_button(
+                                    "set-up-vault",
+                                    "Set up with an agent",
+                                    Some(crate::keymap::shown(crate::keymap::Command::Confirm)),
+                                )
+                                .on_click(cx.listener(|first_run, _, window, cx| first_run.set_up(window, cx))),
+                            )
+                            .child(
+                                form::text_button("create-vault", "Create empty")
+                                    .on_click(cx.listener(|first_run, _, window, cx| first_run.create(window, cx))),
+                            )
+                            .children(self.note(false)),
                     )
-                    .children(self.note(false)),
+                    .child(
+                        div()
+                            .max_w(px(layout::FIRST_RUN_INTRO_WIDTH))
+                            .text_size(px(text::META))
+                            .text_color(colour::TEXT_SECONDARY)
+                            .child(
+                                "Your first task: your agent asks how you work, then writes your boards, \
+                                 repos.yml and hooks. You read what it wrote.",
+                            ),
+                    ),
             );
         let team = div()
             .flex()
@@ -309,6 +342,18 @@ impl Render for FirstRun {
     }
 }
 
+/// This Mac remembers the vault at `root` in `settings`, unless OYEZ_VAULT chose it for this
+/// launch (no `settings` given, a `home` there): what could not be, to say. Disk.
+fn remember(settings: Option<&Path>, home: bool, root: &Path) -> Option<String> {
+    match settings {
+        Some(path) => settings::remember(path, root, None)
+            .err()
+            .map(|e| format!("this Mac could not remember the vault ({e}): set OYEZ_VAULT")),
+        None if home => None,
+        None => Some("no home folder: this Mac cannot remember the vault, set OYEZ_VAULT".into()),
+    }
+}
+
 /// The folder the vault field names: `~` is the home folder; anything else must be a full path.
 pub fn vault_path(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     let text = text.trim();
@@ -330,6 +375,20 @@ pub fn vault_path(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_vault_made_is_remembered_unless_oyez_vault_chose_it_for_this_launch() {
+        let dir = crate::test_support::TempDir::new();
+        let (settings, root) = (dir.0.join("settings.json"), dir.0.join("oyez"));
+        assert_eq!(remember(Some(&settings), true, &root), None, "remembered, nothing to say");
+        let remembered = settings::load(&settings).unwrap();
+        assert_eq!(remembered.current(), Some(root.as_path()));
+        // OYEZ_VAULT: no settings given, a home there. Nothing written, and nothing to say.
+        let _ = std::fs::remove_file(&settings);
+        assert_eq!(remember(None, true, &root), None);
+        assert!(!settings.exists(), "that vault alone, for this launch (decisions.md §4)");
+        assert!(remember(None, false, &root).unwrap().contains("no home folder"));
+    }
 
     #[test]
     fn the_vault_field_reads_a_tilde_and_wants_a_full_path() {
