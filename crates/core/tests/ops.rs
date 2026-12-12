@@ -224,6 +224,47 @@ fn a_vault_is_made_only_where_nothing_else_is() {
     ops::create_vault(&empty, "tasks").unwrap();
 }
 
+/// A vault whose `board.yml` and `repos.yml` each hold a mistake, as an agent might write them.
+fn vault_with_mistakes() -> TempDir {
+    let dir = TempDir::new();
+    dir.file("boards/b/board.yml", "columns: [todo, done]\nhooks:\n  on_status:\n    done:\n      - name: push\n");
+    dir.file("boards/b/one.md", "---\nstatus: todo\n---\n# One\n");
+    dir.file("repos.yml", "acme/api:\n  setup:\n    - npm ci\ngithub.com/acme/web:\n  - npm ci\n");
+    dir
+}
+
+#[test]
+fn every_command_says_what_repos_yml_gets_wrong_as_it_does_board_yml() {
+    use oyez_core::actions::{Action, perform};
+    let dir = vault_with_mistakes();
+    let done = perform(&dir.0, Action::BoardList, false, "2026-12-12").unwrap();
+    let said = done.problems.unwrap_or_default();
+    assert!(said.contains("boards/b/board.yml: line 5"), "{said}");
+    assert!(said.contains("repos.yml: line 1: `acme/api` is not a repo"), "{said}");
+    assert!(said.contains("line 4: `github.com/acme/web`: its commands go under `setup:`"), "{said}");
+}
+
+#[test]
+fn check_says_each_mistake_with_its_file_and_line_and_fails_until_none() {
+    use oyez_core::actions::{Action, perform};
+    let dir = vault_with_mistakes();
+    let done = perform(&dir.0, Action::Check, false, "2026-12-12").unwrap();
+    assert!(done.failed, "a mistake fails it, so an agent or a script knows");
+    assert!(done.out.contains("repos.yml: line 1:") && done.out.contains("boards/b/board.yml: line 5"), "{}", done.out);
+    assert_eq!(done.problems, None, "said once, as its answer");
+    let json = perform(&dir.0, Action::Check, true, "2026-12-12").unwrap();
+    let list = oyez_core::json::Json::parse(json.out.trim()).unwrap();
+    let files: Vec<&str> =
+        list.as_array().unwrap().iter().filter_map(|p| p.get("file").and_then(|f| f.as_str())).collect();
+    assert_eq!(files, ["boards/b/board.yml", "repos.yml"], "in the JSON itself, not only on stderr");
+    // Fixed: it says so, and passes.
+    dir.file("boards/b/board.yml", "columns: [todo, done]\n");
+    dir.file("repos.yml", "github.com/acme/api:\n  setup:\n    - npm ci\n");
+    let done = perform(&dir.0, Action::Check, false, "2026-12-12").unwrap();
+    assert!(!done.failed && done.out == "every file reads as written\n", "{}", done.out);
+    assert_eq!(perform(&dir.0, Action::Check, true, "2026-12-12").unwrap().out, "[]\n");
+}
+
 #[test]
 fn a_vault_set_up_by_an_agent_opens_on_its_first_task() {
     use oyez_core::first_task;

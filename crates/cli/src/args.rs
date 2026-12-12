@@ -11,6 +11,9 @@ usage: oyez [--vault <path>] [--json] <command>
 
   board list                          boards, with their tasks per column
   board new <name> [--columns a,b,c]  a new board (columns default to todo, ongoing, review, done)
+  check                               what of the vault's files oyez cannot use as written
+                                      (board.yml, repos.yml), each with its file and line;
+                                      fails while there is any
   task list [--board <b>] [--status <s>]
   task new <title> --board <b> [--status <s>] [--id <id>] [--spec <text>] [--repo <address>]...
                                       in a task's pane, its repos unless --repo names some
@@ -134,6 +137,10 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
         ["send", text @ ..] => {
             options(&flags, "send", &[])?;
             Command::Send(text.join(" "))
+        }
+        ["check"] => {
+            options(&flags, "check", &[])?;
+            Command::Act(Action::Check)
         }
         ["board"] => return usage("`board` needs a subcommand: board list, board new <name>"),
         ["board", "list"] => {
@@ -332,6 +339,7 @@ mod tests {
     #[test]
     fn board_commands() {
         assert_eq!(command("board list"), Command::Act(Action::BoardList));
+        assert_eq!(command("check"), Command::Act(Action::Check));
         assert_eq!(command("board new core"), Command::Act(Action::BoardNew { name: "core".into(), columns: None }));
         assert_eq!(
             command("board new core --columns todo,doing,,done"),

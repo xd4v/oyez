@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::json::Json;
 use crate::task::{Task, TaskId};
-use crate::vault::{Board, TaskSummary, Vault};
+use crate::vault::{Board, Problem, TaskSummary, Vault};
 
 pub fn boards(vault: &Vault, json: bool) -> String {
     if json {
@@ -224,8 +224,7 @@ pub fn changed_saying(
 }
 
 /// The files the vault could not use, for stderr: never silent, never mixed into stdout.
-pub fn problems(vault: &Vault) -> Option<String> {
-    let problems = vault.problems();
+pub fn problems(problems: &[Problem]) -> Option<String> {
     if problems.is_empty() {
         return None;
     }
@@ -235,6 +234,24 @@ pub fn problems(vault: &Vault) -> Option<String> {
         out.push_str(&format!("  {}: {}\n", problem.path.display(), problem.message));
     }
     Some(out)
+}
+
+/// `oyez check`'s answer: each file oyez cannot use as written and why, a line each (as JSON, a
+/// list of `file` and `problem`), or that every file reads as written.
+pub fn check(problems: &[Problem], json: bool) -> String {
+    if json {
+        let each = problems.iter().map(|problem| {
+            Json::object([
+                ("file", Json::str(problem.path.to_string_lossy().into_owned())),
+                ("problem", Json::str(&problem.message)),
+            ])
+        });
+        return format!("{}\n", Json::Array(each.collect()));
+    }
+    if problems.is_empty() {
+        return "every file reads as written\n".to_string();
+    }
+    problems.iter().map(|problem| format!("{}: {}\n", problem.path.display(), problem.message)).collect()
 }
 
 fn task_json(board: &str, id: &TaskId, path: &Path, task: &Task) -> Json {
@@ -352,8 +369,8 @@ mod tests {
     #[test]
     fn problems_go_to_stderr_with_their_file() {
         let vault = Vault::from_raw([("boards/b/board.yml", "columns: [a, a]\n")]);
-        let text = problems(&vault).unwrap();
+        let text = problems(&vault.problems()).unwrap();
         assert!(text.starts_with("oyez: 1 file needs attention:\n  boards/b/board.yml: "), "{text}");
-        assert_eq!(problems(&Vault::default()), None);
+        assert_eq!(problems(&[]), None);
     }
 }

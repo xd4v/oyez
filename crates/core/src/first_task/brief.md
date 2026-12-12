@@ -79,8 +79,9 @@ summary and open questions. `{title}` and `{spec}` are filled in.
 - Make tasks of their work. Existing issues (GitHub, Linear, a TODO.md) become tasks if they ask.
 
 ### Finish
-Move this task to review. In `## Implementation`, a line per file written, its path first, then
-what it does; then what you could not try.
+Run `oyez check` until it says every file reads as written: it names each mistake oyez would
+make of them, with its file and line. Then move this task to review. In `## Implementation`, a
+line per file written, its path first, then what it does; then what you could not try.
 
 ## Implementation
 <!-- the agent moves the task as its work goes, without asking: to ongoing when it starts the work, to review with its summary of the work here (rewritten each time), to done when the person says it is merged, or straight to done with its summary when there is nothing to merge -->

@@ -979,3 +979,18 @@ fn a_turn_s_start_prints_its_task_s_news_as_its_harness_reads_it() {
     assert_eq!(app.join().unwrap(), 2, "two turns started");
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn check_fails_while_a_file_is_wrong_and_says_where_in_its_json_too() {
+    let vault = Vault::new();
+    vault.ok(&["board", "new", "b"]);
+    fs::write(vault.0.join("repos.yml"), "acme/api:\n  setup:\n    - npm ci\n").unwrap();
+    let (code, out, err) = vault.oyez(&["check"]);
+    assert_eq!((code, err.as_str()), (1, ""), "a failure an agent's shell sees, said once");
+    assert_eq!(out, "repos.yml: line 1: `acme/api` is not a repo, like github.com/org/name\n");
+    let (code, json, _) = vault.oyez(&["--json", "check"]);
+    assert_eq!(code, 1);
+    assert!(json.starts_with(r#"[{"file":"repos.yml","problem":"line 1: "#), "{json}");
+    fs::write(vault.0.join("repos.yml"), "github.com/acme/api:\n  setup:\n    - npm ci\n").unwrap();
+    assert_eq!(vault.ok(&["check"]), "every file reads as written\n");
+}

@@ -63,9 +63,9 @@ fn main() -> ExitCode {
         };
     }
     match vault_root(cli.vault.as_deref()).and_then(|root| run(&root, cli)) {
-        Ok(out) => {
+        Ok((out, failed)) => {
             print!("{out}");
-            ExitCode::SUCCESS
+            if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
         }
         Err(message) => {
             eprintln!("oyez: {message}");
@@ -479,8 +479,10 @@ fn vault_root(flag: Option<&str>) -> Result<PathBuf, String> {
         .ok_or_else(|| "cannot find your home folder: pass --vault <path>".to_string())
 }
 
-fn run(root: &Path, cli: Cli) -> Result<String, String> {
-    let Command::Act(action) = cli.command else { return Ok(args::HELP.to_string()) };
+/// Does what `cli` asks of the vault at `root`: its answer, and whether it is a failure (`oyez
+/// check` finding a mistake), for the exit code.
+fn run(root: &Path, cli: Cli) -> Result<(String, bool), String> {
+    let Command::Act(action) = cli.command else { return Ok((args::HELP.to_string(), false)) };
     // A task command naming none: the task of the pane it runs in, else of the branch checked out
     // there.
     let here = || {
@@ -500,5 +502,5 @@ fn run(root: &Path, cli: Cli) -> Result<String, String> {
     if let Some(problems) = done.problems {
         eprint!("{problems}");
     }
-    Ok(done.out)
+    Ok((done.out, done.failed))
 }

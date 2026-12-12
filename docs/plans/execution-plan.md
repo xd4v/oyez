@@ -564,6 +564,11 @@ Each matches its mockup by screenshot.
   5. **Its ways in**: a tab in a space (the `+` menu, go to), and from sign-off `open diff` (every
      file), a file's row (that file) and a key (not ⌘D, split right).
 
+- [x] **`oyez check`** (12 December 2026, from `landing-page/docs-site`'s feedback on the
+  agent onboarding): what of the vault's files oyez cannot use as written, `repos.yml` with
+  `board.yml`, each with its file and line, in `--json` too; fails while there is any. The first
+  task's brief ends with it. decisions.md §5.
+
 ## Phase 6: Ship
 
 - [ ] **M6.1 Signing, notarization, DMG, Homebrew cask** · PLAN FIRST · §14
