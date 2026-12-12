@@ -23,10 +23,7 @@ pub struct Offer {
 
 /// The prompt the agent chosen starts with: its task, and to follow its brief.
 pub fn prompt(task_file: &Path) -> String {
-    format!(
-        "Set oyez up with me. Your task's file is {}: read its brief, ask me what it asks, and follow it.",
-        task_file.display()
-    )
+    format!("Set oyez up. See {}: read the brief, ask me what the brief asks, and follow it.", task_file.display())
 }
 
 /// A key, as the menus take them.
@@ -343,12 +340,12 @@ mod tests {
     #[test]
     fn the_start_menu_shows_the_prompt_and_starts_the_one_chosen() {
         let offers = offers();
-        let mut menu = Menu::start(&[&offers[0], &offers[2]], "Set oyez up with me.", home());
+        let mut menu = Menu::start(&[&offers[0], &offers[2]], "Set oyez up.", home());
         assert_eq!(
             menu.lines(&Ink::plain(), false),
             [
                 "\u{258d} What agent do you want to use to set up oyez? We'll send it this prompt:",
-                "\u{258d}   Set oyez up with me.",
+                "\u{258d}   Set oyez up.",
                 "\u{258d} \u{203a} Claude Code  ~/.claude",
                 "\u{258d}   pi           ~/.pi/agent",
                 "\u{258d} \u{2191}\u{2193} move \u{b7} \u{21b5} start \u{b7} esc none, I'll start one myself",
@@ -365,8 +362,8 @@ mod tests {
         let said = prompt(Path::new("/Users/me/oyez/boards/tasks/set-up-oyez.md"));
         assert_eq!(
             said,
-            "Set oyez up with me. Your task's file is /Users/me/oyez/boards/tasks/set-up-oyez.md: \
-             read its brief, ask me what it asks, and follow it."
+            "Set oyez up. See /Users/me/oyez/boards/tasks/set-up-oyez.md: read the brief, ask me what \
+             the brief asks, and follow it."
         );
     }
 
