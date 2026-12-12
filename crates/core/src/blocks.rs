@@ -48,13 +48,22 @@ pub fn octant(dots: u8) -> char {
     char::from_u32(FIRST_OCTANT + u32::from(dots) - before).unwrap_or(' ')
 }
 
-/// The dots `c` fills, if it is one of the 256 characters `octant` gives.
+/// The dots `c` fills, if it is one of the 256 characters `octant` gives. Asked of every cell a
+/// pane draws: any other character is told at once, before `ALREADY` is looked through.
 pub fn dots(c: char) -> Option<u8> {
+    if (c as u32) < FIRST_OCTANT && !below_octants(c) {
+        return None;
+    }
     if let Some((pattern, _)) = ALREADY.iter().find(|(_, already)| *already == c) {
         return Some(*pattern);
     }
     let nth = (c as u32).checked_sub(FIRST_OCTANT)?;
     OCTANTS.get(nth as usize).copied()
+}
+
+/// The characters of `ALREADY` before the octants: a space and the block elements.
+fn below_octants(c: char) -> bool {
+    c == ' ' || ('\u{2580}'..='\u{259f}').contains(&c)
 }
 
 /// The octants' patterns, in their order: every pattern not in `ALREADY`, rising.
@@ -88,6 +97,17 @@ mod tests {
     /// The dots of `BLOCK OCTANT-<digits>`, its digits the dots 1 to 8 row by row.
     fn named(digits: &str) -> u8 {
         digits.bytes().map(|d| 1 << (d - b'1')).fold(0, |all, dot| all | dot)
+    }
+
+    #[test]
+    fn what_came_before_the_octants_is_a_space_or_a_block_element() {
+        // `dots` tells every other character below them at once, unlooked for.
+        for (pattern, c) in ALREADY {
+            assert!(c as u32 >= FIRST_OCTANT || below_octants(c), "{c:?} ({pattern}) would never be found");
+            assert_eq!(dots(c), Some(pattern));
+        }
+        assert_eq!(dots('a'), None);
+        assert_eq!(dots('\u{2713}'), None);
     }
 
     #[test]
