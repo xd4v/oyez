@@ -117,7 +117,8 @@ impl Checked {
 pub enum Installed {
     /// `brew install --cask oyez`: its folder under a Homebrew prefix's `Caskroom`.
     Homebrew,
-    /// The DMG, or anything else.
+    /// The DMG, or anything else: its release page on GitHub, never the site, so a site taken
+    /// over cannot reach what oyez points you at.
     Download,
 }
 
@@ -145,7 +146,7 @@ impl Installed {
     pub fn update(self) -> Update {
         match self {
             Installed::Homebrew => Update::Run("brew upgrade --cask oyez"),
-            Installed::Download => Update::Open("https://oyez.sh/download"),
+            Installed::Download => Update::Open("https://github.com/xd4v/oyez/releases/latest"),
         }
     }
 }
@@ -359,7 +360,7 @@ mod tests {
         assert_eq!(installed(brew_at("/usr/local")), Installed::Homebrew, "Intel's prefix");
         assert_eq!(installed(|_: &Path| false), Installed::Download);
         assert_eq!(Installed::Homebrew.update(), Update::Run("brew upgrade --cask oyez"));
-        assert_eq!(Installed::Download.update(), Update::Open("https://oyez.sh/download"));
+        assert_eq!(Installed::Download.update(), Update::Open("https://github.com/xd4v/oyez/releases/latest"));
     }
 
     #[test]

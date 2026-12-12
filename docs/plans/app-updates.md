@@ -62,10 +62,18 @@ MEUCIQDf...base64...
 
 ### The keys
 
-- One key pair signs the feed, made once with `openssl`. The private half lives in 1Password,
-  read by `op read` at publish and piped to `openssl`, never written to disk, never in the repo
-  or CI.
-- **A spare pair** is made the same day; its private half sits in 1Password apart, unused.
+- **What they protect:** the announcement, not the release. Whoever controls what `oyez.sh`
+  serves (a lapsed domain bought by someone else, the registrar, the site's repo or one of its
+  npm dependencies, the Vercel account) cannot make a copy announce anything without the key,
+  which is never on the site. What installs is proven by the Developer ID and notarization.
+- One key pair signs the feed, made once with `openssl` in memory (13 December 2026). The
+  private half lives in David's login Keychain (`oyez feed key`), read by
+  `security find-generic-password -w` at publish and piped to `openssl`; never written to disk
+  in the clear, never in the repo or CI.
+- **A spare pair** made with it; its private half is only in the backup, unused.
+- **The backup:** both private halves in one text file encrypted with a passphrase David keeps
+  (`openssl enc -aes-256-cbc -pbkdf2 -iter 1000000 -a`, LibreSSL, so any Mac opens it), on his
+  personal Google Drive. Opened with the same command and `-d`.
   **Both public halves are compiled into the app** (`core::updates::FEED_KEYS`), and a feed
   signed by either verifies. A lost or leaked key is replaced by the spare in the next release,
   without stranding a copy.
@@ -85,8 +93,9 @@ MEUCIQDf...base64...
      and the line says `updating oyez to 0.4`. A brew that fails says
      `oyez could not update: <brew's last line> · show output` in coral; the click shows its whole
      output in the file reader.
-   - **Installed from the DMG** (anything else): *update* opens `https://oyez.sh/download` in the
-     browser.
+   - **Installed from the DMG** (anything else): *update* opens
+     `https://github.com/xd4v/oyez/releases/latest` in the browser. Never the site: nothing the
+     app points you at depends on `oyez.sh` (David, 13 December 2026).
 3. **A newer oyez on disk**, however it got there (the click above, a `brew upgrade` in a
    terminal, a DMG dragged over), says `oyez 0.4 installed · restart`. The app watches its own
    bundle's `Contents/Info.plist` with the vault's file watcher; it never polls.
@@ -157,7 +166,7 @@ M6.1's command (`docs/plans/signing-and-release.md`), which this adds to; still 
    headline, or not above the one `latest.txt` says now.
 2. Builds the release bundle with that version and headline compiled in, then M6.1's steps:
    Apple's own `codesign`, `notarytool`, `stapler` and `hdiutil` (M6.1 call 2), the DMG.
-3. Writes `latest.txt`: line 1 from the entry, line 2 signed with the key from 1Password, then
+3. Writes `latest.txt`: line 1 from the entry, line 2 signed with the key from the Keychain, then
    checks it as the app does, with the app's own `core::updates` code and keys.
 4. Prints what it would publish, and stops.
 
@@ -180,9 +189,8 @@ backward.
 - **The bundle identifier:** `sh.oyez.app`, M6.1's call 1. Changing it later loses settings,
   notification permission and the cask's tracking.
 - **The feed keys:** the pair and the spare, both public halves compiled in.
-- **Downloads:** GitHub Releases on `xd4v/oyez` (public), with `https://oyez.sh/download`
-  redirecting to the latest DMG, so the address in old copies keeps working wherever the files
-  move.
+- **Downloads:** GitHub Releases on `xd4v/oyez` (public); the app links to
+  `releases/latest` there. The site's own download button may link wherever it likes.
 
 ## Built test-first
 
@@ -203,7 +211,7 @@ A release build installed with Homebrew reads a newer signed `latest.txt`, says
 `oyez 0.4 is out · update`; the click runs `brew upgrade --cask oyez` without quitting oyez or
 cutting off an agent; the line becomes `oyez 0.4 installed · restart`; restart asks while an agent
 works, then relaunches the new version, which shows its headline banner once, its link opening the
-release's page on `oyez.sh`. A DMG install's *update* opens the download page. A feed with a bad
+release's page on `oyez.sh`. A DMG install's *update* opens the latest release on GitHub. A feed with a bad
 signature or a foreign link is refused and said; offline says nothing unless asked. Checked on a
 clean Mac account.
 
