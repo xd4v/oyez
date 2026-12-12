@@ -16,7 +16,7 @@ use crate::task::TaskId;
 pub const SECRET_ENV: &str = "OYEZ_SECRET";
 
 /// Said to what asks to type, run, open or close without a secret the app handed out.
-pub const OUTSIDE: &str = "this request came from outside oyez: only a program in one of its panes or hooks can type, run, open or close there";
+pub const OUTSIDE: &str = "refused: not from one of oyez's panes or hooks, so nothing was run or typed";
 
 /// 128 random bits from the OS, said as 32 hex digits.
 #[derive(Clone, Copy, Eq)]

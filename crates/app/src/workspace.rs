@@ -3867,7 +3867,7 @@ mod tests {
             ask_from(&workspace, Request::OpenSpace { task: task("drag-cards") }, false, cx).borrow().clone()
         };
         let refused = outside(cx).unwrap().unwrap_err();
-        assert!(refused.message.contains("outside oyez"), "{}", refused.message);
+        assert!(refused.message.contains("not from one of oyez's panes or hooks"), "{}", refused.message);
         assert!(workspace.read_with(cx, |w, _| !w.spaces.contains_key(&task("drag-cards"))), "not started");
         // Started for the agent, off screen: you stay on the board, and the agent hears its panes.
         let opened = ask_live(&workspace, Request::OpenSpace { task: task("drag-cards") }, cx);

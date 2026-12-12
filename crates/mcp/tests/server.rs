@@ -566,7 +566,7 @@ fn an_agent_s_requests_carry_its_pane_s_secret_and_one_without_it_hears_to_recon
     let (path, _heard) = fake_app_sent("no-secret", vec![Err(Refusal::failed(OUTSIDE))]);
     let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), None);
     let (failed, said) = call(&mut server, "run", r#"{"command":"ls"}"#);
-    assert!(failed && said.contains("Reconnect it in Settings"), "{said}");
+    assert!(failed && said.contains("If it is, reconnect it in Settings"), "{said}");
     done(&path);
 }
 

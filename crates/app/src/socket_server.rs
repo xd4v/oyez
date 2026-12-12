@@ -309,7 +309,7 @@ mod tests {
         };
         let start = Instant::now();
         let refused = socket::call(&dir.socket(), &run.into(), crate::test_support::HANG).unwrap().unwrap_err();
-        assert!(refused.message.contains("outside oyez"), "{}", refused.message);
+        assert!(refused.message.contains("not from one of oyez's panes or hooks"), "{}", refused.message);
         assert!(start.elapsed() < UI_WAIT, "at once, never asked of the UI: {:?}", start.elapsed());
         assert!(app.take_asked().is_empty());
     }

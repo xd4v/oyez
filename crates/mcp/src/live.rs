@@ -32,9 +32,10 @@ impl App {
     }
 }
 
-/// Said when an agent in a pane, its secret not passed to this server, is refused as from outside
-/// oyez: Codex passes only what its config names, and one connected before the secret names none.
-const NOT_PASSED: &str = "oyez cannot tell this agent runs in its pane: its connection to oyez is out of date. Reconnect it in Settings \u{203a} Agents, then start it again";
+/// Said when a caller naming a pane, without its secret, is refused as from outside oyez: an agent
+/// whose connection predates the secret (Codex passes only what its config names), or a script
+/// that set `OYEZ_PANE`. Which, oyez cannot tell, so the way out is said for the agent, if it is one.
+const NOT_PASSED: &str = "refused: oyez cannot tell this agent is in one of its panes. If it is, reconnect it in Settings \u{203a} Agents, then start it again";
 
 /// Tells the running app the agent wrote `path` of the vault at `root`, so its commit is the
 /// agent's (decisions.md §12). Without the app, or without its task, pane or secret (the app then
