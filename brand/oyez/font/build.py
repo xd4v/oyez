@@ -387,6 +387,36 @@ def letter_dollar(font: "Font") -> pathops.Path:
     return union(s, rect(cx - half, by0, cx + half, sy0 + into), rect(cx - half, sy1 - into, cx + half, by1))
 
 
+def squashed_counters(font: "Font", name: str, thick: pathops.Path) -> pathops.Path:
+    """A bowl's letter (ROUND_COUNTERS) as thickened, its counters Archivo's
+    own, each squashed into the box thickening left it: the sweep moves a
+    counter's flat edges in and its steep end barely, and pulls the end into
+    a point; Archivo's counter keeps its round end and its few points. A
+    piece of Archivo's crossing a counter (Ð's bar) is thickened on its own
+    and laid back over it. `thick` is swept without KEEP_WHITE: its counters
+    are replaced, and the only other white it would keep open is B's waist,
+    as a long sliver where Archivo has a short notch."""
+    src = contours(path_of(font.gs, name))
+    biggest = max(src, key=lambda c: abs(c.area))
+    theirs = [c for c in src if c.clockwise != biggest.clockwise]
+    shown = solid(thick)
+    ink = max(shown, key=lambda c: abs(c.area)).clockwise
+    ours = [c for c in shown if c.clockwise != ink]
+    if len(ours) != len(theirs):
+        sys.exit(f"{name}: {len(ours)} counters against Archivo's {len(theirs)}")
+    middle = lambda c: ((c.bounds[1] + c.bounds[3]) / 2, (c.bounds[0] + c.bounds[2]) / 2)  # noqa: E731
+    counters = []
+    for mine, own in zip(sorted(ours, key=middle), sorted(theirs, key=middle)):
+        mx0, my0, mx1, my1 = mine.bounds
+        ox0, oy0, ox1, oy1 = own.bounds
+        sx, sy = (mx1 - mx0) / (ox1 - ox0), (my1 - my0) / (oy1 - oy0)
+        counters.append(moved(own, dx=mx0 - ox0 * sx, dy=my0 - oy0 * sy, sx=sx, sy=sy))
+    out = minus(union(*(c for c in shown if c.clockwise == ink)), union(*counters))
+    crossing = [c for c in src if c.clockwise == biggest.clockwise and c is not biggest]
+    crossing = [c for c in crossing if any(clip(c, own).points for own in theirs)]
+    return union(out, *(font.rounded(c) for c in crossing)) if crossing else out
+
+
 def filled(shape: pathops.Path, n: int) -> pathops.Path:
     """An outline with up to n of its smallest counters filled, if they are
     pinholes (under KEEP_WHITE square): what thickening leaves where a mark
@@ -695,16 +725,17 @@ class Font:
         ys = sorted({round(p[1], 2) for p in path_of(self.gs, "E").points})
         return CAP_FU - ys[-2]
 
-    def ysweep(self, shape: pathops.Path, growth: float = 1.0) -> pathops.Path:
+    def ysweep(self, shape: pathops.Path, growth: float = 1.0, keep: bool = True) -> pathops.Path:
         """Archivo's outline made monoline: thickened, then back to the cap.
         Where thickening would close white Archivo leaves open (a 6's
         terminal meeting its bowl), the edges facing it grow less, so it
-        keeps KEEP_WHITE. `growth` thickens it that much of the way."""
+        keeps KEEP_WHITE; not without `keep`. `growth` thickens it that much
+        of the way."""
         if not shape.points:
             return shape
         d = self.d * growth
         sy = CAP_FU / (CAP_FU + 2 * d)
-        swept = thicken_y(shape, d, keep=KEEP_WHITE * U)
+        swept = thicken_y(shape, d, keep=KEEP_WHITE * U if keep else None)
         if len(solid(swept)) > len(solid(shape)):
             swept = filled(swept, len(solid(swept)) - len(solid(shape)))
         return moved(swept, dy=d * sy, sy=sy)
@@ -1251,6 +1282,8 @@ def build_glyphs(font: Font):
         dot_size = LOWERCASE_DOT if name in font.lowercase else None
         if name == "dollar":
             shape = letter_dollar(font)
+        elif name in ROUND_COUNTERS:
+            shape = squashed_counters(font, name, font.ysweep(path_of(font.gs, name), keep=False))
         elif name in OFFSET:
             shape = offset_grown(path_of(font.gs, name), OFFSET[name])
         else:
@@ -1309,6 +1342,12 @@ OFFSET = {
 # thickening only up and down pinches them into lenses first (e's eye all
 # but shut at full growth). At half, its horizontals are about 21 against
 # its stems' 23, and it sits against the capitals as Archivo's does.
+# The letters whose counters end in a bowl's curve meeting a bar or the
+# stem: thickened, they keep Archivo's own counters, squashed to the height
+# thickening leaves (squashed_counters). Swept, the counter's end came to a
+# point (David, 12 December 2026: "the curve is broken").
+ROUND_COUNTERS = ["B", "P", "R", "D", "Eth", "Thorn"]
+
 LOWERCASE_GROWTH = 0.5
 
 # Glyphs that keep Archivo's advance: the tabular figures, the fractions'

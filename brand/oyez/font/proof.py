@@ -312,8 +312,9 @@ document.fonts.ready.then(() => {
 
 # The pages read, and where in each: the landing page whole, and from the
 # review sheet only the stickers, when it draws them (its own captions are
-# not the site's).
-PAGES = [("index.html", "body"), ("frame/index.html", ".sheet")]
+# not the site's). Each as a folder's index.html or as its own .html (the
+# site's `build.format`).
+PAGES = [("", "body"), ("frame", ".sheet")]
 
 # Components kept for later, drawn on no page: read from their source, each
 # element a display rule of their own <style> sets.
@@ -341,7 +342,9 @@ def read_titles(site: Path) -> list[dict]:
     found, seen = [], set()
     try:
         for page, root in PAGES:
-            src = dist / page
+            src = dist / page / "index.html"
+            if page and not src.exists():
+                src = dist / f"{page}.html"
             probe = src.with_name("__proof.html")
             text = src.read_text()
             # The page's policy forbids an inline script: the copy goes without it.
@@ -360,7 +363,7 @@ def read_titles(site: Path) -> list[dict]:
                 key = (t["text"], t["size"])
                 if key not in seen:
                     seen.add(key)
-                    found.append({**t, "page": page.removesuffix("index.html") or "/"})
+                    found.append({**t, "page": f"{page}/" if page else "/"})
     finally:
         server.shutdown()
     for rel in UNDRAWN:
