@@ -213,7 +213,7 @@ fn a_task_started_is_yours_and_with_you_unknown_it_moves_and_says_why_it_has_no_
     };
     let out = oyez(&["task", "move", "fix-auth", "ongoing"]);
     assert!(out.starts_with("moved fix-auth (core, ongoing)\nno assignee set: "), "{out}");
-    assert!(out.contains("\"username\""), "where to say who you are: {out}");
+    assert!(out.contains("oyez welcome"), "where to say who you are: {out}");
     let file = vault.0.join("boards/core/fix-auth.md");
     assert!(!fs::read_to_string(&file).unwrap().contains("assignee"));
     let settings = home.join("Library/Application Support/oyez/settings.json");

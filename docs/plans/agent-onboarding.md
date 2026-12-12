@@ -147,7 +147,8 @@ prompt it gets; launch it on that prompt. Drawn: `oyez-set-up-welcome`.
   `first`: one word, an `oyez` command, never a line of its own); the space runs it with the
   `oyez` beside the app at the shell's first prompt, as a new task's runs `setup`, then saves
   itself without it, so it greets you once.
-- `oyez welcome` (`core::welcome` decides, `oyez` asks): the banner (`core::banner`); each
+- `oyez welcome` (`core::welcome` decides, `oyez` asks): the banner (`core::banner`); your
+  GitHub or GitLab username, pre-filled from ssh, the one place it is set (decisions.md §3); each
   profile as Settings › Agents lists it (`connect::offered`, moved from the app so the two never
   differ), its folder and version, connected ones ticked already, agents not found said, in a menu
   (↑ ↓, space ticks, ↵ connects, Esc skips; David: "a multiselect menu"), connected as Settings

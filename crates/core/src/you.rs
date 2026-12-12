@@ -59,6 +59,22 @@ pub fn greeted(said: &str) -> Option<String> {
     })
 }
 
+/// A username as typed (the welcome, Settings › General): GitHub's or GitLab's, its `@` dropped;
+/// nothing typed clears it. `Err` says what one is.
+pub fn username(typed: &str) -> Result<Option<String>, String> {
+    let name = typed.trim();
+    let name = name.strip_prefix('@').unwrap_or(name);
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let allowed = name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let ends = |c: char| name.starts_with(c) || name.ends_with(c);
+    match allowed && !ends('-') && !ends('.') && name.len() <= 255 {
+        true => Ok(Some(name.to_string())),
+        false => Err(format!("`{name}` is not a username: letters, digits, - _ and ., like xd4v")),
+    }
+}
+
 /// Where git reaches a remote over SSH, as ssh is to be asked: `git@github.com-xd4v` for
 /// `git@github.com-xd4v:xd4v/oyez.git` (its host alias kept), `ssh://git@host:2222` for an
 /// `ssh://` URL. `None` for a remote git does not reach over SSH (HTTPS, a folder).
@@ -96,8 +112,8 @@ pub const SSH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const KEPT: &str = "greeted.json";
 
 /// What `assign` says when you are not known, and where to say who you are.
-pub const UNKNOWN: &str = "no assignee set: oyez does not know your GitHub username; \
-                           set it as \"username\" in ~/Library/Application Support/oyez/settings.json";
+pub const UNKNOWN: &str = "no assignee set: oyez does not know your GitHub or GitLab username; \
+                           oyez welcome asks it";
 
 /// Runs ssh with these arguments: what it said (out, then err) whatever its exit, `None` when it
 /// could not run or took too long. A stand-in in tests: real ssh never runs there.
@@ -345,6 +361,17 @@ mod tests {
             "",
         ] {
             assert_eq!(destination(not), None, "{not:?}");
+        }
+    }
+
+    #[test]
+    fn a_username_typed_is_read_kindly_and_a_name_that_is_none_is_said() {
+        assert_eq!(username(" xd4v "), Ok(Some("xd4v".into())));
+        assert_eq!(username("@xd4v"), Ok(Some("xd4v".into())), "its @ dropped");
+        assert_eq!(username("jane.doe_2"), Ok(Some("jane.doe_2".into())), "GitLab's dots and underscores");
+        assert_eq!(username(""), Ok(None), "nothing typed: none set");
+        for none in ["Jane Doe", "-x", "x-", ".x", "a/b", "jane@doe"] {
+            assert!(username(none).unwrap_err().contains("letters, digits"), "{none}");
         }
     }
 

@@ -138,7 +138,39 @@ fn welcome() -> Result<ExitCode, String> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
     let oyez = std::env::current_exe().map_err(|e| format!("cannot tell where oyez is: {e}"))?;
     let backups = settings::support_dir(&home).join("backups");
-    let found = connect::find_agents(Path::new(&shell));
+    // The agents are found while you say who you are.
+    let finding = {
+        let shell = shell.clone();
+        std::thread::spawn(move || connect::find_agents(Path::new(&shell)))
+    };
+    let settings_file = settings::file(&home);
+    let set = settings::load(&settings_file).ok().and_then(|settings| settings.username);
+    // In the field already: what is set, else what GitHub, then GitLab, greet you by over ssh.
+    let known = set.clone().or_else(|| {
+        ["git@github.com", "git@gitlab.com"].into_iter().find_map(|host| {
+            oyez_core::you::ask_ssh(&oyez_core::you::ssh_args(host)).and_then(|said| oyez_core::you::greeted(&said))
+        })
+    });
+    let mut field = welcome::Field::username(known.as_deref());
+    let welcome::Answered::Username(name) = ask(&mut field, &ink, welcome::Answered::Cancelled) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    if name != set {
+        match settings::set_username(&settings_file, name.as_deref()) {
+            Ok(()) => match &name {
+                Some(name) => {
+                    println!("{bar} {}\u{2713} tasks you start are assigned to {name}{}", ink.secondary, ink.reset)
+                }
+                None => println!(
+                    "{bar} {}\u{2713} no username set: tasks you start are assigned to no one{}",
+                    ink.secondary, ink.reset
+                ),
+            },
+            Err(e) => println!("{bar} {}\u{d7} your username could not be kept: {e}{}", ink.failed, ink.reset),
+        }
+    }
+    println!();
+    let found = finding.join().unwrap_or_default();
     let offer = |profile: connect::Profile| {
         let agent = found.iter().find(|agent| agent.harness == profile.harness);
         // Its hooks running another `oyez` (the app's, a build moved) still reach this app: a
@@ -170,7 +202,7 @@ fn welcome() -> Result<ExitCode, String> {
     }
     let mut menu = welcome::Menu::connect(&offers, &missing, Some(&home));
     if menu.asks() {
-        let welcome::Outcome::Chosen(chosen) = choose(&mut menu, &ink) else {
+        let welcome::Outcome::Chosen(chosen) = ask(&mut menu, &ink, welcome::Outcome::Cancelled) else {
             return Ok(ExitCode::SUCCESS);
         };
         for index in chosen {
@@ -206,7 +238,7 @@ fn welcome() -> Result<ExitCode, String> {
     let prompt = welcome::prompt(Path::new(&task_file));
     println!();
     let mut menu = welcome::Menu::start(&startable, &prompt, Some(&home));
-    let welcome::Outcome::Chosen(chosen) = choose(&mut menu, &ink) else {
+    let welcome::Outcome::Chosen(chosen) = ask(&mut menu, &ink, welcome::Outcome::Cancelled) else {
         println!("{bar} {}Type claude, codex or pi here when you like, and say go.{}", ink.secondary, ink.reset);
         return Ok(ExitCode::SUCCESS);
     };
@@ -223,29 +255,28 @@ fn welcome() -> Result<ExitCode, String> {
     Err(format!("could not start {}: {failed}", launch.program.display()))
 }
 
-/// Shows `menu` and takes keys until it ends: drawn in place, the terminal without its line
-/// editing or echo meanwhile, given back as it was however it ends. Not in a terminal, it ends
-/// cancelled.
-fn choose(menu: &mut oyez_core::welcome::Menu, ink: &Ink) -> oyez_core::welcome::Outcome {
-    use oyez_core::welcome::{Outcome, keys};
+/// Asks `asked` (a menu, a field) and takes keys until it is answered: drawn in place, the
+/// terminal without its line editing or echo meanwhile, given back as it was however it ends. Not
+/// in a terminal, it ends `cancelled`, said.
+fn ask<A: oyez_core::welcome::Asked>(asked: &mut A, ink: &Ink, cancelled: A::Answer) -> A::Answer {
     use std::io::{Read, Write};
     let Some(_keys) = Keys::take() else {
         // Never silent: what it could not ask is said.
         eprintln!("oyez: welcome asks in a terminal: run it in one, or connect your agent in Settings \u{203a} Agents");
-        return Outcome::Cancelled;
+        return cancelled;
     };
     let columns = window().0.max(1);
     let mut out = std::io::stdout();
     // Rows a line takes on screen: a long one wraps.
     let rows = |line: &String| visible(line).chars().count().max(1).div_ceil(columns);
-    // Its question once; its rows and keys drawn again in place, `drawn` the screen rows they take.
-    for line in &menu.lines(ink, false)[..menu.question_len()] {
+    // Its question once; the rest drawn again in place, `drawn` the screen rows it takes.
+    for line in &asked.lines(ink, false)[..asked.question_len()] {
         let _ = write!(out, "{line}\r\n");
     }
     let mut drawn = 0;
-    let mut draw = |menu: &oyez_core::welcome::Menu, ended: bool, out: &mut std::io::Stdout| {
-        let lines = menu.lines(ink, ended);
-        let body = &lines[menu.question_len()..];
+    let mut draw = |asked: &A, ended: bool, out: &mut std::io::Stdout| {
+        let lines = asked.lines(ink, ended);
+        let body = &lines[asked.question_len()..];
         if drawn > 0 {
             let _ = write!(out, "\x1b[{drawn}A\r\x1b[J");
         }
@@ -256,20 +287,19 @@ fn choose(menu: &mut oyez_core::welcome::Menu, ink: &Ink) -> oyez_core::welcome:
         let _ = out.flush();
     };
     let _ = write!(out, "\x1b[?25l");
-    draw(menu, false, &mut out);
+    draw(asked, false, &mut out);
     let mut bytes = [0u8; 64];
     let ended = loop {
         let read = match std::io::stdin().read(&mut bytes) {
-            Ok(0) | Err(_) => break Outcome::Cancelled,
+            Ok(0) | Err(_) => break cancelled,
             Ok(read) => read,
         };
-        let outcome = keys(&bytes[..read]).into_iter().find_map(|key| menu.press(key));
-        if let Some(outcome) = outcome {
-            break outcome;
+        if let Some(answer) = asked.take(&bytes[..read]) {
+            break answer;
         }
-        draw(menu, false, &mut out);
+        draw(asked, false, &mut out);
     };
-    draw(menu, true, &mut out);
+    draw(asked, true, &mut out);
     let _ = write!(out, "\x1b[?25h");
     let _ = out.flush();
     ended

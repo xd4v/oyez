@@ -52,6 +52,158 @@ fn rerun(ink: &Ink) -> String {
     )
 }
 
+/// What a question in the terminal is, to be asked in place: its lines (its question first, drawn
+/// once), and what bytes typed make of it.
+pub trait Asked {
+    type Answer;
+    /// Its lines, each marked as oyez's (`ink`); `ended`, as it stays once answered.
+    fn lines(&self, ink: &Ink, ended: bool) -> Vec<String>;
+    /// How many of its lines are its question, drawn once above the rest.
+    fn question_len(&self) -> usize;
+    /// Takes what was typed: its answer, once it has one.
+    fn take(&mut self, bytes: &[u8]) -> Option<Self::Answer>;
+}
+
+/// What a key typed into a field is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typed {
+    Char(char),
+    /// Backspace, as either byte a terminal sends for it.
+    Back,
+    /// Ctrl-U: all of it.
+    Clear,
+    Enter,
+    /// Escape, or Ctrl-C.
+    Cancel,
+}
+
+/// What was typed in `bytes`, for a field: printable characters, and its keys; arrows and the rest
+/// ignored.
+pub fn typed(bytes: &[u8]) -> Vec<Typed> {
+    let mut typed = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let key = match bytes[at] {
+            0x1b => match bytes.get(at + 1) {
+                // An escape sequence (an arrow): its letter ends it.
+                Some(b'[' | b'O') => {
+                    at += 2;
+                    while at < bytes.len() && !bytes[at].is_ascii_alphabetic() && bytes[at] != b'~' {
+                        at += 1;
+                    }
+                    None
+                }
+                _ => Some(Typed::Cancel),
+            },
+            0x03 => Some(Typed::Cancel),
+            0x7f | 0x08 => Some(Typed::Back),
+            0x15 => Some(Typed::Clear),
+            b'\r' | b'\n' => Some(Typed::Enter),
+            byte @ 0x20..=0x7e => Some(Typed::Char(byte as char)),
+            _ => None,
+        };
+        typed.extend(key);
+        at += 1;
+    }
+    typed
+}
+
+/// How a field ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answered {
+    /// A username, or none (nothing typed).
+    Username(Option<String>),
+    Cancelled,
+}
+
+/// A field in a terminal: your username, as GitHub or GitLab has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    value: String,
+    /// Why what was typed is not one, said under it.
+    wrong: Option<String>,
+}
+
+impl Field {
+    /// Asking your username, `known` already in it (what is set, else what ssh greeted you by).
+    pub fn username(known: Option<&str>) -> Field {
+        Field { value: known.unwrap_or_default().to_string(), wrong: None }
+    }
+
+    /// Its question, each line in the quiet tone (`true`) or not; an empty one a line of room.
+    fn question() -> [(&'static str, bool); 3] {
+        [("What's your GitHub or GitLab username?", false), ("Tasks you start are assigned to it.", true), ("", true)]
+    }
+}
+
+impl Asked for Field {
+    type Answer = Answered;
+
+    fn lines(&self, ink: &Ink, ended: bool) -> Vec<String> {
+        let Ink { automation, you, secondary, failed, reset, .. } = ink;
+        let bar = format!("{automation}\u{258d}{reset}");
+        let mut lines: Vec<String> = Field::question()
+            .iter()
+            .map(|(text, quiet)| match (text.is_empty(), quiet) {
+                (true, _) => bar.clone(),
+                (false, true) => format!("{bar} {secondary}{text}{reset}"),
+                (false, false) => format!("{bar} {text}"),
+            })
+            .collect();
+        match ended {
+            true => lines.push(format!("{bar}   {}", self.value)),
+            false => lines.push(format!("{bar} {you}\u{203a}{reset} {}{you}\u{258f}{reset}", self.value)),
+        }
+        if !ended {
+            lines.extend(self.wrong.as_ref().map(|why| format!("{bar} {failed}{why}{reset}")));
+            lines.push(format!("{bar} {secondary}\u{21b5} submit \u{b7} esc exit{reset}"));
+        }
+        lines
+    }
+
+    fn question_len(&self) -> usize {
+        Field::question().len()
+    }
+
+    fn take(&mut self, bytes: &[u8]) -> Option<Answered> {
+        for key in typed(bytes) {
+            match key {
+                Typed::Char(c) => self.value.push(c),
+                Typed::Back => {
+                    self.value.pop();
+                }
+                Typed::Clear => self.value.clear(),
+                Typed::Cancel => return Some(Answered::Cancelled),
+                Typed::Enter => match crate::you::username(&self.value) {
+                    Ok(name) => return Some(Answered::Username(name)),
+                    Err(why) => {
+                        self.wrong = Some(why);
+                        continue;
+                    }
+                },
+            }
+            self.wrong = None;
+        }
+        None
+    }
+}
+
+impl Asked for Menu {
+    type Answer = Outcome;
+
+    fn lines(&self, ink: &Ink, ended: bool) -> Vec<String> {
+        Menu::lines(self, ink, ended)
+    }
+
+    fn question_len(&self) -> usize {
+        Menu::question_len(self)
+    }
+
+    fn take(&mut self, bytes: &[u8]) -> Option<Outcome> {
+        keys(bytes).into_iter().find_map(|key| self.press(key))
+    }
+}
+
 /// A key, as the menus take them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -316,6 +468,42 @@ mod tests {
             "a line before the banner, and before and after the sentence (David, 12 December 2026)"
         );
         assert_eq!(opening(&[], &Ink::plain()).len(), 3, "no banner (not a terminal): the sentence, room around it");
+    }
+
+    #[test]
+    fn typing_is_read_as_a_terminal_sends_it() {
+        use Typed::*;
+        assert_eq!(typed(b"xd4v"), [Char('x'), Char('d'), Char('4'), Char('v')]);
+        assert_eq!(typed(b"\x7f\x08\x15"), [Back, Back, Clear], "Backspace either way, Ctrl-U");
+        assert_eq!(typed(b"\r\x1b\x03"), [Enter, Cancel, Cancel]);
+        assert_eq!(typed(b"\x1b[D\x1b[A"), [], "arrows: nothing");
+    }
+
+    #[test]
+    fn the_username_field_starts_with_what_is_known_and_says_a_name_that_is_none() {
+        let mut field = Field::username(Some("xd4v"));
+        assert_eq!(
+            field.lines(&Ink::plain(), false),
+            [
+                "\u{258d} What's your GitHub or GitLab username?",
+                "\u{258d} Tasks you start are assigned to it.",
+                "\u{258d}",
+                "\u{258d} \u{203a} xd4v\u{258f}",
+                "\u{258d} \u{21b5} submit \u{b7} esc exit",
+            ]
+        );
+        assert_eq!(field.take(b"\r"), Some(Answered::Username(Some("xd4v".into()))), "\u{21b5}: what it holds");
+        let mut field = Field::username(None);
+        assert_eq!(field.take(b"Jane Doe"), None);
+        assert_eq!(field.take(b"\r"), None, "not a username: it stays");
+        let lines = field.lines(&Ink::plain(), false);
+        assert!(lines.iter().any(|line| line.contains("is not a username")), "said: {lines:?}");
+        assert_eq!(field.take(b"\x15jane\x7fe"), None);
+        assert_eq!(field.take(b"\r"), Some(Answered::Username(Some("jane".into()))), "cleared, typed, one taken back");
+        assert_eq!(Field::username(None).take(b"\r"), Some(Answered::Username(None)), "none typed: none");
+        assert_eq!(Field::username(Some("x")).take(b"\x1b"), Some(Answered::Cancelled));
+        let ended = Field::username(Some("xd4v")).lines(&Ink::plain(), true);
+        assert_eq!(ended.last().unwrap(), "\u{258d}   xd4v", "answered: no caret, no keys");
     }
 
     #[test]
