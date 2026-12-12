@@ -26,7 +26,7 @@
 5. **The DMG** with `hdiutil`: the app and a link to `/Applications`, compressed (ULFO), signed,
    notarized and stapled in its turn. Named `oyez-<version>.dmg`.
 6. **Publish** (`--publish`, asks first): a GitHub Release `v<version>` on the repo with the DMG
-   and its SHA-256, then the cask's new version and checksum (call 5). With M6.2, last, one
+   and its SHA-256, then the cask's new version and checksum in the tap (call 5). With M6.2, last, one
    commit to `oyez-site`: the release's notes page and `releases/latest.txt`, signed with a key
    read from 1Password (`docs/plans/app-updates.md`), so the feed never names a release before
    its download and cask exist. The DMG is the only artifact: there is no updater's zip.
@@ -59,12 +59,14 @@ apart); notarization reads a profile saved once in the keychain
    (its first slice: the update check, its status bar line and its update action, built into
    the bundle), so no one is stranded on a build that never says a newer one is out. Signed
    builds for David and friends can come before it, as private betas installed by hand.
-5. **The cask: our own tap first.** Homebrew's main cask repository takes apps with a following
-   (stars, users); until then `brew install --cask xd4v/oyez/oyez` from a `homebrew-oyez` repo.
-   Whose: `xd4v`, or the GitHub organization still open in §2? Moving it later is one redirect,
-   but the install line people copy changes. The cask leaves `auto_updates` out (false), so
-   `brew outdated` and `brew upgrade` see oyez, and never says `uninstall quit:`, which would
-   make Homebrew quit oyez, and every agent in it, to upgrade (M6.2).
+5. **The cask: our own tap first** (settled, David, 12 December 2026). Homebrew's main cask
+   repository takes apps with a following (stars, users); until then the tap
+   `github.com/oyez-sh/homebrew-tap`, `Casks/oyez.rb`, installed with
+   `brew install --cask oyez-sh/tap/oyez`. The organization `oyez-sh` is the SASU's, David its
+   owner. The site says that line, not `brew install --cask oyez`, until the main repository
+   takes it. The cask leaves `auto_updates` out (false), so `brew outdated` and `brew upgrade`
+   see oyez, and never says `uninstall quit:`, which would make Homebrew quit oyez, and every
+   agent in it, to upgrade (M6.2).
 
 ## David's part, once (only the account holder can)
 
