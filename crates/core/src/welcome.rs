@@ -23,7 +23,10 @@ pub struct Offer {
 
 /// The prompt the agent chosen starts with: its task, and to follow its brief.
 pub fn prompt(task_file: &Path) -> String {
-    format!("Set oyez up. See {}: read the brief, ask me what the brief asks, and follow it.", task_file.display())
+    format!(
+        "Help me setup oyez. See {}: read the brief, ask me what the brief asks, and follow it.",
+        task_file.display()
+    )
 }
 
 /// What the welcome opens with: a line of room, the banner (`header`, as `banner::header` gives
@@ -393,8 +396,8 @@ mod tests {
         let said = prompt(Path::new("/Users/me/oyez/boards/tasks/set-up-oyez.md"));
         assert_eq!(
             said,
-            "Set oyez up. See /Users/me/oyez/boards/tasks/set-up-oyez.md: read the brief, ask me what \
-             the brief asks, and follow it."
+            "Help me setup oyez. See /Users/me/oyez/boards/tasks/set-up-oyez.md: read the brief, ask me \
+             what the brief asks, and follow it."
         );
     }
 
