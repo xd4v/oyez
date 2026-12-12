@@ -1,8 +1,9 @@
 # Signing, notarization, the DMG and the cask: plan
 
-- **Status:** building. `cargo xtask release` makes the signed, notarized DMG (steps 1 to 5,
-  `crates/xtask/src/release.rs`); `--publish` (step 6) waits on the tap repository, made with
-  David, and on `app-updates` for the first public release. Asked by David, 12 December 2026,
+- **Status:** built, not yet published. `cargo xtask release` makes the signed, notarized DMG
+  (steps 1 to 5, `crates/xtask/src/release.rs`); `--publish` (step 6) is built and waits on the
+  tap repository (`oyez-sh/homebrew-tap`, to make with David) and on `app-updates` in main, so
+  the first public build says when a newer one is out. Asked by David, 12 December 2026,
   the Apple Developer account bought. M6.1, decisions.md §14.
 - **Why:** an ad-hoc signed `oyez.app` opens on someone else's Mac only through System Settings'
   "Open Anyway", and asks for every permission again after each build. Signed with a Developer
@@ -11,7 +12,9 @@
 
 ## What it is
 
-`cargo xtask release` (our own, beside `bundle` and `install`), dry run by default:
+`cargo xtask release` (our own, beside `bundle` and `install`), dry run by default. It first
+reads the version's entry in `CHANGELOG.md` and refuses one missing or without a headline (its
+first line, what the what's-new banner says):
 
 1. **Build** `oyez` and `oyez-app` in release, for Apple silicon and Intel, joined with `lipo`
    into one universal binary each (call 3).
@@ -26,12 +29,19 @@
    (`xcrun stapler staple`), so the app itself carries its ticket: a copy dragged out of the DMG
    opens offline.
 5. **The DMG** with `hdiutil`: the app and a link to `/Applications`, compressed (ULFO), signed,
-   notarized and stapled in its turn. Named `oyez-<version>.dmg`.
-6. **Publish** (`--publish`, asks first): a GitHub Release `v<version>` on the repo with the DMG
-   and its SHA-256, then the cask's new version and checksum in the tap (call 5). With M6.2, last, one
-   commit to `oyez-site`: the release's notes page and `releases/latest.txt`, signed with a key
-   read from 1Password (`docs/plans/app-updates.md`), so the feed never names a release before
-   its download and cask exist. The DMG is the only artifact: there is no updater's zip.
+   notarized and stapled in its turn. Named `oyez.dmg` for every version (the version is in the
+   release's tag), so `github.com/xd4v/oyez/releases/latest/download/oyez.dmg` always serves the
+   newest: the site's download button never changes.
+6. **Publish** (`--publish`): only from `main` as GitHub has it, nothing uncommitted, a version
+   not released already, so every DMG traces to its commit. It builds, says what it will publish
+   and asks. Then a **draft** GitHub Release `v<version>` on `xd4v/oyez`, tagged on the commit
+   built, its notes the changelog entry, the commit and the SHA-256; the DMG is **downloaded
+   back** and its SHA-256, staple and Gatekeeper's verdict checked on that copy; only then is the
+   release published as the latest, so `releases/latest` never points at a broken DMG. Then the
+   cask's version and checksum in the tap (call 5). With M6.2, last, one commit to `oyez-site`:
+   the release's notes page and `releases/latest.txt`, signed with the key in the login
+   Keychain, `oyez feed key` (backup on David's Drive, `docs/plans/app-updates.md`), so the feed
+   never names a release before its download and cask exist. The DMG is the only artifact.
 
 A failed step stops the release and says which and why (notarytool's log for a rejection).
 Nothing is uploaded until every check has passed.
@@ -68,7 +78,8 @@ apart); notarization reads a profile saved once in the keychain
    says that line, not `brew install --cask oyez`, until the main repository takes it. The
    cask leaves `auto_updates` out (false), so `brew outdated` and `brew upgrade` see oyez, and
    never says `uninstall quit:`, which would make Homebrew quit oyez, and every agent in it, to
-   upgrade (M6.2).
+   upgrade (M6.2). It needs macOS 10.15 (`depends_on macos: ">= :catalina"`) and puts the
+   `oyez` command on Homebrew users' `PATH` (`binary`).
 
 ## David's part, once (only the account holder can)
 
@@ -116,6 +127,6 @@ across an update, the `oyez` inside runs agents' hooks, and `spctl --assess --ty
 - The release and the development bundle are both `oyez.app`, with one folder and one socket:
   installing one in `/Applications` replaces the other there (`xtask install` and the DMG alike).
   Run one at a time.
-- Built in `target/universal/release/`: the DMG, `oyez-<version>.dmg`, with its SHA-256 said at
-  the end. The version is the workspace's (`Cargo.toml`), refused at `0.0.0`; `0.1.0` since
+- Built in `target/universal/release/`: the DMG, `oyez.dmg`, with its SHA-256 said at the
+  end. The version is the workspace's (`Cargo.toml`), refused at `0.0.0`; `0.1.0` since
   12 December 2026.
