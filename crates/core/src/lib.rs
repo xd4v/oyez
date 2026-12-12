@@ -69,6 +69,7 @@ pub mod task_folder;
 pub mod task_names;
 pub mod template;
 pub mod timeline;
+pub mod updates;
 pub mod vault;
 #[cfg(feature = "watch")]
 pub mod watch;
