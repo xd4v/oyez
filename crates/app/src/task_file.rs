@@ -420,16 +420,22 @@ impl TaskFileView {
                 return;
             }
         };
+        // Text set here is not typed, so the editor says no change: what a preview drew before
+        // (nothing, while the file was being read) is let go here.
         let Some(sync) = &mut self.sync else {
             self.editor.update(cx, |editor, cx| editor.set_value(disk.clone(), window, cx));
             self.sync = Some(Sync::new(disk));
+            self.blocks = None;
             cx.notify();
             return;
         };
         let ours = self.editor.read(cx).value().to_string();
         match sync.on_disk(&disk, &ours) {
             OnDisk::Nothing => {}
-            OnDisk::Apply(edits) => self.editor.update(cx, |editor, cx| apply_to_editor(editor, &edits, window, cx)),
+            OnDisk::Apply(edits) => {
+                self.editor.update(cx, |editor, cx| apply_to_editor(editor, &edits, window, cx));
+                self.blocks = None;
+            }
             OnDisk::Clash => {}
         }
         cx.notify();
@@ -900,6 +906,30 @@ mod tests {
         fn redraw(cx: &mut VisualTestContext) {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+
+        #[gpui::test]
+        fn a_preview_drawn_before_its_file_is_read_shows_the_file_once_read(cx: &mut TestAppContext) {
+            // A space restored in its preview (the first task's, any left so) draws before the
+            // file is read off the UI thread: what it drew then is not what it keeps.
+            use oyez_core::markdown::Block;
+            cx.update(gpui_base::init);
+            let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+            let root = vault.0.clone();
+            let model = cx.new(|cx| VaultModel::new(root.clone(), Vault::load(&root).unwrap(), cx));
+            let id = TaskId::parse("fix-auth").unwrap();
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let mut view = TaskFileView::new(model, id, window, cx);
+                view.set_preview(true, window, cx);
+                view
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(until(cx, |cx| text(&view, cx) == TASK), "read");
+            redraw(cx);
+            let headings = view.read_with(cx, |view, _| {
+                view.preview_blocks().iter().filter(|block| matches!(block, Block::Heading { .. })).count()
+            });
+            assert_eq!(headings, 1, "## Spec, from the file as read");
         }
 
         #[gpui::test]

@@ -2545,10 +2545,13 @@ mod tests {
             redraw(cx);
             let space = shown_workspace(cx).read_with(cx, |w, _| w.space(&id).cloned());
             space.is_some_and(|space| {
-                space.read_with(cx, |space, cx| space.task_file().is_some_and(|view| view.read(cx).previewing()))
+                space.read_with(cx, |space, cx| {
+                    let view = space.task_file().map(|view| view.read(cx));
+                    view.is_some_and(|view| view.previewing() && !view.preview_blocks().is_empty())
+                })
             })
         });
-        assert!(previewing, "read in its preview, beside a shell");
+        assert!(previewing, "the brief drawn in its preview, beside a shell");
         let here = shown_workspace(cx).read_with(cx, |w, _| w.current().clone());
         assert_eq!(here, Location::Space(id), "its space");
         let remembered = oyez_core::settings::load(&settings).unwrap();
