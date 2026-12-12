@@ -1,9 +1,18 @@
 # Updates and what's new: plan
 
-- **Status:** planned (David, 12 December 2026). The check, its words and the banner are built
-  test-first now; the end to end waits on M6.1 (Developer ID, notarization, the DMG, the cask).
-  It lands before or with M6.1's first public build: every copy anyone installs must already know
-  where to look, or it never hears of an update.
+- **Status:** planned (David, 12 December 2026). **Runs beside M6.1**
+  (`docs/plans/signing-and-release.md`, under way): the app's side needs no signing and is built
+  now; the publish steps join M6.1's `xtask release` once it exists. M6.1's signed builds for
+  David and friends can go out before this; its first public build waits on the first slice
+  below (M6.1 call 4), so every copy anyone installs already knows where to look.
+
+## The first slice, in the first public build
+
+Only what an old copy cannot get later: **the check** (the feed's address and both public keys,
+compiled in), **the status bar line** and **its update action**. Everything else reaches users
+through an update: the banner (a later build knows its own headline), `installed · restart`,
+Settings › General's switch (both wait on a drawing). A copy without the check is not stranded:
+`brew upgrade` and the site still update it; it is only never told.
 - **Task:** `oyez/app-updates` (M6.2).
 
 ## The call: oyez tells you, and Homebrew installs
@@ -98,7 +107,8 @@ MEUCIQDf...base64...
 
 ### The cask
 
-- `auto_updates` is left out (false), so `brew upgrade` and `brew outdated` see oyez.
+- `auto_updates` is left out (false), so `brew upgrade` and `brew outdated` see oyez. (M6.1's
+  plan says `auto_updates true`, written for Sparkle: it changes with this.)
 - **It never says `uninstall quit:`**, which would make Homebrew quit oyez, and every agent in it,
   to upgrade it. Brew replaces the bundle under the running app (a new inode, so the running code
   is untouched); the app carries on until you restart.
@@ -140,13 +150,13 @@ Reorder kanban boards
 
 ## Publishing: `cargo xtask release`
 
-Beside `xtask land`, our own, no dependency (the signing is `openssl` and `op`, run as programs).
-**A dry run by default.**
+M6.1's command (`docs/plans/signing-and-release.md`), which this adds to; still no dependency
+(the feed's signing is `openssl` and `op`, run as programs). **A dry run by default.**
 
 1. Reads `CHANGELOG.md`'s top entry: its version and headline. Refuses a version without a
    headline, or not above the one `latest.txt` says now.
-2. Builds the release bundle with that version and headline compiled in, then M6.1's steps: sign
-   with Developer ID (`rcodesign`), notarize, staple, the DMG.
+2. Builds the release bundle with that version and headline compiled in, then M6.1's steps:
+   Apple's own `codesign`, `notarytool`, `stapler` and `hdiutil` (M6.1 call 2), the DMG.
 3. Writes `latest.txt`: line 1 from the entry, line 2 signed with the key from 1Password, then
    checks it as the app does, with the app's own `core::updates` code and keys.
 4. Prints what it would publish, and stops.
@@ -154,9 +164,9 @@ Beside `xtask land`, our own, no dependency (the signing is `openssl` and `op`, 
 `cargo xtask release --publish` asks once, then publishes in this order, so nothing is announced
 before it is there:
 
-1. The DMG to a GitHub Release (the public repo of releases, below).
-2. The cask in the tap: its version and the DMG's SHA-256.
-3. One commit to `oyez-site`: the release's page and `releases/latest.txt`, pushed; Vercel
+1. The DMG to a GitHub Release on `xd4v/oyez` (public), as M6.1 does.
+2. The cask in M6.1's tap (its call 5): its version and the DMG's SHA-256.
+3. Added here: one commit to `oyez-site`: the release's page and `releases/latest.txt`, pushed; Vercel
    deploys both at once.
 
 **A bad release** is taken back by putting the previous `latest.txt` back (copies that have not
@@ -167,12 +177,12 @@ backward.
 
 - **The feed:** `https://oyez.sh/releases/latest.txt` (the domain is bought, David, 12 December
   2026).
-- **The bundle identifier:** `sh.oyez.app` (`docs/plans/rename-to-oyez.md`'s reading of the
-  domain). Changing it later loses settings, notification permission and the cask's tracking.
+- **The bundle identifier:** `sh.oyez.app`, M6.1's call 1. Changing it later loses settings,
+  notification permission and the cask's tracking.
 - **The feed keys:** the pair and the spare, both public halves compiled in.
-- **Downloads:** GitHub Releases on a public repo holding only builds (`<org>/oyez-releases`),
-  `https://oyez.sh/download` redirecting to the latest DMG, so the address in old copies keeps
-  working wherever the files move.
+- **Downloads:** GitHub Releases on `xd4v/oyez` (public), with `https://oyez.sh/download`
+  redirecting to the latest DMG, so the address in old copies keeps working wherever the files
+  move.
 
 ## Built test-first
 
@@ -199,10 +209,7 @@ clean Mac account.
 
 ## Open
 
-- **The bundle identifier** `sh.oyez.app`: David to confirm (it is forever).
-- **The GitHub org** for `oyez-releases` and the tap (`decisions.md` §2 Open: `oyez-sh`,
-  `oyezhq`). Until `homebrew/cask` takes oyez (it asks for some notability), the install is
-  `brew install --cask <org>/tap/oyez`.
+- **The bundle identifier and the tap:** M6.1's calls 1 and 5, settled there.
 - **The banner's type:** the app's JetBrains Mono, or the headline in Oyez Display. Decided on
   the drawing.
 - **A release with several changes:** one headline, the one a user would feel most (suggested);
