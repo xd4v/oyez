@@ -3,9 +3,9 @@
 - **Status:** plan, its calls first. Asked by David, 12 December 2026, the Apple Developer
   account bought (Organization, the SASU). M6.1, decisions.md §14.
 - **Why:** an ad-hoc signed `oyez.app` opens on someone else's Mac only through System Settings'
-  "Open Anyway", asks for every permission again after each build, and cannot update itself.
-  Signed with a Developer ID and notarized, it opens with a double-click, keeps its permissions,
-  and is what an updater (M6.2, `app-updates`) can trust.
+  "Open Anyway", and asks for every permission again after each build. Signed with a Developer
+  ID and notarized, it opens with a double-click, keeps its permissions across updates, and is
+  what Homebrew and the DMG can install for anyone (M6.2, `app-updates`, says when one is out).
 
 ## What it is
 
@@ -21,13 +21,15 @@
    JIT (GPUI's runtime shaders are Metal's, not ours). Verified with
    `codesign --verify --strict --deep` and `spctl --assess`.
 4. **Notarize the app** (`xcrun notarytool submit --wait`, a zip of it), then **staple** it
-   (`xcrun stapler staple`), so the app itself carries its ticket: the updater's zip and a copy
-   dragged out of the DMG open offline.
+   (`xcrun stapler staple`), so the app itself carries its ticket: a copy dragged out of the DMG
+   opens offline.
 5. **The DMG** with `hdiutil`: the app and a link to `/Applications`, compressed (ULFO), signed,
    notarized and stapled in its turn. Named `oyez-<version>.dmg`.
 6. **Publish** (`--publish`, asks first): a GitHub Release `v<version>` on the repo with the DMG
-   and its SHA-256, then the cask's new version and checksum (call 5). With M6.2, the updater's
-   zip and its feed entry too.
+   and its SHA-256, then the cask's new version and checksum (call 5). With M6.2, last, one
+   commit to `oyez-site`: the release's notes page and `releases/latest.txt`, signed with a key
+   read from 1Password (`docs/plans/app-updates.md`), so the feed never names a release before
+   its download and cask exist. The DMG is the only artifact: there is no updater's zip.
 
 A failed step stops the release and says which and why (notarytool's log for a rejection).
 Nothing is uploaded until every check has passed.
@@ -52,12 +54,15 @@ Nothing is uploaded until every check has passed.
    The Intel half is checked here under Rosetta (`arch -x86_64`). Suggested yes: a developer on
    an Intel Mac who gets "this app is not supported" does not come back.
 4. **The first version is `0.1.0`**, and the first *public* release waits on `app-updates`
-   (Sparkle in the bundle), so no one is stranded on a build that cannot update. Signed builds
-   for David and friends can come before it, as private betas installed by hand.
+   (its first slice: the update check, its status bar line and its update action, built into
+   the bundle), so no one is stranded on a build that never says a newer one is out. Signed
+   builds for David and friends can come before it, as private betas installed by hand.
 5. **The cask: our own tap first.** Homebrew's main cask repository takes apps with a following
    (stars, users); until then `brew install --cask xd4v/oyez/oyez` from a `homebrew-oyez` repo.
    Whose: `xd4v`, or the GitHub organization still open in §2? Moving it later is one redirect,
-   but the install line people copy changes. The cask says `auto_updates true` (M6.2).
+   but the install line people copy changes. The cask leaves `auto_updates` out (false), so
+   `brew outdated` and `brew upgrade` see oyez, and never says `uninstall quit:`, which would
+   make Homebrew quit oyez, and every agent in it, to upgrade (M6.2).
 
 ## David's part, once (only the account holder can)
 
