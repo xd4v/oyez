@@ -27,6 +27,8 @@ const RUNNING: &str = env!("CARGO_PKG_VERSION");
 pub enum Line {
     /// A newer release: `oyez 0.4 is out · update`.
     Out(Release),
+    /// In the quiet tone, the answer to Check for updates: up to date, or not reached. It fades.
+    Answer(String),
     /// In the quiet tone: up to date or not reached (asked), updating, installed, not yet.
     Quiet(String),
     /// In coral: a feed refused, or Homebrew failing.
@@ -43,9 +45,33 @@ struct State {
     installed: Option<Version>,
     /// How this copy came: known once looked at, off the UI thread.
     came: Option<Installed>,
+    /// A check fetching the feed, and whether it was asked.
+    checking: Option<bool>,
 }
 
 impl Global for State {}
+
+impl State {
+    /// A check asked to start (`asked` from the menu or palette): whether to fetch, which is not
+    /// while one runs; that one then answers as asked.
+    fn begin_check(&mut self, asked: bool) -> bool {
+        match &mut self.checking {
+            Some(running) => {
+                *running |= asked;
+                false
+            }
+            None => {
+                self.checking = Some(asked);
+                true
+            }
+        }
+    }
+
+    /// The check running ended: whether it was asked, by anyone meanwhile.
+    fn end_check(&mut self, asked: bool) -> bool {
+        self.checking.take().unwrap_or(false) || asked
+    }
+}
 
 /// What the status bar says once a check found `checked`: the line as it stands while an update
 /// runs or once one is installed (a check cannot undo them), else what the check says; a check
@@ -60,7 +86,7 @@ fn after_check(state: &State, checked: Checked, asked: bool) -> Option<Line> {
         _ if state.installed.is_some() => state.line.clone(),
         Checked::Refused(_) => checked.said(asked).map(Line::Failed),
         Checked::UpToDate if !asked => None,
-        _ => checked.said(asked).map(Line::Quiet).or_else(|| state.line.clone()),
+        _ => checked.said(asked).map(Line::Answer).or_else(|| state.line.clone()),
     }
 }
 
@@ -98,6 +124,9 @@ fn is_release() -> bool {
 /// Fetches the feed off the UI thread and says what it found; `asked` from the menu or palette.
 fn check(asked: bool, cx: &mut App) {
     let Some(running) = Version::parse(RUNNING) else { return };
+    if !cx.global_mut::<State>().begin_check(asked) {
+        return;
+    }
     let fetching = cx.background_executor().spawn(async move {
         let fetched = core::fetch(RUNNING);
         core::checked(running, fetched, verifies)
@@ -105,6 +134,7 @@ fn check(asked: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let checked = fetching.await;
         cx.update(|cx| {
+            let asked = cx.global_mut::<State>().end_check(asked);
             let line = after_check(cx.global::<State>(), checked, asked);
             set_line(line, cx);
         });
@@ -113,8 +143,25 @@ fn check(asked: bool, cx: &mut App) {
 }
 
 fn set_line(line: Option<Line>, cx: &mut App) {
+    if let Some(Line::Answer(_)) = &line {
+        fade(line.clone(), cx);
+    }
     cx.global_mut::<State>().line = line;
     cx.refresh_windows();
+}
+
+/// An answer goes once seen for as long as a pull's note stays (you just asked, so it is seen),
+/// unless something else was said meanwhile.
+fn fade(answer: Option<Line>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(oyez_core::sync::PULLED_FADE).await;
+        cx.update(|cx| {
+            if cx.global::<State>().line == answer {
+                set_line(None, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// *update*: Homebrew's upgrade, off the UI thread, said as it goes; or GitHub's release page.
@@ -170,11 +217,11 @@ pub fn quiet_element(cx: &App) -> Option<gpui::AnyElement> {
     let said = div().debug_selector(|| "update-said".into()).text_color(colour::TEXT_SECONDARY);
     let release = match line {
         Line::Failed(_) => return None,
-        Line::Quiet(words) => return Some(said.child(words).into_any_element()),
+        Line::Quiet(words) | Line::Answer(words) => return Some(said.child(words).into_any_element()),
         Line::Out(release) => release,
     };
     let to = release.version;
-    let words = core::Checked::Out(release).said(true).unwrap_or_default();
+    let words = core::out_said(to);
     let element = div()
         .flex()
         .items_center()
@@ -192,6 +239,13 @@ pub fn quiet_element(cx: &App) -> Option<gpui::AnyElement> {
                 .child("update"),
         );
     Some(element.into_any_element())
+}
+
+/// Says `line` in the status bar, as a check or an update would: for tests of the window.
+#[cfg(test)]
+pub fn say(line: Line, cx: &mut App) {
+    cx.set_global(State { line: Some(line), ..State::default() });
+    cx.refresh_windows();
 }
 
 /// Whether `signature` (ECDSA P-256 over SHA-256, X9.62 DER) is of `line`'s bytes by one of the
@@ -291,7 +345,9 @@ mod tests {
         let refused = after_check(&idle, Checked::Refused(core::Refused::NotVerified), false);
         assert!(matches!(refused, Some(Line::Failed(said)) if said.contains("did not verify")));
         let asked = after_check(&idle, Checked::UpToDate, true);
-        assert_eq!(asked, Some(Line::Quiet("oyez is up to date".into())));
+        assert_eq!(asked, Some(Line::Answer("oyez is up to date".into())), "an answer, which fades");
+        let offline = after_check(&idle, Checked::Unreachable("Could not resolve host: oyez.sh".into()), true);
+        assert_eq!(offline, Some(Line::Answer("could not check for updates: Could not resolve host: oyez.sh".into())));
     }
 
     #[test]
@@ -299,6 +355,16 @@ mod tests {
         let shown = State { line: Some(Line::Out(release("0.4.0"))), ..State::default() };
         assert_eq!(after_check(&shown, Checked::Unreachable("offline".into()), false), shown.line, "tried again later");
         assert_eq!(after_check(&shown, Checked::UpToDate, false), None, "a release taken back goes");
+    }
+
+    #[test]
+    fn a_check_asked_while_one_runs_joins_it() {
+        let mut state = State::default();
+        assert!(state.begin_check(false), "the daily check starts");
+        assert!(!state.begin_check(true), "asked meanwhile: no second fetch");
+        assert!(state.end_check(false), "the one running answers as asked");
+        assert!(state.begin_check(false), "and the next starts");
+        assert!(!state.end_check(false));
     }
 
     #[test]

@@ -111,11 +111,13 @@ MEUCIQDf...base64...
    quits and opens again from its bundle's path, and agent sessions reattach where their harness
    can, as at any launch. Nothing restarts on its own, and a quit simply leaves the new version
    for the next launch.
-5. **Asked from the menu**, the check always answers: `oyez is up to date` in grey, or
-   `could not check for updates: <why>` in coral. **On its own**, a feed it cannot reach (offline,
-   the site down) says nothing and is tried at the next check: it is not something you did, and a
-   coral line every offline morning would teach you to ignore coral. A feed that is refused
-   (signature, foreign link) is said in coral, once a launch, either way:
+5. **Asked from the menu**, the check always answers: `oyez is up to date`, or
+   `could not check for updates: <why>` (curl's words, `Could not resolve host: oyez.sh`), in
+   grey, gone after 10 s as a pull's note is (you just asked, so you saw it). A check asked while
+   one runs joins it. **On its own**, a feed it cannot reach (offline, the site down) says
+   nothing and is tried at the next check: it is not something you did, and a coral line every
+   offline morning would teach you to ignore coral. A feed that is refused (signature, foreign
+   link) is said in coral, at the status bar's left, until a check finds it right:
    `oyez's update feed did not verify, ignored`.
 6. **Settings › General**: `Check for updates automatically` (on), with one line under it:
    `oyez asks oyez.sh for the latest version once a day. Nothing else is sent.` Off, only the menu

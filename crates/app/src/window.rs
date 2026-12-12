@@ -2177,6 +2177,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_newer_oyez_is_said_at_the_right_with_its_update_and_a_refused_feed_at_the_left(cx: &mut TestAppContext) {
+        use crate::updates::{Line, say};
+        let vault = TempDir::vault(FILES);
+        let cx = open(cx, &vault);
+        let release = oyez_core::updates::Release {
+            version: oyez_core::updates::Version::parse("0.4.0").unwrap(),
+            headline: "Reorder kanban boards".into(),
+            notes: "https://oyez.sh/releases/0.4.0".into(),
+        };
+        cx.update(|_, cx| say(Line::Out(release), cx));
+        redraw(cx);
+        let said = bounds(cx, "update-said").expect("said");
+        let update = bounds(cx, "update-oyez").expect("its update, to click");
+        let window = cx.update(|window, _| window.bounds().size.width);
+        assert!(said.right() <= update.left(), "the words, then update");
+        assert!(said.left() > window / 2., "at the status bar's right, with the sync");
+        cx.update(|_, cx| say(Line::Failed("oyez\u{2019}s update feed did not verify, ignored".into()), cx));
+        redraw(cx);
+        let failed = bounds(cx, "update-failed").expect("a refused feed is said");
+        assert!(failed.left() < window / 2., "at the left, with what failed");
+        assert!(bounds(cx, "update-oyez").is_none(), "nothing to update to");
+    }
+
+    #[gpui::test]
     fn the_done_timeline_s_range_menu_widens_and_narrows_what_it_shows(cx: &mut TestAppContext) {
         let vault = TempDir::vault(&[
             ("boards/b/board.yml", "columns: [todo, done]\n"),
