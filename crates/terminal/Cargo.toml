@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+oyez-core.workspace = true
 # Emulation and PTYs (decisions.md §13), pinned like GPUI: a terminal's behaviour changes with it.
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 # A shell's working folder, from the kernel (proc_pidinfo). Already built for alacritty_terminal.

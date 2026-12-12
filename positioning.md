@@ -385,7 +385,8 @@ of the box, the wordmark, `O.` and the icon (`assets/Logos/`, outlined SVG), the
 document differ, this document wins; `brand/oyez/boards/README.md` lists where. A studio finishes
 the identity and draws the outside's design system from it (`brand/studio-brief.md`). The app's
 icon is rendered from its working master (David, 11 December 2026) until the studio's lands;
-nothing else is drawn from it in the app until the studio's banner does.
+the terminal's box is drawn from the box's outlines (12 December 2026), so the studio's master,
+when it lands, is new outlines in `crates/core/src/banner.rs`, not a new drawing.
 
 - **The wordmark:** `OYEZ.`, drawn from Archivo at its blackest weight, in capitals, tight; an
   outlined drawing, never retyped. Its full stop is round: it is the product's dot at rest, bone
@@ -398,12 +399,18 @@ nothing else is drawn from it in the app until the studio's banner does.
 - **App icon:** the box made into an object, a bone slab with a black `O.`; the dark appearance
   inverts it. It never changes with what the agents do, and is never lime; the Dock badge counts
   what waits on you.
-- **Terminal:** `oyez --help` opens with the box drawn in block characters (`█ ▀ ▄` and space, two
-  square pixels a cell) across 80 columns, in the terminal's own text colour (bone with true
-  colour, never lime, blue, coral or violet), then the headline and the version. Under 80 columns
-  the 40-column box, under 40 or with `TERM=dumb` the box in reverse video or the words alone.
-  Only on `--help`; when its output is not a terminal, plain text. Nothing else in the command is
-  branded.
+- **Terminal:** `oyez --help` opens with the box in block characters across 80 columns, drawn
+  from the master's own outlines for the cell it is printed in, so it keeps the box's proportions
+  whatever the terminal's rows (David, 12 December 2026: "this banner is so important"; it
+  replaces the hand-drawn half blocks, which stood 40% too tall in oyez's own rows). Hinted as a
+  font is: one stroke the same number of dots in every letter, the O, the Y and the dot
+  mirror-true, no corner dropped. Octants (2 by 4 dots a cell) in oyez's own panes, which draw
+  them; quadrants (2 by 2) anywhere else, every monospace font having them. In the terminal's own
+  text colour (bone with true colour, never lime, blue, coral or violet), then the headline in
+  bold with the version at the 80th column, then the close. Under 80 columns the 40-column box,
+  under 40 ` OYEZ. ` in reverse video, with `TERM=dumb` the words alone. Only on `--help`; when
+  its output is not a terminal, plain text. Nothing else in the command is branded. The text
+  masters in `assets/Terminal/` are the same box for a cell twice as tall, for the README.
 - **Motion:** it does not move, it cuts. Hard cuts and linear slides; nothing loops. The breathing
   dot is the product's, and the only thing that breathes.
 - **Minimum sizes:** the box 64 px wide on screen, the wordmark 48 px, `O.` 16 px.

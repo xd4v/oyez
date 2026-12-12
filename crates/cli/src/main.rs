@@ -37,6 +37,9 @@ fn main() -> ExitCode {
         }
     };
     if cli.command == Command::Help {
+        for line in banner() {
+            println!("{line}");
+        }
         print!("{}", args::HELP);
         return ExitCode::SUCCESS;
     }
@@ -116,6 +119,54 @@ fn task_copies(root: &Path) -> Result<(Machine, Vec<Copy>, Vec<String>), String>
     let machine = Machine::here(root);
     let (copies, trouble) = setup::of_task(root, &machine, &task, home().as_deref())?;
     Ok((machine, copies, trouble))
+}
+
+/// The box `--help` opens with (`oyez_core::banner`), in a terminal only: a script or an agent
+/// reading the help gets its words alone.
+fn banner() -> Vec<String> {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() {
+        return Vec::new();
+    }
+    let (columns, cell) = window();
+    let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let terminal = oyez_core::banner::Terminal {
+        columns,
+        cell,
+        term: var("TERM"),
+        program: var("TERM_PROGRAM"),
+        colour: var("COLORTERM"),
+    };
+    oyez_core::banner::header(&terminal, env!("CARGO_PKG_VERSION"))
+}
+
+/// The terminal's width in columns, and a cell's size in pixels when it says (most do: oyez,
+/// Ghostty, kitty, iTerm2, WezTerm), from the kernel: no question asked of the terminal, no wait.
+fn window() -> (usize, Option<(f32, f32)>) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Winsize {
+        rows: u16,
+        columns: u16,
+        width: u16,
+        height: u16,
+    }
+    #[cfg(target_os = "macos")]
+    const TIOCGWINSZ: u64 = 0x4008_7468;
+    #[cfg(not(target_os = "macos"))]
+    const TIOCGWINSZ: u64 = 0x5413;
+    unsafe extern "C" {
+        fn ioctl(fd: i32, request: u64, ...) -> i32;
+    }
+    let mut size = Winsize::default();
+    // SAFETY: `size` is a valid `struct winsize` (four `unsigned short`) for the kernel to fill.
+    if unsafe { ioctl(1, TIOCGWINSZ, &mut size as *mut Winsize) } != 0 || size.columns == 0 {
+        // Not said: the help's own width.
+        return (80, None);
+    }
+    let cell = (size.width > 0 && size.height > 0 && size.rows > 0)
+        .then(|| (f32::from(size.width) / f32::from(size.columns), f32::from(size.height) / f32::from(size.rows)));
+    (usize::from(size.columns), cell)
 }
 
 /// The colours `oyez` writes its lines in: a terminal's where one shows them, none for an agent or
