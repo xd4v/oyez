@@ -14,7 +14,7 @@ use oyez_core::sync::{self, Phase, Said};
 use oyez_terminal::wakeup::Wakeup;
 
 use crate::agents_model::AgentsModel;
-use crate::vault_model::{ReposChanged, VaultChanged, VaultModel};
+use crate::vault_model::{SharedChanged, VaultChanged, VaultModel};
 
 gpui::actions!(vault_git, [SyncNow]);
 
@@ -52,7 +52,7 @@ impl Committer {
         let (root, agents) = (model.read(cx).root().to_path_buf(), model.read(cx).agents().clone());
         let you = model.read(cx).you().clone();
         let changes = cx.subscribe(&model, |committer, _, _: &VaultChanged, cx| committer.changed(cx));
-        let repos = cx.subscribe(&model, |committer, _, _: &ReposChanged, cx| committer.changed(cx));
+        let repos = cx.subscribe(&model, |committer, _, _: &SharedChanged, cx| committer.changed(cx));
         // Quitting commits what waits, as quitting saves a space: waited for, off the UI thread.
         cx.on_app_quit(|committer, cx| {
             let root = committer.root.clone();
@@ -445,13 +445,13 @@ mod tests {
         assert!(said(&committer, cx).is_none(), "seen: it goes");
     }
 
-    /// Whether `model` has said its files or its `repos.yml` changed, from now.
+    /// Whether `model` has said its files or one shared beside them changed, from now.
     fn heard_by(cx: &mut TestAppContext, model: &Entity<VaultModel>) -> std::rc::Rc<std::cell::Cell<bool>> {
         let heard = std::rc::Rc::new(std::cell::Cell::new(false));
         let (files, repos) = (heard.clone(), heard.clone());
         cx.update(|cx| {
             cx.subscribe(model, move |_, _: &VaultChanged, _| files.set(true)).detach();
-            cx.subscribe(model, move |_, _: &ReposChanged, _| repos.set(true)).detach();
+            cx.subscribe(model, move |_, _: &SharedChanged, _| repos.set(true)).detach();
         });
         heard
     }
@@ -500,6 +500,15 @@ mod tests {
         let message = git(&vault.0, &["log", "-1", "--format=%B"]);
         assert!(message.contains("repos.yml"), "{message}");
         assert_eq!(git(&vault.0, &["status", "--porcelain", "--", "repos.yml"]), "", "nothing left");
+    }
+
+    #[gpui::test]
+    fn a_change_to_the_template_alone_is_committed_too(cx: &mut TestAppContext) {
+        let (vault, model, _committer) = committed_vault(cx, true);
+        write_heard(cx, &model, &vault, "template.md", "# {title}\n\n## Spec\n{spec}\n");
+        pass(cx, SETTLE.as_secs() + 2);
+        assert_eq!(commits(&vault), 2, "shared with the vault (decisions.md §3), so versioned");
+        assert_eq!(git(&vault.0, &["status", "--porcelain", "--", "template.md"]), "", "nothing left");
     }
 
     #[gpui::test]
