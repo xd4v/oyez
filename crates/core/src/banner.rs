@@ -184,6 +184,17 @@ impl Shape {
     }
 }
 
+#[cfg(test)]
+impl Shape {
+    /// Whether the point (in the master's units) is in the shape, as drawn, unhinted.
+    fn holds_any(&self, x: f32, y: f32) -> bool {
+        match self {
+            Shape::Polygon(corners) => inside(corners, x, y),
+            _ => self.holds(x, y),
+        }
+    }
+}
+
 /// Whether a point is inside the polygon of `corners` (even-odd).
 fn inside(corners: &[(f32, f32)], x: f32, y: f32) -> bool {
     let mut inside = false;
@@ -200,95 +211,159 @@ fn inside(corners: &[(f32, f32)], x: f32, y: f32) -> bool {
 const SAMPLES: usize = 8;
 
 /// The slab's dots, `true` where it is bone: `columns` cells across at 2 dots each, rows of
-/// `down` dots, the master scaled to the cell's shape and hinted.
+/// `down` dots, the master scaled to the cell's shape and hinted. (Trying the places within a dot
+/// the letters could start at gained at most 0.2 points of fidelity, at 40 columns only, for 60
+/// times the work: they start centred.)
 fn slab(columns: usize, cell: (f32, f32), down: usize) -> Vec<Vec<bool>> {
-    let (dot_w, dot_h) = (cell.0 / 2.0, cell.1 / down as f32);
-    // Screen units a master unit, from the width; the slab's height follows, to a row.
-    let unit = columns as f32 * cell.0 / (RIGHT - LEFT + 2.0 * PAD.0);
-    let rows = ((CAP + 2.0 * PAD.1) * unit / cell.1).round().max(1.0) as usize;
-    let (width, height) = (columns * 2, rows * down);
-    // The letters' height in dots: the nearest that keeps the E's bars and gaps alike.
-    let true_cap = CAP * unit / dot_h;
-    let even = |cap: usize| {
-        let edge: Vec<i64> = E_EDGES.iter().map(|y| (y * cap as f32 / CAP).round() as i64).collect();
-        let span = |i: usize| edge[i + 1] - edge[i];
-        span(0) == span(2) && span(2) == span(4) && span(1) == span(3)
-    };
-    let near = true_cap.floor() as usize;
-    let mut candidates: Vec<usize> = (near.saturating_sub(1)..=near + 2).filter(|cap| *cap >= 4).collect();
-    candidates.sort_by(|a, b| {
-        (!even(*a), (*a as f32 - true_cap).abs()).partial_cmp(&(!even(*b), (*b as f32 - true_cap).abs())).unwrap()
-    });
-    let cap = candidates[0];
-    let ky = cap as f32 / CAP;
-    // Across, a stroke a whole number of dots, as near the same scale on screen as down.
-    let stroke = (STROKE * ky * dot_h / dot_w).round().max(1.0);
-    let kx = stroke / STROKE;
-    let top = height.saturating_sub(cap) / 2;
-    let offset = (width as f32 - (RIGHT - LEFT) * kx) / 2.0 - LEFT * kx;
-    // A length of `dots` is centred on a dot's edge when it is even, on its middle when odd.
-    let centred = |middle: f32, dots: f32| {
-        if dots.round() as i64 % 2 == 0 { middle.round() } else { middle.floor() + 0.5 }
-    };
-    let mut slab = vec![vec![true; width]; height];
-    for (shape, [x0, y0, x1, y1], align) in &GLYPHS {
-        // Where it falls at this scale, then moved less than a dot onto the grid: never scaled
-        // alone, so a stroke is as many dots in every glyph.
-        let (wide, tall) = ((x1 - x0) * kx, (y1 - y0) * ky);
-        let left = match align {
-            Align::Left => (x0 * kx + offset).round(),
-            Align::Mirror | Align::Turn => centred((x0 + x1) / 2.0 * kx + offset, wide) - wide / 2.0,
+    let scale = Scale::new(columns, cell, down);
+    scale.hinted(scale.offset)
+}
+
+/// The master at a banner's scale: its size in dots, the letters' height and where they stand,
+/// the scale across and down, and where the letters start when centred.
+struct Scale {
+    width: usize,
+    height: usize,
+    cap: usize,
+    top: usize,
+    kx: f32,
+    ky: f32,
+    offset: f32,
+}
+
+impl Scale {
+    fn new(columns: usize, cell: (f32, f32), down: usize) -> Scale {
+        let (dot_w, dot_h) = (cell.0 / 2.0, cell.1 / down as f32);
+        // Screen units a master unit, from the width; the slab's height follows, to a row.
+        let unit = columns as f32 * cell.0 / (RIGHT - LEFT + 2.0 * PAD.0);
+        let rows = ((CAP + 2.0 * PAD.1) * unit / cell.1).round().max(1.0) as usize;
+        let (width, height) = (columns * 2, rows * down);
+        // The letters' height in dots: the nearest that keeps the E's bars and gaps alike.
+        let true_cap = CAP * unit / dot_h;
+        let even = |cap: usize| {
+            let edge: Vec<i64> = E_EDGES.iter().map(|y| (y * cap as f32 / CAP).round() as i64).collect();
+            let span = |i: usize| edge[i + 1] - edge[i];
+            span(0) == span(2) && span(2) == span(4) && span(1) == span(3)
         };
-        let baseline = (top + cap) as f32;
-        let upper = match *y1 == CAP && *y0 == 0.0 {
-            true => top as f32,
-            // The dot: its own middle on the grid, standing on the baseline.
-            false => centred(baseline - tall / 2.0, tall) - tall / 2.0,
+        let near = true_cap.floor() as usize;
+        let mut candidates: Vec<usize> = (near.saturating_sub(1)..=near + 2).filter(|cap| *cap >= 4).collect();
+        candidates.sort_by(|a, b| {
+            (!even(*a), (*a as f32 - true_cap).abs()).partial_cmp(&(!even(*b), (*b as f32 - true_cap).abs())).unwrap()
+        });
+        let cap = candidates[0];
+        let ky = cap as f32 / CAP;
+        // Across, a stroke a whole number of dots, as near the same scale on screen as down.
+        let kx = (STROKE * ky * dot_h / dot_w).round().max(1.0) / STROKE;
+        let top = height.saturating_sub(cap) / 2;
+        let offset = (width as f32 - (RIGHT - LEFT) * kx) / 2.0 - LEFT * kx;
+        Scale { width, height, cap, top, kx, ky, offset }
+    }
+
+    /// The slab, the letters starting at `offset` dots across, hinted onto the grid.
+    fn hinted(&self, offset: f32) -> Vec<Vec<bool>> {
+        let Scale { width, height, cap, top, kx, ky, .. } = *self;
+        // A length of `dots` is centred on a dot's edge when it is even, on its middle when odd.
+        let centred = |middle: f32, dots: f32| {
+            if dots.round() as i64 % 2 == 0 { middle.round() } else { middle.floor() + 0.5 }
         };
-        // In dots: a polygon's corners on the grid, so its straight edges run along the dots and
-        // no corner is dropped; a ring or a disc as it is, its middle placed on the grid above.
-        let to_dots = |(x, y): (f32, f32)| (left + (x - x0) * kx, upper + (y - y0) * ky);
-        let snapped: Vec<(f32, f32)> = match shape {
-            Shape::Polygon(corners) => {
-                corners.iter().map(|corner| to_dots(*corner)).map(|(x, y)| (x.round(), y.round())).collect()
-            }
-            _ => Vec::new(),
-        };
-        let holds = |x: f32, y: f32| match shape {
-            Shape::Polygon(_) => inside(&snapped, x, y),
-            _ => shape.holds(x0 + (x - left) / kx, y0 + (y - upper) / ky),
-        };
-        let (first_x, first_y) = (left.floor().max(0.0) as usize, upper.floor().max(0.0) as usize);
-        let (end_x, end_y) =
-            (((left + wide).ceil() as usize + 1).min(width), ((upper + tall).ceil() as usize + 1).min(height));
-        // Its middle, in dots: a dot `x` mirrors onto `2 * middle - 1 - x`.
-        let (middle_x, middle_y) = (left + wide / 2.0, upper + tall / 2.0);
-        let mirror = |x: usize, middle: f32| (2.0 * middle - 1.0 - x as f32).round() as usize;
-        for (y, row) in slab.iter_mut().enumerate().take(end_y).skip(first_y) {
-            for (x, dot) in row.iter_mut().enumerate().take(end_x).skip(first_x) {
-                let centre = (x as f32 + 0.5, y as f32 + 0.5);
-                // Drawn on one side; the other is that side mirrored or turned.
-                let (from_x, from_y) = match align {
-                    Align::Mirror if centre.0 > middle_x => (mirror(x, middle_x), y),
-                    Align::Turn if centre.1 > middle_y || (centre.1 == middle_y && centre.0 > middle_x) => {
-                        (mirror(x, middle_x), mirror(y, middle_y))
-                    }
-                    _ => (x, y),
-                };
-                let mut covered = 0;
-                for i in 0..SAMPLES {
-                    for j in 0..SAMPLES {
-                        let (u, v) = ((i as f32 + 0.5) / SAMPLES as f32, (j as f32 + 0.5) / SAMPLES as f32);
-                        covered += usize::from(holds(from_x as f32 + u, from_y as f32 + v));
-                    }
+        let mut slab = vec![vec![true; width]; height];
+        for (shape, [x0, y0, x1, y1], align) in &GLYPHS {
+            // Where it falls at this scale, then moved less than a dot onto the grid: never scaled
+            // alone, so a stroke is as many dots in every glyph.
+            let (wide, tall) = ((x1 - x0) * kx, (y1 - y0) * ky);
+            let left = match align {
+                Align::Left => (x0 * kx + offset).round(),
+                Align::Mirror | Align::Turn => centred((x0 + x1) / 2.0 * kx + offset, wide) - wide / 2.0,
+            };
+            let baseline = (top + cap) as f32;
+            let upper = match *y1 == CAP && *y0 == 0.0 {
+                true => top as f32,
+                // The dot: its own middle on the grid, standing on the baseline.
+                false => centred(baseline - tall / 2.0, tall) - tall / 2.0,
+            };
+            // In dots: a polygon's corners on the grid, so its straight edges run along the dots and
+            // no corner is dropped; a ring or a disc as it is, its middle placed on the grid above.
+            let to_dots = |(x, y): (f32, f32)| (left + (x - x0) * kx, upper + (y - y0) * ky);
+            let snapped: Vec<(f32, f32)> = match shape {
+                Shape::Polygon(corners) => {
+                    corners.iter().map(|corner| to_dots(*corner)).map(|(x, y)| (x.round(), y.round())).collect()
                 }
-                if covered * 2 > SAMPLES * SAMPLES {
-                    *dot = false;
+                _ => Vec::new(),
+            };
+            let holds = |x: f32, y: f32| match shape {
+                Shape::Polygon(_) => inside(&snapped, x, y),
+                _ => shape.holds(x0 + (x - left) / kx, y0 + (y - upper) / ky),
+            };
+            let (first_x, first_y) = (left.floor().max(0.0) as usize, upper.floor().max(0.0) as usize);
+            let (end_x, end_y) =
+                (((left + wide).ceil() as usize + 1).min(width), ((upper + tall).ceil() as usize + 1).min(height));
+            // Its middle, in dots: a dot `x` mirrors onto `2 * middle - 1 - x`.
+            let (middle_x, middle_y) = (left + wide / 2.0, upper + tall / 2.0);
+            let mirror = |x: usize, middle: f32| (2.0 * middle - 1.0 - x as f32).round() as usize;
+            for (y, row) in slab.iter_mut().enumerate().take(end_y).skip(first_y) {
+                for (x, dot) in row.iter_mut().enumerate().take(end_x).skip(first_x) {
+                    let centre = (x as f32 + 0.5, y as f32 + 0.5);
+                    // Drawn on one side; the other is that side mirrored or turned.
+                    let (from_x, from_y) = match align {
+                        Align::Mirror if centre.0 > middle_x => (mirror(x, middle_x), y),
+                        Align::Turn if centre.1 > middle_y || (centre.1 == middle_y && centre.0 > middle_x) => {
+                            (mirror(x, middle_x), mirror(y, middle_y))
+                        }
+                        _ => (x, y),
+                    };
+                    let mut covered = 0;
+                    for i in 0..SAMPLES {
+                        for j in 0..SAMPLES {
+                            let (u, v) = ((i as f32 + 0.5) / SAMPLES as f32, (j as f32 + 0.5) / SAMPLES as f32);
+                            covered += usize::from(holds(from_x as f32 + u, from_y as f32 + v));
+                        }
+                    }
+                    if covered * 2 > SAMPLES * SAMPLES {
+                        *dot = false;
+                    }
                 }
             }
         }
+        slab
     }
-    slab
+
+    /// How far `slab` is from the master drawn unhinted with its letters starting at `offset`:
+    /// each letter dot the master leaves uncovered, each slab dot it covers, in dots.
+    #[cfg(test)]
+    fn off_master(&self, slab: &[Vec<bool>], offset: f32) -> f32 {
+        let master = self.master(offset);
+        let mut off = 0.0;
+        for (row, covered) in slab.iter().zip(&master) {
+            for (bone, cover) in row.iter().zip(covered) {
+                off += if *bone { *cover } else { 1.0 - cover };
+            }
+        }
+        off
+    }
+
+    /// How much of each dot the master's letters cover, unhinted, starting at `offset`.
+    #[cfg(test)]
+    fn master(&self, offset: f32) -> Vec<Vec<f32>> {
+        let Scale { width, height, top, kx, ky, .. } = *self;
+        let n = (SAMPLES * SAMPLES) as f32;
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| {
+                        let mut covered = 0;
+                        for i in 0..SAMPLES {
+                            for j in 0..SAMPLES {
+                                let (u, v) = ((i as f32 + 0.5) / SAMPLES as f32, (j as f32 + 0.5) / SAMPLES as f32);
+                                let (mx, my) = ((x as f32 + u - offset) / kx, (y as f32 + v - top as f32) / ky);
+                                covered += usize::from(GLYPHS.iter().any(|(shape, _, _)| shape.holds_any(mx, my)));
+                            }
+                        }
+                        covered as f32 / n
+                    })
+                    .collect()
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -499,6 +574,25 @@ mod tests {
             master(include_str!("../../../brand/oyez/assets/Terminal/banner-40.txt")),
             draw(40, (1.0, 2.0), Dots::Quadrants)
         );
+    }
+
+    #[test]
+    fn it_is_within_two_thirds_of_a_point_of_the_closest_any_drawing_comes() {
+        // The master's letters over the dots, unhinted, at the banner's scale: no drawing in these
+        // dots can be off by less than each dot's smaller share. Hinting (equal strokes, true
+        // symmetry, no corner dropped) costs 0.45 or 0.63 points of the letters' area in every
+        // cell oyez's text sizes make, 8 to 32 px (12 December 2026); more is a regression.
+        let oyez = |size: f32| (size * 0.6, (size * 1.7).round());
+        let cells = [(oyez(8.0), 4), (oyez(12.0), 4), (oyez(14.0), 4), (oyez(32.0), 4), (ELSEWHERE, 2)];
+        for (cell, down) in cells {
+            let scale = Scale::new(80, cell, down);
+            let master = scale.master(scale.offset);
+            let ink: f32 = master.iter().flatten().sum();
+            let closest: f32 = master.iter().flatten().map(|c| c.min(1.0 - c)).sum();
+            let off = scale.off_master(&slab(80, cell, down), scale.offset);
+            let (off, closest) = (100.0 * off / ink, 100.0 * closest / ink);
+            assert!(off - closest <= 0.65, "{cell:?}: {off:.2}% off, the closest {closest:.2}%");
+        }
     }
 
     #[test]
