@@ -72,6 +72,12 @@ pub enum Reply {
     Said {
         text: String,
     },
+    /// A message typed into `agent`'s pane and sent (`oyez send`). Written as `said`, its words
+    /// `sent to {agent}`, so an `oyez` before it reads what it always read.
+    Sent {
+        agent: String,
+        pane: PaneId,
+    },
 }
 
 /// Why a request was not done, for a person to read (`oyez` and the MCP server pass it on).
@@ -307,7 +313,8 @@ impl Request {
     }
 }
 
-fn pane_json(pane: PaneId) -> Json {
+/// A pane as the protocol and `oyez --json` write it.
+pub(crate) fn pane_json(pane: PaneId) -> Json {
     Json::Int(i64::try_from(pane.0).unwrap_or(i64::MAX))
 }
 
@@ -337,6 +344,15 @@ pub fn response_line(response: &Response) -> String {
         ),
         Ok(Reply::Pane { pane }) => ("ok", Json::object([("kind", Json::str("pane")), ("pane", pane_json(*pane))])),
         Ok(Reply::Said { text }) => ("ok", Json::object([("kind", Json::str("said")), ("text", Json::str(text))])),
+        Ok(Reply::Sent { agent, pane }) => (
+            "ok",
+            Json::object([
+                ("kind", Json::str("said")),
+                ("text", Json::str(format!("sent to {agent}"))),
+                ("agent", Json::str(agent)),
+                ("pane", pane_json(*pane)),
+            ]),
+        ),
         Err(refusal) => (
             "error",
             Json::object([("code", Json::str(refusal.code.as_str())), ("message", Json::str(&refusal.message))]),
@@ -367,6 +383,11 @@ pub fn response_from_line(line: &str) -> Result<Response, String> {
             Ok(Ok(Reply::Pane { pane: PaneId(pane.ok_or_else(|| garbled("no pane"))?) }))
         }
         Some("said") => {
+            let agent = ok.get("agent").and_then(Json::as_str);
+            let pane = ok.get("pane").and_then(Json::as_i64).and_then(|pane| u64::try_from(pane).ok());
+            if let (Some(agent), Some(pane)) = (agent, pane) {
+                return Ok(Ok(Reply::Sent { agent: agent.to_string(), pane: PaneId(pane) }));
+            }
             let text = ok.get("text").and_then(Json::as_str).ok_or_else(|| garbled("no text"))?;
             Ok(Ok(Reply::Said { text: text.to_string() }))
         }
@@ -491,6 +512,17 @@ mod tests {
         for reply in [Reply::Pane { pane: PaneId(3) }, Reply::Said { text: "ok \u{b7} exit 0\nlast".into() }] {
             assert_eq!(response_from_line(&response_line(&Ok(reply.clone()))), Ok(Ok(reply)));
         }
+    }
+
+    #[test]
+    fn a_message_sent_says_to_whom_and_reads_as_words_to_an_older_oyez() {
+        let sent: Response = Ok(Reply::Sent { agent: "Claude Code".into(), pane: PaneId(3) });
+        let line = response_line(&sent);
+        assert_eq!(response_from_line(&line), Ok(sent));
+        // An `oyez` before it reads `said` and its words, as it always did: a hook still passes.
+        let ok = Json::parse(line.trim_end()).unwrap().get("ok").cloned().unwrap();
+        assert_eq!(ok.get("kind").and_then(Json::as_str), Some("said"));
+        assert_eq!(ok.get("text").and_then(Json::as_str), Some("sent to Claude Code"));
     }
 
     #[test]

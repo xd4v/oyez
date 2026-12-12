@@ -1303,9 +1303,13 @@ impl Workspace {
         }
         let Some(space) = space else {
             // `oyez send` is a person's or a hook's: no space, no agent to send to.
-            let then =
-                if let Request::Send { .. } = request { "so no agent is there" } else { "call open_space first" };
-            return answer(failed(format!("the space of `{task}` is not open in oyez: {then}")));
+            return answer(failed(match request {
+                Request::Send { .. } => format!(
+                    "the space of `{task}` is not open in oyez, so no agent is there: open it with \u{2318}P (or \
+                     open_space), start an agent in it, then again"
+                ),
+                _ => format!("the space of `{task}` is not open in oyez: call open_space first"),
+            }));
         };
         space.update(cx, |space, cx| match request {
             Request::Run { caller, pane, command, name, now, .. } => {
@@ -3659,7 +3663,10 @@ mod tests {
             answer.borrow().clone().unwrap().unwrap_err().message
         };
         let closed = refused(&ask_live(&workspace, send(), cx));
-        assert!(closed.contains("not open"), "no space, no agent: {closed}");
+        assert!(
+            closed.contains("not open") && closed.contains("\u{2318}P"),
+            "no space, no agent, and what to do: {closed}"
+        );
         workspace.update_in(cx, |w, window, cx| w.open_task(&task("drag-cards"), window, cx));
         let space = until_started(&workspace, cx, "drag-cards");
         let terminal = space.read_with(cx, |space, _| space.terminal(PaneId(0)).cloned().unwrap());
@@ -3674,7 +3681,8 @@ mod tests {
             agents.report_with(&task("drag-cards"), PaneId(0), Report::Working, claude, now, cx).unwrap();
         });
         let sent = ask_live(&workspace, send(), cx).borrow().clone();
-        assert!(matches!(&sent, Some(Ok(Reply::Said { text })) if text.starts_with("sent to ")), "{sent:?}");
+        let who = Some(Ok(Reply::Sent { agent: "Claude Code".into(), pane: PaneId(0) }));
+        assert_eq!(sent, who, "who got it, and where");
         let typed =
             until(cx, &|cx| terminal.read_with(cx, |t, _| t.screen_text()).contains("/quality-check and report"));
         let screen = terminal.read_with(cx, |t, _| t.screen_text());

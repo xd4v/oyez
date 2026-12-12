@@ -47,7 +47,7 @@ fn main() -> ExitCode {
         Command::Setup => Some(setup(cli.vault.as_deref())),
         Command::Link(file) => Some(link(cli.vault.as_deref(), file)),
         Command::Open { path, line } => Some(open(path, *line)),
-        Command::Send(text) => Some(send(text)),
+        Command::Send(text) => Some(send(text, cli.json)),
         _ => None,
     };
     if let Some(done) = done {
@@ -259,23 +259,33 @@ fn open(path: &str, line: Option<u32>) -> Result<ExitCode, String> {
     }
     let request =
         Request::OpenFile { task, caller, path: path.to_string_lossy().into_owned(), line: line.map(u64::from) };
-    ask_app(request)
+    ask_app(request).map(|_| ExitCode::SUCCESS)
 }
 
 /// Types `text` into this task's agent's pane and sends it (`oyez send`), from its pane or a
-/// column's hook: refused outside a task, and failing when it could not, so a hook says so.
-fn send(text: &str) -> Result<ExitCode, String> {
-    let outside = "oyez send types into a task's agent: run it in a task's pane or hook in oyez";
+/// column's hook: says who got it, in which task and pane, so whoever sent it can say so; refused
+/// outside a task, and failing when it could not, so a hook says so.
+fn send(text: &str, json: bool) -> Result<ExitCode, String> {
+    let outside = "oyez send types into a task's agent: run it in a task's pane or hook in oyez, or name the \
+                   task, TASK_ID=<id> oyez send ...";
     let task = std::env::var("TASK_ID").ok().and_then(|task| TaskId::parse(&task).ok()).ok_or(outside)?;
-    ask_app(Request::Send { task, text: text.to_string() })
+    let said = match ask_app(Request::Send { task: task.clone(), text: text.to_string() })? {
+        Reply::Sent { agent, pane } => oyez_core::output::sent(&agent, &task, pane, json),
+        // An app before it says its words alone.
+        _ if json => format!("{}\n", Json::object([("sent", Json::Bool(true)), ("task", Json::str(task.as_str()))])),
+        Reply::Said { text } => format!("{text} in {task}\n"),
+        _ => format!("sent in {task}\n"),
+    };
+    print!("{said}");
+    Ok(ExitCode::SUCCESS)
 }
 
-/// Asks the app that owns this pane (`oyez open`, `oyez send`), from its task's vault: done, or why
-/// not.
-fn ask_app(request: Request) -> Result<ExitCode, String> {
+/// Asks the app that owns this pane (`oyez open`, `oyez send`), from its task's vault: what it
+/// answered, or why not.
+fn ask_app(request: Request) -> Result<Reply, String> {
     let vault = std::env::var("OYEZ_VAULT").ok().filter(|vault| !vault.is_empty()).map(PathBuf::from);
     match socket::call(&app_socket(), &Sent { vault, request }, APP_WAIT) {
-        Ok(Ok(_)) => Ok(ExitCode::SUCCESS),
+        Ok(Ok(reply)) => Ok(reply),
         Ok(Err(refused)) => Err(refused.message),
         Err(ClientError::NotRunning) => Err("oyez is not running: open it, then again".into()),
         Err(failed) => Err(failed.to_string()),
