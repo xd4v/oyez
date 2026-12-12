@@ -1,6 +1,8 @@
 //! `cargo xtask bundle [--release]`: builds the app and `oyez`, then makes
 //! `target/<profile>/oyez.app` (`docs/plans/dev-bundle.md`).
 //! `cargo xtask install`: the release bundle, copied into /Applications.
+//! `cargo xtask release`: oyez for every Mac, a universal bundle signed with the Developer ID,
+//! notarized and stapled, in a DMG signed, notarized and stapled too (`xtask::release`).
 //! `cargo xtask check [--all | --since <ref>]`: before a commit, formatting, clippy and the tests
 //! of what changed; `--since <ref>`, what a branch changed since it left `<ref>` too (a task signed
 //! off, all committed); `--all`, before a push, every test and a build (`xtask::check`).
@@ -12,9 +14,9 @@ use std::process::{Command, ExitCode};
 
 use std::time::Instant;
 
-use xtask::{bundle, check, mockups, shot};
+use xtask::{bundle, check, mockups, release, shot};
 
-const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
+const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
 
 /// The ports the mockups are served on, the first free one taken: one per checkout running it.
 const MOCKUP_PORTS: std::ops::Range<u16> = 4300..4320;
@@ -28,6 +30,7 @@ fn main() -> ExitCode {
         ["check", "--all"] => return said(run_check(true, None)),
         ["check", "--since", base] => return said(run_check(false, Some(base))),
         ["install"] => return said(install()),
+        ["release"] => return said(make_release()),
         ["mockups"] => return said(serve_mockups()),
         ["shot", name] => return said(make_shot(name)),
         _ => {
@@ -63,7 +66,8 @@ fn make(release: bool) -> Result<PathBuf, String> {
     let (app, oyez) = (out.join(bundle::EXECUTABLE), out.join("oyez"));
     let icon = root.join("crates/app/icon/AppIcon.icns");
     let bundled = out.join(format!("{}.app", bundle::NAME));
-    bundle::make(&bundled, &[&app, &oyez], &icon, &bundle::info_plist(env!("CARGO_PKG_VERSION")))?;
+    let plist = bundle::info_plist(bundle::IDENTIFIER, env!("CARGO_PKG_VERSION"));
+    bundle::make(&bundled, &[&app, &oyez], &icon, &plist, bundle::Signing::AdHoc)?;
     Ok(bundled)
 }
 
@@ -75,6 +79,66 @@ fn install() -> Result<(), String> {
     println!("installed {}", installed.display());
     println!("quit oyez if it runs, then open it from /Applications");
     println!("once: Settings › Agents, reconnect, so agents call the oyez inside it");
+    Ok(())
+}
+
+/// `cargo xtask release`: what can stop it is checked first (the version, the Developer ID, the
+/// notarization key), then each step said with its time, the first to fail ending it. Nothing is
+/// published: the DMG is left in `target/universal/release/`.
+fn make_release() -> Result<(), String> {
+    let version = env!("CARGO_PKG_VERSION");
+    release::shippable(version)?;
+    let found = Command::new("security").args(["find-identity", "-v", "-p", "codesigning"]).output();
+    let found = found.map_err(|e| format!("security: {e}"))?;
+    let identity = release::developer_id(&String::from_utf8_lossy(&found.stdout))?;
+    release::notary_ready()?;
+    println!("release: oyez {version}, signed as {}", identity.name);
+    let root = root()?;
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let target = target(&root);
+    let step = |label: &str, work: &mut dyn FnMut() -> Result<(), String>| -> Result<(), String> {
+        println!("release: {label}");
+        let started = Instant::now();
+        work().map_err(|why| format!("{label}: {why}"))?;
+        println!("release: {label}: ok, {:.1}s", started.elapsed().as_secs_f32());
+        Ok(())
+    };
+    for triple in release::TARGETS {
+        step(&format!("build for {triple}"), &mut || {
+            let built = Command::new(&cargo)
+                .current_dir(&root)
+                .args(["build", "--locked", "--release", "-p", "oyez-app", "-p", "oyez-cli", "--target", triple])
+                .status()
+                .map_err(|e| format!("cargo build: {e}"))?;
+            built.success().then_some(()).ok_or_else(|| "cargo build failed".to_string())
+        })?;
+    }
+    let out = target.join("universal/release");
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let (app_bin, oyez) = (out.join(bundle::EXECUTABLE), out.join("oyez"));
+    step("join each binary for Apple silicon and Intel", &mut || {
+        for binary in [bundle::EXECUTABLE, "oyez"] {
+            let parts: Vec<PathBuf> =
+                release::TARGETS.iter().map(|triple| target.join(triple).join("release").join(binary)).collect();
+            release::universal(&parts, &out.join(binary))?;
+        }
+        Ok(())
+    })?;
+    let app = out.join(format!("{}.app", bundle::NAME));
+    let signing = bundle::Signing::DeveloperId(&identity.sha1);
+    step("bundle, signed with the Developer ID", &mut || {
+        let icon = root.join("crates/app/icon/AppIcon.icns");
+        let plist = bundle::info_plist(release::IDENTIFIER, version);
+        bundle::make(&app, &[&app_bin, &oyez], &icon, &plist, signing)
+    })?;
+    step("notarize the app (Apple, a few minutes)", &mut || release::notarize(&app))?;
+    step("staple the app", &mut || release::staple(&app))?;
+    let dmg = out.join(release::dmg_name(version));
+    step("the DMG, signed", &mut || release::disk_image(&app, &dmg, signing))?;
+    step("notarize the DMG (Apple, a few minutes)", &mut || release::notarize(&dmg))?;
+    step("staple the DMG", &mut || release::staple(&dmg))?;
+    step("Gatekeeper's verdict", &mut || release::assess(&app, &dmg))?;
+    println!("made {}\nsha256 {}", dmg.display(), release::sha256(&dmg)?);
     Ok(())
 }
 

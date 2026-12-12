@@ -3,3 +3,5 @@
 channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
+# Intel beside Apple silicon: a release is one universal binary (`cargo xtask release`).
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]

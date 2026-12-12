@@ -1,11 +1,13 @@
-//! A development `oyez.app` (`docs/plans/dev-bundle.md`): the app and `oyez` side by side, its
-//! icon and `Info.plist`, signed ad hoc so macOS gives it what it gives an app (notifications).
-//! Not for anyone else's Mac: that is M6.1's signing and notarization.
+//! `oyez.app` (`docs/plans/dev-bundle.md`): the app and `oyez` side by side, its icon and
+//! `Info.plist`. Signed ad hoc for this Mac, so macOS gives it what it gives an app
+//! (notifications); or with the Developer ID, for every Mac once Apple has notarized it
+//! (`xtask::release`, `docs/plans/signing-and-release.md`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Its identifier: development only. The release's comes with the domain (M6.3), in M6.1.
+/// The development bundle's identifier, so it is never taken for the release
+/// (`release::IDENTIFIER`).
 pub const IDENTIFIER: &str = "local.oyez.dev";
 pub const NAME: &str = "oyez";
 /// The app's binary, which macOS launches; the command, `oyez`, sits beside it.
@@ -13,10 +15,39 @@ pub const EXECUTABLE: &str = "oyez-app";
 /// GPUI's floor.
 pub const MINIMUM_MACOS: &str = "10.15.7";
 
-/// The bundle's `Info.plist`, for workspace version `version`.
-pub fn info_plist(version: &str) -> String {
+/// How a bundle is signed: ad hoc, for this Mac alone, or with the Developer ID identity named by
+/// its certificate's SHA-1, with the hardened runtime and a secure timestamp, as notarization
+/// asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signing<'a> {
+    AdHoc,
+    DeveloperId(&'a str),
+}
+
+impl Signing<'_> {
+    /// `codesign`'s arguments, before the path it signs.
+    pub fn args(&self) -> Vec<String> {
+        let args: &[&str] = match self {
+            Signing::AdHoc => &["--force", "--sign", "-", "--timestamp=none"],
+            Signing::DeveloperId(sha1) => &["--force", "--sign", sha1, "--timestamp", "--options", "runtime"],
+        };
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    /// `codesign`'s arguments for a disk image: no runtime, which is code's.
+    pub fn disk_image_args(&self) -> Vec<String> {
+        let mut args = self.args();
+        if let Some(at) = args.iter().position(|arg| arg == "--options") {
+            args.drain(at..at + 2);
+        }
+        args
+    }
+}
+
+/// The bundle's `Info.plist`: its identifier, and the workspace's version.
+pub fn info_plist(identifier: &str, version: &str) -> String {
     let pairs = [
-        ("CFBundleIdentifier", IDENTIFIER),
+        ("CFBundleIdentifier", identifier),
         ("CFBundleName", NAME),
         ("CFBundleDisplayName", NAME),
         ("CFBundleExecutable", EXECUTABLE),
@@ -47,11 +78,12 @@ fn escaped(text: &str) -> String {
 }
 
 /// Makes the bundle at `app` from `binaries` (the app's first), `icon` and `plist`: assembled
-/// beside it, signed ad hoc and verified, then swapped in, so a failure leaves the old one whole.
-pub fn make(app: &Path, binaries: &[&Path], icon: &Path, plist: &str) -> Result<(), String> {
+/// beside it, signed as `signing` says and verified, then swapped in, so a failure leaves the old
+/// one whole.
+pub fn make(app: &Path, binaries: &[&Path], icon: &Path, plist: &str, signing: Signing) -> Result<(), String> {
     let part = app.with_extension("app.part");
     let _ = std::fs::remove_dir_all(&part);
-    if let Err(why) = assemble(&part, binaries, icon, plist).and_then(|()| sign(&part, binaries)) {
+    if let Err(why) = assemble(&part, binaries, icon, plist).and_then(|()| sign(&part, binaries, signing)) {
         let _ = std::fs::remove_dir_all(&part);
         return Err(why);
     }
@@ -100,8 +132,8 @@ fn assemble(part: &Path, binaries: &[&Path], icon: &Path, plist: &str) -> Result
     std::fs::write(contents.join("Info.plist"), plist).map_err(failed(&contents))
 }
 
-/// Signs ad hoc: the helpers (`oyez`) first, then the app, which seals them; then verifies it.
-fn sign(part: &Path, binaries: &[&Path]) -> Result<(), String> {
+/// Signs the helpers (`oyez`) first, then the app, which seals them; then verifies it.
+fn sign(part: &Path, binaries: &[&Path], signing: Signing) -> Result<(), String> {
     let codesign = |args: &[&str], path: &Path| {
         let out = Command::new("codesign").args(args).arg(path).output().map_err(|e| format!("codesign: {e}"))?;
         match out.status.success() {
@@ -109,10 +141,36 @@ fn sign(part: &Path, binaries: &[&Path]) -> Result<(), String> {
             false => Err(format!("codesign {}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim())),
         }
     };
-    let ad_hoc = ["--force", "--sign", "-", "--timestamp=none"];
+    let args = signing.args();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     for helper in binaries.iter().skip(1).filter_map(|binary| binary.file_name()) {
-        codesign(&ad_hoc, &part.join("Contents/MacOS").join(helper))?;
+        codesign(&args, &part.join("Contents/MacOS").join(helper))?;
     }
-    codesign(&ad_hoc, part)?;
+    codesign(&args, part)?;
     codesign(&["--verify", "--strict"], part)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ad_hoc_signs_for_this_mac_alone_without_asking_apple_the_time() {
+        assert_eq!(Signing::AdHoc.args(), ["--force", "--sign", "-", "--timestamp=none"]);
+    }
+
+    #[test]
+    fn a_developer_id_signs_with_the_hardened_runtime_and_apple_s_timestamp() {
+        let args = Signing::DeveloperId("0123ABCD").args();
+        assert_eq!(args, ["--force", "--sign", "0123ABCD", "--timestamp", "--options", "runtime"]);
+    }
+
+    #[test]
+    fn a_disk_image_is_signed_without_the_runtime_which_is_code_s() {
+        assert_eq!(
+            Signing::DeveloperId("0123ABCD").disk_image_args(),
+            ["--force", "--sign", "0123ABCD", "--timestamp"]
+        );
+        assert_eq!(Signing::AdHoc.disk_image_args(), Signing::AdHoc.args());
+    }
 }
