@@ -147,11 +147,9 @@ fn welcome() -> Result<ExitCode, String> {
     let settings_file = settings::file(&home);
     let set = settings::load(&settings_file).ok().and_then(|settings| settings.username);
     // In the field already: what is set, else what GitHub, then GitLab, greet you by over ssh.
-    let known = set.clone().or_else(|| {
-        ["git@github.com", "git@gitlab.com"].into_iter().find_map(|host| {
-            oyez_core::you::ask_ssh(&oyez_core::you::ssh_args(host)).and_then(|said| oyez_core::you::greeted(&said))
-        })
-    });
+    let known = set
+        .clone()
+        .or_else(|| oyez_core::you::greeted_anywhere(|host| oyez_core::you::ask_ssh(&oyez_core::you::ssh_args(host))));
     let mut field = welcome::Field::username(known.as_deref());
     let welcome::Answered::Username(name) = ask(&mut field, &ink, welcome::Answered::Cancelled) else {
         return Ok(ExitCode::SUCCESS);

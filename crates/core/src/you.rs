@@ -44,6 +44,19 @@ pub fn assign(task: &mut Task, you: Option<String>) -> Result<Assigned, EditErro
     Ok(Assigned::You(you))
 }
 
+/// Where `oyez welcome` asks who you are when nothing says it, the first the one that wins.
+pub const HOSTS: [&str; 2] = ["git@github.com", "git@gitlab.com"];
+
+/// The username the first of `HOSTS` to name you greets you by, `ask` saying what each said. All
+/// asked at once: a network that drops ssh costs one timeout, not one a host.
+pub fn greeted_anywhere(ask: impl Fn(&str) -> Option<String> + Sync) -> Option<String> {
+    let ask = &ask;
+    std::thread::scope(|scope| {
+        let asking: Vec<_> = HOSTS.map(|host| scope.spawn(move || ask(host).as_deref().and_then(greeted))).into();
+        asking.into_iter().find_map(|asked| asked.join().ok().flatten())
+    })
+}
+
 /// The username an SSH greeting names: GitHub's `Hi <user>!`, GitLab's `Welcome to GitLab,
 /// @<user>!`. Anything else names nobody.
 pub fn greeted(said: &str) -> Option<String> {
@@ -267,6 +280,27 @@ pub fn edit_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn greeted_anywhere_asks_every_host_at_once_and_github_wins() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let gitlab = "Welcome to GitLab, @jane!";
+        let github = "Hi xd4v! You've successfully authenticated, but GitHub does not provide shell access.";
+        // Each host waits for the other to be asked: asked one after the other, neither answers.
+        let asked = AtomicUsize::new(0);
+        let both = |host: &str| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while asked.load(Ordering::SeqCst) < HOSTS.len() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            (asked.load(Ordering::SeqCst) == HOSTS.len()).then(|| if host.contains("github") { github } else { gitlab })
+        };
+        assert_eq!(greeted_anywhere(|host| both(host).map(String::from)).as_deref(), Some("xd4v"), "at once");
+        let gitlab_only = |host: &str| host.contains("gitlab").then(|| gitlab.to_string());
+        assert_eq!(greeted_anywhere(gitlab_only).as_deref(), Some("jane"), "GitHub saying nothing");
+        assert_eq!(greeted_anywhere(|_| Some("Permission denied (publickey).".into())), None);
+    }
 
     const TODO: &str = "---\nstatus: todo # where it is\ntags: [a]\n---\n\n# Undo moves\n\nBody.\n";
 
