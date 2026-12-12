@@ -37,12 +37,28 @@ pub struct Settings {
     pub boards: Boards,
     /// Settings › Agents: what agents may do here.
     pub agents: Agents,
+    /// Settings › General.
+    pub general: General,
     /// Settings › Shortcuts: the keys you chose, each command (by its name) and its keys, in GPUI's
     /// notation (`cmd-shift-d`); a command not here keeps its default.
     pub keys: Vec<(String, String)>,
     /// Your GitHub username on this Mac (`"username": "xd4v"`): who you are, over what git and
     /// SSH say (`you`).
     pub username: Option<String>,
+}
+
+/// Settings › General (`oyez-settings-general`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct General {
+    /// A release asks oyez.sh for the latest version once a day; off, only Check for updates asks
+    /// (`docs/plans/app-updates.md`).
+    pub check_updates: bool,
+}
+
+impl Default for General {
+    fn default() -> General {
+        General { check_updates: true }
+    }
 }
 
 /// Settings › Agents: what agents may do on this Mac.
@@ -161,7 +177,18 @@ fn read(json: &Json, schema: i64) -> Settings {
     };
     let username = json.get("username").and_then(Json::as_str).map(str::trim).filter(|name| !name.is_empty());
     let username = username.map(String::from);
-    Settings { vaults: vaults.collect(), current: json.get("current").and_then(path), boards, agents, keys, username }
+    // Missing, or not a yes or no: on.
+    let check_updates = json.get("general").and_then(|general| general.get("check_updates")).and_then(Json::as_bool);
+    let general = General { check_updates: check_updates.unwrap_or(General::default().check_updates) };
+    Settings {
+        vaults: vaults.collect(),
+        current: json.get("current").and_then(path),
+        boards,
+        agents,
+        general,
+        keys,
+        username,
+    }
 }
 
 impl Boards {
@@ -257,6 +284,11 @@ pub fn set_agents(path: &Path, agents: Agents) -> Result<(), StateFileError> {
     change(path, |settings| settings.agents = agents)
 }
 
+/// Sets Settings › General in the settings at `path`; what else the file knew stays.
+pub fn set_general(path: &Path, general: General) -> Result<(), StateFileError> {
+    change(path, |settings| settings.general = general)
+}
+
 /// Sets Settings › Shortcuts' keys in the settings at `path`; what else the file knew stays.
 pub fn set_keys(path: &Path, keys: &[(String, String)]) -> Result<(), StateFileError> {
     change(path, |settings| settings.keys = keys.to_vec())
@@ -309,6 +341,7 @@ fn to_json(settings: &Settings) -> Json {
         ("current", Json::opt_str(current.as_deref())),
         ("boards", settings.boards.to_json()),
         ("agents", Json::object([("open_panes", Json::Bool(settings.agents.open_panes))])),
+        ("general", Json::object([("check_updates", Json::Bool(settings.general.check_updates))])),
         (
             "keys",
             Json::Object(settings.keys.iter().map(|(command, keys)| (command.clone(), Json::str(keys))).collect()),
@@ -505,6 +538,25 @@ mod tests {
         for odd in [r#"{"schema":2}"#, r#"{"schema":2,"agents":"no"}"#, r#"{"schema":2,"agents":{"open_panes":"no"}}"#]
         {
             assert_eq!(read(&Json::parse(odd).unwrap(), 2).agents, Agents::default(), "{odd}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn checking_for_updates_is_kept_and_on_unless_said_off() {
+        let dir = std::env::temp_dir().join(format!("oyez-general-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        assert!(General::default().check_updates, "on");
+        remember(&path, Path::new("/a/personal"), None).unwrap();
+        set_general(&path, General { check_updates: false }).unwrap();
+        set_agents(&path, Agents { open_panes: false }).unwrap();
+        let settings = load(&path).unwrap();
+        assert!(!settings.general.check_updates, "kept, by the agents set after");
+        assert!(!settings.agents.open_panes);
+        for odd in
+            [r#"{"schema":2}"#, r#"{"schema":2,"general":"no"}"#, r#"{"schema":2,"general":{"check_updates":1}}"#]
+        {
+            assert_eq!(read(&Json::parse(odd).unwrap(), 2).general, General::default(), "{odd}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }

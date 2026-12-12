@@ -209,6 +209,20 @@ const BREW_UPGRADE: &str = "brew upgrade --cask oyez";
 const CASKROOMS: [&str; 2] = ["/opt/homebrew/Caskroom/oyez", "/usr/local/Caskroom/oyez"];
 
 impl Installed {
+    /// What Settings › General says of how this copy updates, and where in it a command is, to
+    /// show as one.
+    pub fn how_it_updates(self) -> (String, Option<std::ops::Range<usize>>) {
+        const KEEP: &str = "Your agents keep working.";
+        match self {
+            Installed::Homebrew => {
+                let said = format!("Installed with Homebrew: updates run {BREW_UPGRADE}. {KEEP}");
+                let at = said.find(BREW_UPGRADE).map(|start| start..start + BREW_UPGRADE.len());
+                (said, at)
+            }
+            Installed::Download => (format!("Downloaded: updates open the latest release on GitHub. {KEEP}"), None),
+        }
+    }
+
     pub fn update(self) -> Update {
         match self {
             Installed::Homebrew => Update::Run(BREW_UPGRADE),
@@ -486,6 +500,16 @@ mod tests {
     fn after_homebrew_ran_oyez_says_whether_the_new_one_is_there() {
         assert_eq!(installed_said(version("0.4.0")), "oyez 0.4 installed, from your next launch");
         assert_eq!(not_yet_said(version("0.4.0")), "Homebrew has no oyez 0.4 yet: try again later");
+    }
+
+    #[test]
+    fn settings_say_how_this_copy_updates_its_command_marked() {
+        let (said, command) = Installed::Homebrew.how_it_updates();
+        assert_eq!(said, "Installed with Homebrew: updates run brew upgrade --cask oyez. Your agents keep working.");
+        assert_eq!(&said[command.unwrap()], "brew upgrade --cask oyez", "shown as a command");
+        let (said, command) = Installed::Download.how_it_updates();
+        assert_eq!(said, "Downloaded: updates open the latest release on GitHub. Your agents keep working.");
+        assert_eq!(command, None);
     }
 
     #[test]
