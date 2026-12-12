@@ -792,11 +792,32 @@ impl SpaceView {
         }
         let was = self.layout.focused();
         let from = caller.filter(|caller| self.panes.contains_key(caller)).unwrap_or(was);
+        // Its own task file: its pane, which merges your edits with the agent's, not a reader of it.
+        if self.is_task_file(&path, cx) {
+            if self.file_pane(false).is_none() {
+                self.layout.focus(from);
+                let pane = self.layout.split(Axis::Row);
+                self.open_task_file(pane, window, cx);
+            }
+            self.layout.focus(was);
+            self.focus_pane(window, cx);
+            cx.notify();
+            return Ok(Reply::Said { text: format!("showed the task's file beside pane {}", from.0) });
+        }
         let said = format!("opened {} beside pane {}", path.display(), from.0);
         self.open_file(from, path, line, None, window, cx);
         self.layout.focus(was);
         self.focus_pane(window, cx);
         Ok(Reply::Said { text: said })
+    }
+
+    /// Whether `path` is this space's task's own file, where the vault has it.
+    fn is_task_file(&self, path: &Path, cx: &App) -> bool {
+        let (Some(model), Some(task)) = (&self.model, &self.task) else { return false };
+        let model = model.read(cx);
+        let Some(board) = model.vault().board_of(task) else { return false };
+        // As `TASK_FILE` says it, from the same root: compared as written, no disk touched here.
+        path == model.root().join(oyez_core::vault::task_path(board, task))
     }
 
     /// The tab a file is open in, if it is.
@@ -4135,6 +4156,30 @@ mod tests {
             space.open_for(Some(PaneId(0)), vault.0.join("nope.md"), None, window, cx)
         });
         assert!(missing.is_err_and(|refusal| refusal.message.contains("no file")));
+    }
+
+    #[gpui::test]
+    fn its_own_task_file_asked_for_opens_as_its_task_file_in_its_editor(cx: &mut TestAppContext) {
+        // The first task's welcome shows the brief as it starts the agent: the markdown itself
+        // (David, 12 December 2026), the pane that merges your edits with the agent's.
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+        let space = SavedSpace { layout: Layout::default(), panes: BTreeMap::new(), arrange: None };
+        space_file::save(&vault.0, &task(), &space).unwrap();
+        let (space, cx) = saved_space(cx, &vault.0, &vault.0);
+        let file = vault.0.join("boards/b/fix-auth.md");
+        let opened =
+            space.update_in(cx, |space, window, cx| space.open_for(Some(PaneId(0)), file.clone(), None, window, cx));
+        assert!(opened.is_ok(), "{opened:?}");
+        settle(cx);
+        assert!(space.read_with(cx, |space, _| space.task_file().is_some()), "its task file pane");
+        assert!(!space.read_with(cx, |space, cx| space.has_file_open(&file, cx)), "not a reader of it beside");
+        assert!(!previewing(&space, cx), "its markdown, in the editor");
+        assert_eq!(focused(&space, cx), 0, "the keyboard where it was");
+        // Asked again: shown, not opened twice.
+        let again =
+            space.update_in(cx, |space, window, cx| space.open_for(Some(PaneId(0)), file.clone(), None, window, cx));
+        assert!(again.is_ok());
+        assert_eq!(space.read_with(cx, |space, _| space.layout.tabs().len()), 2);
     }
 
     #[gpui::test]

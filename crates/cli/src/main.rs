@@ -213,6 +213,10 @@ fn welcome() -> Result<ExitCode, String> {
     let Some(&chosen) = chosen.first() else { return Ok(ExitCode::SUCCESS) };
     let launch = welcome::launch(startable[chosen], &prompt).ok_or("its program is not found")?;
     println!("{bar} {}starting {}{}", ink.secondary, startable[chosen].profile.harness.title(), ink.reset);
+    // The brief beside it, as markdown: what it reads is this file (David, 12 December 2026).
+    if let Err(why) = open(&task_file, None) {
+        println!("{bar} {}the brief is not shown beside: {why}{}", ink.secondary, ink.reset);
+    }
     use std::os::unix::process::CommandExt;
     // The pane becomes the agent's: it ends, your shell's prompt is back.
     let failed = std::process::Command::new(&launch.program).args(&launch.args).envs(launch.env).exec();
