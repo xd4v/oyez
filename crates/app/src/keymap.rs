@@ -116,6 +116,8 @@ pub enum Command {
     Vault8,
     Vault9,
     SyncNow,
+    /// Whether a newer oyez is out, now (`updates.rs`).
+    CheckForUpdates,
     /// The board's done timeline (`oyez-done-timeline`), from the command palette.
     DoneTimeline,
     EditReposFile,
@@ -602,6 +604,7 @@ pub fn scopes_where(contexts: &[gpui::KeyContext]) -> Vec<Scope> {
 /// Commands with no key yet, run by name (⇧⌘P), and where they are offered.
 pub const KEYLESS: &[(Command, Scope)] = &[
     (Command::SyncNow, Scope::App),
+    (Command::CheckForUpdates, Scope::App),
     (Command::DoneTimeline, Scope::App),
     (Command::EditReposFile, Scope::App),
     (Command::EditBoardFile, Scope::App),
@@ -652,6 +655,7 @@ impl Command {
             NextWaiting => "Go to what waits on you",
             Settings => "Settings",
             SyncNow => "Sync now",
+            CheckForUpdates => "Check for updates",
             DoneTimeline => "Done timeline",
             EditReposFile => "Edit repos.yml",
             EditBoardFile => "Edit board.yml",

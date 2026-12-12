@@ -255,7 +255,8 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                     .children(said)
                     .children(notes.clone())
                     .children(stopped_elsewhere_elements(cx))
-                    .children(crash_notice(cx)),
+                    .children(crash_notice(cx))
+                    .children(crate::updates::failed_element(cx)),
             )
             // At its right, together: the space's code, the sync, what was just done.
             .child(
@@ -268,6 +269,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                     .children(synced)
                     .children(unassigned)
                     .children(noted)
+                    .children(crate::updates::quiet_element(cx))
                     .children(stopped_actions),
             )
             .into_any_element()

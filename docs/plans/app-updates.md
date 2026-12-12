@@ -13,6 +13,13 @@ compiled in), **the status bar line** and **its update action**. Everything else
 through an update: the banner (a later build knows its own headline), `installed · restart`,
 Settings › General's switch (both wait on a drawing). A copy without the check is not stranded:
 `brew upgrade` and the site still update it; it is only never told.
+
+**Built (13 December 2026):** `core::updates` (the feed read, versions, the words, the fetch,
+Homebrew's upgrade, the keys) and `app/src/updates.rs` (the signature by the Security framework,
+the daily check of a release, **Check for updates** in the app menu and the palette, the status
+bar's line and *update*). Until restart is built, an update Homebrew installed says
+`oyez 0.4 installed, from your next launch`; one Homebrew had not yet says
+`Homebrew has no oyez 0.4 yet: try again later`, read from the bundle's `Info.plist` on disk.
 - **Task:** `oyez/app-updates` (M6.2).
 
 ## The call: oyez tells you, and Homebrew installs
@@ -26,9 +33,9 @@ updater~~: weighed and not taken (David, 12 December 2026: "much safer").
   first install: Apple's notarization and Gatekeeper, and Homebrew's SHA-256 of the DMG. A hacked
   feed can make oyez say something; it cannot put anything on your Mac.
 - **Nothing comes in.** No framework, no XPC helpers, no privileged installer, no HTTP stack. The
-  fetch is `NSURLSession` (`objc2-foundation`) and the signature check is the Security framework
-  (`objc2-security`), both already built through GPUI's macOS layer: a feature flag each, no new
-  crate.
+  fetch is the system's `curl`, as avatars are fetched (HTTPS only, bounded in time and size),
+  and the signature check is the Security framework (`objc2-security`), already built through
+  GPUI's macOS layer: two generated modules more, no new crate.
 - **No updater bugs.** Replacing a running bundle, translocation, an `/Applications` owned by
   another user, a half-finished download: the hard part of an updater, and the one bug users
   cannot be updated out of, is Homebrew's and Finder's, not ours.
@@ -222,3 +229,10 @@ clean Mac account.
   the drawing.
 - **A release with several changes:** one headline, the one a user would feel most (suggested);
   the page has the rest.
+- **Post-quantum** (David, 13 December 2026: not now). A quantum computer able to break P-256
+  could forge the feed, which can only announce: its link is bound to `oyez.sh`, *update* to
+  Homebrew and GitHub, and what installs stays Apple's to prove. The feed is ready for it: copies
+  read line 2 and ignore any after, so a release can add a third line signed with ML-DSA (FIPS
+  204; OpenSSL 3.5 signs it) that newer copies require, nothing broken. Looked at again once a
+  year; it becomes worth it when macOS offers ML-DSA in a C API on the versions oyez supports, a
+  small audited verifier exists, or the minimum macOS reaches 26 (CryptoKit's).
