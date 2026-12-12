@@ -30,7 +30,7 @@ oyez is a fast, native desktop workspace for developers running coding agents. T
 - Visual system: see §16.
 
 ### Open
-- [x] Domain: **`oyez.sh`, bought** (David, 12 December 2026; `landing-page` L0 call 1). The release's bundle identifier comes from it (M6.1, `docs/plans/signing-and-release.md`). ~~try `atelier.sh`, then `atelier.dev`, `getatelier.com`~~: all taken.
+- [x] Domain: **`oyez.sh`**, bought by David at OVH on 12 December 2026 (`landing-page` L0 call 1, L9). The site is served from it by Vercel; `www.oyez.sh` and `oyez.baussart.me` redirect to it (308). The release's bundle identifier comes from it (M6.1, `docs/plans/signing-and-release.md`). ~~try `atelier.sh`, then `atelier.dev`, `getatelier.com`~~: all taken.
 - [ ] GitHub org (`oyez` is taken by a dormant org; `oyez-sh` and `oyezhq` were free), crates.io names, the Homebrew cask `oyez` (free), social handles.
 - [ ] Trademark search for "OYEZ" in software (EUIPO, INPI, USPTO; classes 9 and 42), before anything public.
 
