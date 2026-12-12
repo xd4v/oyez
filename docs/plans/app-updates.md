@@ -1,0 +1,209 @@
+# Updates and what's new: plan
+
+- **Status:** planned (David, 12 December 2026). The check, its words and the banner are built
+  test-first now; the end to end waits on M6.1 (Developer ID, notarization, the DMG, the cask).
+  It lands before or with M6.1's first public build: every copy anyone installs must already know
+  where to look, or it never hears of an update.
+- **Task:** `oyez/app-updates` (M6.2).
+
+## The call: oyez tells you, and Homebrew installs
+
+**There is no updater inside oyez.** The app reads a small signed file on `oyez.sh` saying what
+the latest version is, and says so in the status bar. Homebrew (or a download from the site)
+installs it. ~~Sparkle 2 driving the install from inside the app~~ and ~~cargo-packager's
+updater~~: weighed and not taken (David, 12 December 2026: "much safer").
+
+- **The app never downloads or runs code.** What you install is checked by what checked your
+  first install: Apple's notarization and Gatekeeper, and Homebrew's SHA-256 of the DMG. A hacked
+  feed can make oyez say something; it cannot put anything on your Mac.
+- **Nothing comes in.** No framework, no XPC helpers, no privileged installer, no HTTP stack. The
+  fetch is `NSURLSession` (`objc2-foundation`) and the signature check is the Security framework
+  (`objc2-security`), both already built through GPUI's macOS layer: a feature flag each, no new
+  crate.
+- **No updater bugs.** Replacing a running bundle, translocation, an `/Applications` owned by
+  another user, a half-finished download: the hard part of an updater, and the one bug users
+  cannot be updated out of, is Homebrew's and Finder's, not ours.
+- **The cost, accepted:** an update takes a click, so some copies lag. Homebrew is the main way
+  in (`brew install --cask oyez`), where updating is that one click, and a routine `brew upgrade`
+  picks oyez up too.
+
+## The feed
+
+`https://oyez.sh/releases/latest.txt`, two lines: **the first is the release, the second its
+signature.**
+
+```
+{"version":"0.4.0","headline":"Reorder kanban boards","notes":"https://oyez.sh/releases/0.4.0"}
+MEUCIQDf...base64...
+```
+
+- **Line 1** is JSON, read by `oyez-core`'s own parser: `version` (`major.minor.patch`),
+  `headline` (one change a user would feel, a few words), `notes` (its page on the site). Unknown
+  keys are ignored, so a field can be added later (`minimum_macos`) without breaking old copies.
+- **Line 2** is an ECDSA P-256 signature over line 1's exact bytes (SHA-256, X9.62 DER, base64):
+  what `openssl dgst -sha256 -sign` writes and `SecKeyVerifySignature` checks. Signing the bytes
+  as served means nothing is put in canonical form, and one file means the release and its
+  signature can never be read from two different deploys.
+- **Refused whole** when the signature does not verify, when `notes` is not on
+  `https://oyez.sh/`, or when line 1 does not read. A refused feed is said in coral (below); it is
+  never half used.
+- **Never backward:** a version not above the running one is "up to date". An old feed replayed
+  can only delay a notice.
+- **Room for a beta:** `releases/beta.txt` later, beside it; one feed for now.
+
+### The keys
+
+- One key pair signs the feed, made once with `openssl`. The private half lives in 1Password,
+  read by `op read` at publish and piped to `openssl`, never written to disk, never in the repo
+  or CI.
+- **A spare pair** is made the same day; its private half sits in 1Password apart, unused.
+  **Both public halves are compiled into the app** (`core::updates::FEED_KEYS`), and a feed
+  signed by either verifies. A lost or leaked key is replaced by the spare in the next release,
+  without stranding a copy.
+- Losing both is not a disaster: installed copies stop hearing of updates, and `brew upgrade`
+  still updates them.
+
+## What the app does
+
+1. **It checks** a minute after launch, then every 24 hours while it runs, and when you choose
+   **oyez › Check for updates** (the app menu, §6) or the palette's **Check for updates**. Off
+   the UI thread. Only release builds check (`sh.oyez.app`); the development bundle never does.
+   What is sent is the request itself: an IP, and `oyez/0.3.2` as the User-Agent.
+2. **A newer version** puts one quiet line in the status bar: `oyez 0.4 is out · update`.
+   *update* is the one part you can act on, in blue.
+   - **Installed with Homebrew** (its `Caskroom/oyez` under `/opt/homebrew` or `/usr/local`):
+     *update* runs `brew upgrade --cask oyez` in the background, with the login shell's `PATH`,
+     and the line says `updating oyez to 0.4`. A brew that fails says
+     `oyez could not update: <brew's last line> · show output` in coral; the click shows its whole
+     output in the file reader.
+   - **Installed from the DMG** (anything else): *update* opens `https://oyez.sh/download` in the
+     browser.
+3. **A newer oyez on disk**, however it got there (the click above, a `brew upgrade` in a
+   terminal, a DMG dragged over), says `oyez 0.4 installed · restart`. The app watches its own
+   bundle's `Contents/Info.plist` with the vault's file watcher; it never polls.
+4. **Restart never cuts an agent off** (§6: quitting ends every pane's process). It is only ever
+   your click: with agents working it asks first, `2 agents working · restart anyway?`; then oyez
+   quits and opens again from its bundle's path, and agent sessions reattach where their harness
+   can, as at any launch. Nothing restarts on its own, and a quit simply leaves the new version
+   for the next launch.
+5. **Asked from the menu**, the check always answers: `oyez is up to date` in grey, or
+   `could not check for updates: <why>` in coral. **On its own**, a feed it cannot reach (offline,
+   the site down) says nothing and is tried at the next check: it is not something you did, and a
+   coral line every offline morning would teach you to ignore coral. A feed that is refused
+   (signature, foreign link) is said in coral, once a launch, either way:
+   `oyez's update feed did not verify, ignored`.
+6. **Settings › General**: `Check for updates automatically` (on), with one line under it:
+   `oyez asks oyez.sh for the latest version once a day. Nothing else is sent.` Off, only the menu
+   checks.
+
+### The cask
+
+- `auto_updates` is left out (false), so `brew upgrade` and `brew outdated` see oyez.
+- **It never says `uninstall quit:`**, which would make Homebrew quit oyez, and every agent in it,
+  to upgrade it. Brew replaces the bundle under the running app (a new inode, so the running code
+  is untouched); the app carries on until you restart.
+- For that moment, the `oyez` an agent's hook runs (`Contents/MacOS/oyez`) is the new one talking
+  to the old app: the socket's version line (§10) keeps them from misreading each other. Checked
+  on a real upgrade with agents working before M6.1 ships.
+
+## What's new: one banner, a link out
+
+(David, 12 December 2026: "the release notes in the app are loud"; "just a small banner, with a
+link ↗".)
+
+- **The first launch of a new version** shows one small banner with its headline and an arrow,
+  `Reorder kanban boards ↗`. A click opens the release's page on the site, in the browser. Gone
+  once clicked or closed, never back for that version; no window, no badge that stays.
+- **The build knows its own headline**: `xtask release` compiles it in from `CHANGELOG.md`, with
+  the page's URL from the version. So the banner needs no network, and a DMG install that never
+  read the feed shows it too.
+- The version last launched is kept in oyez's folder (`updates.json`). No banner on the very
+  first launch (that is the welcome's), nor on a downgrade, nor on a build without a headline.
+- **Drawn first:** the banner and Settings › General are screens not in `mockups/` (§18). The
+  banner is the app window's one loud moment, so `decisions.md` §2 ("silent in the app window")
+  gets its exception in one sentence, in the drawing's commit.
+
+### The notes, on the site
+
+- One page per release on `oyez-site` (`/releases/<version>`), in the site's voice. For now plain
+  text from `CHANGELOG.md`; images and richer release logs later (David, 12 December 2026: "for
+  now lets keep it simple"). The app only ever links to it.
+- `CHANGELOG.md` in this repo is the source: one entry per version, its first line the headline.
+
+```markdown
+## 0.4.0 · 2026-12-20
+Reorder kanban boards
+
+- Drag a board in the sidebar to put it where you want it.
+- ...
+```
+
+## Publishing: `cargo xtask release`
+
+Beside `xtask land`, our own, no dependency (the signing is `openssl` and `op`, run as programs).
+**A dry run by default.**
+
+1. Reads `CHANGELOG.md`'s top entry: its version and headline. Refuses a version without a
+   headline, or not above the one `latest.txt` says now.
+2. Builds the release bundle with that version and headline compiled in, then M6.1's steps: sign
+   with Developer ID (`rcodesign`), notarize, staple, the DMG.
+3. Writes `latest.txt`: line 1 from the entry, line 2 signed with the key from 1Password, then
+   checks it as the app does, with the app's own `core::updates` code and keys.
+4. Prints what it would publish, and stops.
+
+`cargo xtask release --publish` asks once, then publishes in this order, so nothing is announced
+before it is there:
+
+1. The DMG to a GitHub Release (the public repo of releases, below).
+2. The cask in the tap: its version and the DMG's SHA-256.
+3. One commit to `oyez-site`: the release's page and `releases/latest.txt`, pushed; Vercel
+   deploys both at once.
+
+**A bad release** is taken back by putting the previous `latest.txt` back (copies that have not
+updated never hear of it); copies that have it get the fix as the next version, as nothing goes
+backward.
+
+## Decided once, before the first public build
+
+- **The feed:** `https://oyez.sh/releases/latest.txt` (the domain is bought, David, 12 December
+  2026).
+- **The bundle identifier:** `sh.oyez.app` (`docs/plans/rename-to-oyez.md`'s reading of the
+  domain). Changing it later loses settings, notification permission and the cask's tracking.
+- **The feed keys:** the pair and the spare, both public halves compiled in.
+- **Downloads:** GitHub Releases on a public repo holding only builds (`<org>/oyez-releases`),
+  `https://oyez.sh/download` redirecting to the latest DMG, so the address in old copies keeps
+  working wherever the files move.
+
+## Built test-first
+
+- `core::updates` (pure, no IO): reading `latest.txt` from a `&str` into a release or why not;
+  comparing versions; the link rule; what the status bar says in each state (`update_said`);
+  whether the banner shows (`banner_for(running, last_launched, headline)`). Tests next to it.
+- The signature check, the one OS call: a function from bytes, a signature and the keys to yes or
+  no, over the Security framework, tested against a test key pair and a feed signed with it
+  (good, one byte changed, the other key, the spare).
+- `xtask release`'s steps as pure functions where they decide (the changelog entry, the refusals,
+  the order of the publish), the programs it runs behind them.
+- In `app`: the status bar line, the banner and the Settings row, against their drawings; the
+  Homebrew detection and the bundle watcher, thin.
+
+## Done when
+
+A release build installed with Homebrew reads a newer signed `latest.txt`, says
+`oyez 0.4 is out · update`; the click runs `brew upgrade --cask oyez` without quitting oyez or
+cutting off an agent; the line becomes `oyez 0.4 installed · restart`; restart asks while an agent
+works, then relaunches the new version, which shows its headline banner once, its link opening the
+release's page on `oyez.sh`. A DMG install's *update* opens the download page. A feed with a bad
+signature or a foreign link is refused and said; offline says nothing unless asked. Checked on a
+clean Mac account.
+
+## Open
+
+- **The bundle identifier** `sh.oyez.app`: David to confirm (it is forever).
+- **The GitHub org** for `oyez-releases` and the tap (`decisions.md` §2 Open: `oyez-sh`,
+  `oyezhq`). Until `homebrew/cask` takes oyez (it asks for some notability), the install is
+  `brew install --cask <org>/tap/oyez`.
+- **The banner's type:** the app's JetBrains Mono, or the headline in Oyez Display. Decided on
+  the drawing.
+- **A release with several changes:** one headline, the one a user would feel most (suggested);
+  the page has the rest.
