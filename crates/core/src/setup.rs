@@ -9,6 +9,12 @@ use std::time::Duration;
 
 use crate::board::Hook;
 
+/// What a setup command is given beside your login shell's environment: this Mac's checkout of
+/// the repo, and the copy's name (`api`).
+pub const MAIN_CHECKOUT: &str = "MAIN_CHECKOUT";
+pub const REPO: &str = "REPO";
+pub const VARIABLES: [&str; 2] = [MAIN_CHECKOUT, REPO];
+
 /// One copy of a repo in a task's folder, and how it is set up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Copy {

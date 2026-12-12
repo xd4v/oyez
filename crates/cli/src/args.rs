@@ -269,6 +269,20 @@ mod tests {
         cli(line).unwrap_err().0
     }
 
+    /// The first task's brief teaches `oyez` (`oyez_core::first_task`): each command it names
+    /// parses, so a command renamed fails here until the brief follows.
+    #[test]
+    fn every_command_the_first_task_names_is_one_oyez_has() {
+        let brief = oyez_core::first_task::BRIEF;
+        let named: Vec<&str> = brief.split('`').skip(1).step_by(2).filter(|code| code.starts_with("oyez ")).collect();
+        assert!(!named.is_empty(), "it shows how to make a board");
+        for line in named {
+            let line = line.replace(['<', '>'], "");
+            let words: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
+            assert!(parse(&words).is_ok(), "`{line}` is no oyez command");
+        }
+    }
+
     #[test]
     fn no_command_or_help_is_help() {
         assert_eq!(command(""), Command::Help);

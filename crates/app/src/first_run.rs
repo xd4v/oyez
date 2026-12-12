@@ -1,6 +1,8 @@
 //! The first run (decisions.md §6 First run, `mockups/oyez-first-run.html`): no vault yet.
-//! Start fresh, where you choose (Create, ⌘↵), or join a team by cloning its vault (into the same
-//! folder). Then the window becomes the vault's, and this Mac remembers where it is.
+//! Start fresh, where you choose: set up with an agent (⌘↵), the vault opening on its first task,
+//! whose brief your agent reads (`oyez_core::first_task`), or Create empty; or join a team by
+//! cloning its vault (into the same folder). Then the window becomes the vault's, and this Mac
+//! remembers where it is.
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +11,7 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_base::input::{Input, InputState};
-use oyez_core::{ops, settings};
+use oyez_core::{first_task, ops, settings};
 
 use crate::form::{self, Confirm, NextField, PreviousField};
 use crate::theme::{colour, layout, text};
@@ -64,7 +66,16 @@ impl FirstRun {
         FirstRun { vault, remote, home, settings, busy: None, error: None, focus: cx.focus_handle() }
     }
 
-    /// Start fresh: makes the vault where the field says (off the UI thread: git).
+    /// Start fresh, set up with an agent: makes the vault where the field says with its first task,
+    /// the window opening on its space (off the UI thread: git).
+    pub fn set_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.target(false, cx) else { return };
+        self.run(Busy::Creating, window, cx, move || {
+            first_task::create(&root, FIRST_BOARD, &oyez_core::date::today()).map(|()| root)
+        });
+    }
+
+    /// Start fresh, empty: makes the vault where the field says (off the UI thread: git).
     pub fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.target(false, cx) else { return };
         self.run(Busy::Creating, window, cx, move || ops::create_vault(&root, FIRST_BOARD).map(|()| root));
@@ -151,12 +162,12 @@ impl FirstRun {
         .detach();
     }
 
-    /// ⌘↵: Clone from the remote's field, Create anywhere else.
+    /// ⌘↵: Clone from the remote's field, set up with an agent anywhere else.
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.remote.read(cx).focus_handle(cx).is_focused(window) {
             self.clone_vault(window, cx);
         } else {
-            self.create(window, cx);
+            self.set_up(window, cx);
         }
     }
 
@@ -248,17 +259,37 @@ impl Render for FirstRun {
                 div()
                     .pt(px(layout::SECTION_BUTTON_TOP))
                     .flex()
-                    .items_center()
-                    .gap(px(layout::FIRST_RUN_BUTTON_GAP))
+                    .flex_col()
+                    .gap(px(layout::FIELD_LABEL_GAP))
                     .child(
-                        form::solid_button(
-                            "create-vault",
-                            "Create",
-                            Some(crate::keymap::shown(crate::keymap::Command::Confirm)),
-                        )
-                        .on_click(cx.listener(|first_run, _, window, cx| first_run.create(window, cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(layout::FIRST_RUN_BUTTON_GAP))
+                            .child(
+                                form::solid_button(
+                                    "set-up-vault",
+                                    "Set up with an agent",
+                                    Some(crate::keymap::shown(crate::keymap::Command::Confirm)),
+                                )
+                                .on_click(cx.listener(|first_run, _, window, cx| first_run.set_up(window, cx))),
+                            )
+                            .child(
+                                form::text_button("create-vault", "Create empty")
+                                    .on_click(cx.listener(|first_run, _, window, cx| first_run.create(window, cx))),
+                            )
+                            .children(self.note(false)),
                     )
-                    .children(self.note(false)),
+                    .child(
+                        div()
+                            .max_w(px(layout::FIRST_RUN_INTRO_WIDTH))
+                            .text_size(px(text::META))
+                            .text_color(colour::TEXT_SECONDARY)
+                            .child(
+                                "Your first task: your agent asks how you work, then writes your boards, \
+                                 repos.yml and hooks. You read what it wrote.",
+                            ),
+                    ),
             );
         let team = div()
             .flex()

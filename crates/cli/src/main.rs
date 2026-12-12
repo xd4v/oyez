@@ -136,8 +136,8 @@ fn exec(machine: &Machine, copy: &Copy, hook: &Hook) -> Ended {
         .args(args)
         .arg(&hook.cmd)
         .current_dir(&copy.dir)
-        .env("MAIN_CHECKOUT", &copy.main_checkout)
-        .env("REPO", &copy.name)
+        .env(oyez_core::setup::MAIN_CHECKOUT, &copy.main_checkout)
+        .env(oyez_core::setup::REPO, &copy.name)
         .status();
     let exit = status.map(|status| status.code()).map_err(|e| format!("{shell}: {e}"));
     Ended { exit, took: started.elapsed() }

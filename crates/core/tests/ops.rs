@@ -225,6 +225,34 @@ fn a_vault_is_made_only_where_nothing_else_is() {
 }
 
 #[test]
+fn a_vault_set_up_by_an_agent_opens_on_its_first_task() {
+    use oyez_core::first_task;
+    use oyez_core::windows::{self, Location};
+    let dir = TempDir::new();
+    let root = dir.0.join("oyez");
+    first_task::create(&root, "tasks", "2026-12-12").unwrap();
+    let vault = Vault::load(&root).unwrap();
+    let id = TaskId::parse(first_task::ID).unwrap();
+    let path = root.join("boards/tasks/set-up-oyez.md");
+    assert_eq!(fs::read_to_string(&path).unwrap(), first_task::file("2026-12-12"), "the brief, made today");
+    assert!(vault.is_taken(first_task::ID) && root.join(".git").is_dir(), "a vault, with its task");
+    assert_eq!(windows::load(&root).unwrap(), [Location::Space(id.clone())], "the window opens on its space");
+    let space = space_file::load(&root, &id).unwrap().expect("its space");
+    let file = space.panes.values().find(|pane| pane.task_file).expect("the task file");
+    assert!(file.preview, "read, not edited: the brief in its preview");
+    assert_eq!(space.layout.tabs().len(), 2, "beside a shell, where the agent is started");
+
+    // Again (the vault there already): its task, as you left it, is opened, never written over.
+    fs::write(&path, "# Set up oyez\n\nmine\n").unwrap();
+    first_task::create(&root, "tasks", "2026-12-13").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# Set up oyez\n\nmine\n");
+    let code = dir.0.join("code");
+    fs::create_dir_all(&code).unwrap();
+    fs::write(code.join("Cargo.toml"), "").unwrap();
+    assert!(invalid(first_task::create(&code, "tasks", "2026-12-12")).contains("not empty"), "as Create refuses");
+}
+
+#[test]
 fn a_team_s_vault_is_cloned_and_must_be_a_vault() {
     let dir = TempDir::new();
     let team = dir.0.join("team");

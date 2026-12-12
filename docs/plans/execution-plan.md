@@ -45,7 +45,8 @@ milestone builds the rest of its screen and leaves that slot to M4.5.
 | [`oyez-done-timeline`](../../mockups/oyez-done-timeline.html), [`-range`](../../mockups/oyez-done-range.html) | the done timeline | §6 Board |
 | [`oyez-tip-rules`](../../mockups/oyez-tip-rules.html) | shortcut hints | §6 |
 | [`oyez-setup`](../../mockups/oyez-setup.html) | a new task's first pane: its setup, what its copies lack | §5 |
-| [`oyez-first-run`](../../mockups/oyez-first-run.html) | choosing or cloning the first vault | M2.5 |
+| [`oyez-first-run`](../../mockups/oyez-first-run.html) | choosing or cloning the first vault; set up with an agent | M2.5, [agent onboarding](agent-onboarding.md) |
+| [`oyez-set-up-connect`](../../mockups/oyez-set-up-connect.html), [`-working`](../../mockups/oyez-set-up-working.html) | the first task's space: no agent connected, one at work | [agent onboarding](agent-onboarding.md) |
 | [`oyez-file-reader`](../../mockups/oyez-file-reader.html) | a file opened with ⌘-click | M2.6 |
 | [`oyez-task-menu`](../../mockups/oyez-task-menu.html) | a task row's right-click menu | M2.7 |
 | [`oyez-task-delete`](../../mockups/oyez-task-delete.html) | deleting a task with live agents | M2.7 |

@@ -18,9 +18,9 @@ use crate::first_run::{FirstRun, VaultReady};
 use crate::theme::{colour, layout, text};
 use crate::workspace::{Note, Workspace};
 use oyez_core::agents::Lit;
-use oyez_core::code_state;
 use oyez_core::sync::{self, Said};
 use oyez_core::task_folder::Folder;
+use oyez_core::{code_state, first_task};
 
 /// A window on the vault at `root`, where it last was (a board or a space) or on the first board;
 /// `note` (why something is off at launch, like the shell integration) joins the status bar. The
@@ -524,9 +524,11 @@ fn agents_line(workspace: &Entity<Workspace>, cx: &App) -> Option<gpui::AnyEleme
     let agents = workspace.read(cx).model().read(cx).agents().clone();
     let (working, waiting) = agents_said(&agents, cx);
     if working.is_none() && waiting.is_none() {
-        // No agent connected, and none heard from: said, with the way to connect one.
+        // No agent connected, and none heard from: said, with the way to connect one; in the first
+        // task's space, whose work is your agent's, as what comes first.
         let heard = agents.read(cx).agents().each().next().is_some();
-        return (crate::settings_view::connected(cx) == Some(false) && !heard).then(no_agents);
+        let first = workspace.read(cx).current().task().is_some_and(|task| task.as_str() == first_task::ID);
+        return (crate::settings_view::connected(cx) == Some(false) && !heard).then(|| no_agents(first));
     }
     let reduce_motion = cx.reduce_motion();
     let part = |text: String, state: DotState, id: &'static str| {
@@ -557,8 +559,9 @@ fn agents_line(workspace: &Entity<Workspace>, cx: &App) -> Option<gpui::AnyEleme
     Some(line.into_any_element())
 }
 
-/// `no agents connected · connect` (`oyez-empty-first-run`): connect opens Settings, on Agents.
-fn no_agents() -> gpui::AnyElement {
+/// `no agents connected · connect` (`oyez-empty-first-run`), or in the first task's space
+/// `connect an agent first · connect` (`oyez-set-up-connect`): connect opens Settings, on Agents.
+fn no_agents(first: bool) -> gpui::AnyElement {
     let connect = div()
         .id("agents-connect")
         .debug_selector(|| "agents-connect".into())
@@ -567,13 +570,17 @@ fn no_agents() -> gpui::AnyElement {
         .hover(|style| style.text_color(colour::YOU_HOVER))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::settings_view::OpenSettings), cx))
         .child("connect");
+    let (selector, said, tone) = match first {
+        true => ("agents-connect-first", "connect an agent first", colour::TEXT),
+        false => ("agents-none", "no agents connected", colour::TEXT_SECONDARY),
+    };
     div()
-        .debug_selector(|| "agents-none".into())
+        .debug_selector(move || selector.into())
         .flex()
         .items_center()
         .gap(px(layout::STATUS_BAR_GAP))
-        .text_color(colour::TEXT_SECONDARY)
-        .child("no agents connected")
+        .text_color(tone)
+        .child(said)
         .child(div().text_color(colour::QUIET).child("\u{b7}"))
         .child(connect)
         .into_any_element()
@@ -2414,6 +2421,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_first_task_s_space_says_to_connect_an_agent_first(cx: &mut TestAppContext) {
+        let brief = oyez_core::first_task::file("2026-12-12");
+        let vault = TempDir::vault(&[("boards/tasks/set-up-oyez.md", brief.as_str()), FILES[0]]);
+        let id = TaskId::parse(oyez_core::first_task::ID).unwrap();
+        windows::save(&vault.0, &[Location::Space(id)]).unwrap();
+        let cx = open(cx, &vault);
+        cx.update(|_, cx| crate::settings_view::know_connected(false, cx));
+        redraw(cx);
+        assert!(bounds(cx, "agents-connect-first").is_some(), "its agent needs connecting before anything");
+        assert!(bounds(cx, "agents-connect").is_some() && bounds(cx, "agents-none").is_none(), "with its link");
+        // Anywhere else, as ever.
+        shown_workspace(cx).update_in(cx, |w, window, cx| w.open_board("alpha", window, cx));
+        redraw(cx);
+        assert!(bounds(cx, "agents-none").is_some() && bounds(cx, "agents-connect-first").is_none());
+    }
+
+    #[gpui::test]
     fn the_plus_opens_its_menu_under_the_pointer_and_a_click_on_it_is_a_new_task(cx: &mut TestAppContext) {
         let vault = TempDir::vault(FILES);
         cx.update(|cx| {
@@ -2497,9 +2521,36 @@ mod tests {
         let (vault, settings) = (dir.0.join("oyez"), dir.0.join("support/settings.json"));
         let cx = first_run(cx, vault.clone(), settings.clone());
         assert!(bounds(cx, "first-run").is_some() && bounds(cx, "sidebar").is_none());
-        cx.simulate_keystrokes("cmd-enter");
+        let create = bounds(cx, "create-vault").expect("Create empty");
+        cx.simulate_click(create.center(), Modifiers::default());
         assert!(wait_for(cx, "crumb-tasks"), "{:?}", bounds(cx, "first-run-error"));
         assert!(oyez_core::vault::is_vault(&vault));
+        assert!(!vault.join("boards/tasks/set-up-oyez.md").exists(), "empty: no first task");
+        let remembered = oyez_core::settings::load(&settings).unwrap();
+        assert_eq!(remembered.current(), Some(vault.as_path()), "this Mac remembers it");
+    }
+
+    #[gpui::test]
+    fn setting_up_with_an_agent_opens_the_vault_on_its_first_task(cx: &mut TestAppContext) {
+        let dir = TempDir::new();
+        let (vault, settings) = (dir.0.join("oyez"), dir.0.join("support/settings.json"));
+        let cx = first_run(cx, vault.clone(), settings.clone());
+        assert!(bounds(cx, "set-up-vault").is_some(), "the main action, beside Create empty");
+        // ⌘↵ anywhere but the remote's field: the main action.
+        cx.simulate_keystrokes("cmd-enter");
+        assert!(wait_for(cx, "task-file"), "{:?}", bounds(cx, "first-run-error"));
+        assert!(vault.join("boards/tasks/set-up-oyez.md").is_file(), "the brief, a task");
+        let id = TaskId::parse(oyez_core::first_task::ID).unwrap();
+        let previewing = crate::test_support::until(|| {
+            redraw(cx);
+            let space = shown_workspace(cx).read_with(cx, |w, _| w.space(&id).cloned());
+            space.is_some_and(|space| {
+                space.read_with(cx, |space, cx| space.task_file().is_some_and(|view| view.read(cx).previewing()))
+            })
+        });
+        assert!(previewing, "read in its preview, beside a shell");
+        let here = shown_workspace(cx).read_with(cx, |w, _| w.current().clone());
+        assert_eq!(here, Location::Space(id), "its space");
         let remembered = oyez_core::settings::load(&settings).unwrap();
         assert_eq!(remembered.current(), Some(vault.as_path()), "this Mac remembers it");
     }

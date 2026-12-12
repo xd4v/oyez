@@ -1,8 +1,8 @@
 # An agent sets up a new vault
 
-Status: drawn, waiting on David's notes (12 December 2026). Task `oyez/agent-onboarding`.
-Mockups: `oyez-first-run` (its third way, a draft in place), `oyez-set-up-connect`,
-`oyez-set-up-working`. Nothing is built until the drawings are kept (§18).
+Status: built (12 December 2026), as below; the drawings kept by David ("I like it"). Task
+`oyez/agent-onboarding`. Mockups: `oyez-first-run`, `oyez-set-up-connect`, `oyez-set-up-working`.
+The brief as shipped is `crates/core/src/first_task/brief.md`; the draft below is how it began.
 
 oyez fits how someone works through four plain files (`board.yml`, `repos.yml`, `template.md`,
 the boards themselves), and today a new user writes them by hand, reading `decisions.md` to know
@@ -154,24 +154,26 @@ what it does; then what you could not try.
   shared with the vault (§3). Proposed: commit it too, its own small fix, test first.
 - **`connect an agent first`** is in the status bar, not the space's panes (item 2 above).
 
-## How it is built (once the drawings are kept)
+## How it is built
 
 Test first, one behaviour a cycle; the IO in thin wrappers.
 
-1. **`core::set_up`**, pure: `brief(today) -> String`, the brief (`include_str!` of
-   `crates/core/src/set_up/brief.md`) with its date; `ops::create_vault_set_up(root)` makes the
-   vault as Create does, then the task, as `oyez task new` writes one (unique id, atomic write).
+1. **`core::first_task`**: `file(created)`, the brief (`include_str!` of
+   `crates/core/src/first_task/brief.md`) with its date; `create(root, board, created)` makes the
+   vault as Create does, the task (never over one there), its space (a shell, the brief in its
+   preview beside it) and the window's place, its space.
 2. **The brief is tested like code** (the task's constraint): it reads as a `Task` with its three
    sections; each fenced `yaml` block reads with nothing left out by the reader of the file the
-   line before names (`BoardConfig::from_raw`, `Repos::from_raw`: no `bad_hooks`, `bad`,
-   `unknown_hooks`); every `oyez` command it names is one `oyez --help` has; every variable it
-   names (`$OYEZ_VAULT`, `$MAIN_CHECKOUT`) is one a pane or a setup command is given. A format
-   that changes fails the test until the brief follows.
+   paragraph before names (`BoardConfig::from_raw`, `Repos::from_raw`: no `bad_hooks`, `bad`,
+   `unknown_hooks`, its hooks and setup read); every `oyez` command it names parses (the cli's
+   own test); every variable it names (`$OYEZ_VAULT`, `$MAIN_CHECKOUT`) is one a pane
+   (`task_folder::env`) or a setup command (`setup::VARIABLES`) is given. A format that changes
+   fails the test until the brief follows.
 3. **The first run's row** (`first_run.rs`): the two actions, ⌘↵ the agent's; then the window
-   opens the task's space, the task file in preview beside a shell (the `agent-task` layout).
-4. **The status bar's words** in that space while `connect::any_connected` is false:
-   `status_line` gets the task, pure, tested.
-5. `decisions.md` §6 First run, §20 (the two mockups) and `positioning.md` (a line in Foundation
+   opens on the task's space, saved by `create`.
+4. **The status bar's words** in that space while no agent is connected (`window::no_agents`).
+5. **`template.md` committed with the vault** (`autocommit::SHARED`, `vault::Refresh::Shared`).
+6. `decisions.md` §6 First run, §20 (the two mockups) and `positioning.md` (a line in Foundation
    A: your agent can write these files for you) in the same commit as the call.
 
 **Done when:** a new user on a clean Mac goes from the first run to a vault fitted to their repos

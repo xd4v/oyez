@@ -175,6 +175,10 @@ How you work lives beside the tasks, in three more files, each opened from ⇧�
 Every hook and setup command asks before it first runs, until you trust it; one that changes, or
 arrives with a pull, asks again (§9, §5). The loop is oyez's; the rest is your hooks (§11).
 
+You need not write them yourself: a new vault's first task can be setting oyez up. Your agent reads
+its brief, asks how you work, writes the files and tries each setup command; you read what it
+wrote and move it on, as with any task (§6 First run).
+
 **Worth:** no lock-in, no account, no database. Read it on GitHub, edit it in vim, grep it, diff
 it. If oyez disappeared tomorrow you would still have every task. And oyez bends to the way
 you already work, not the other way round.
