@@ -1,0 +1,95 @@
+# Signing, notarization, the DMG and the cask: plan
+
+- **Status:** plan, its calls first. Asked by David, 12 December 2026, the Apple Developer
+  account bought (Organization, the SASU). M6.1, decisions.md §14.
+- **Why:** an ad-hoc signed `oyez.app` opens on someone else's Mac only through System Settings'
+  "Open Anyway", asks for every permission again after each build, and cannot update itself.
+  Signed with a Developer ID and notarized, it opens with a double-click, keeps its permissions,
+  and is what an updater (M6.2, `app-updates`) can trust.
+
+## What it is
+
+`cargo xtask release` (our own, beside `bundle` and `install`), dry run by default:
+
+1. **Build** `oyez` and `oyez-app` in release, for Apple silicon and Intel, joined with `lipo`
+   into one universal binary each (call 3).
+2. **Bundle** as `xtask bundle` does, with the release's identifier (call 1) and the version
+   from the workspace, which `release` refuses at `0.0.0`.
+3. **Sign** with the Developer ID Application certificate in the login keychain, hardened
+   runtime on (`codesign --options runtime --timestamp`): `Contents/MacOS/oyez` first, then
+   the app. No entitlements: oyez is not sandboxed, loads no one else's library and needs no
+   JIT (GPUI's runtime shaders are Metal's, not ours). Verified with
+   `codesign --verify --strict --deep` and `spctl --assess`.
+4. **Notarize the app** (`xcrun notarytool submit --wait`, a zip of it), then **staple** it
+   (`xcrun stapler staple`), so the app itself carries its ticket: the updater's zip and a copy
+   dragged out of the DMG open offline.
+5. **The DMG** with `hdiutil`: the app and a link to `/Applications`, compressed (ULFO), signed,
+   notarized and stapled in its turn. Named `oyez-<version>.dmg`.
+6. **Publish** (`--publish`, asks first): a GitHub Release `v<version>` on the repo with the DMG
+   and its SHA-256, then the cask's new version and checksum (call 5). With M6.2, the updater's
+   zip and its feed entry too.
+
+A failed step stops the release and says which and why (notarytool's log for a rejection).
+Nothing is uploaded until every check has passed.
+
+**Secrets never in the repo:** the certificate and its private key stay in the login keychain
+(and a backup in 1Password, as a `.p12`); notarization reads a profile saved once in the keychain
+(`xcrun notarytool store-credentials oyez`), made from an App Store Connect API key.
+
+## Its calls (David)
+
+1. **The bundle identifier, for good**: changing it later loses settings, permissions and
+   updates. **`sh.oyez.app`**, from `oyez.sh` (bought, David, 12 December 2026); it becomes
+   final with the first signed build, so it can still change until then. The development bundle
+   keeps `local.oyez.dev`, so both sit side by side.
+2. **Apple's own tools, not `rcodesign` and `cargo-packager`** (amends §14): `codesign`,
+   `notarytool`, `stapler` and `hdiutil` are already on this Mac with the Command Line Tools,
+   still without Xcode. They read the certificate from the keychain, add no dependency, and are
+   what Apple fixes first. `rcodesign` only earns its place if releases are ever built on Linux
+   CI; `cargo-packager` would replace `xtask bundle`, which already does exactly what we need.
+3. **Universal, Apple silicon and Intel:** one download for every Mac that runs macOS 10.15.7 or
+   later, at the cost of a second compile per release (`rustup target add x86_64-apple-darwin`).
+   The Intel half is checked here under Rosetta (`arch -x86_64`). Suggested yes: a developer on
+   an Intel Mac who gets "this app is not supported" does not come back.
+4. **The first version is `0.1.0`**, and the first *public* release waits on `app-updates`
+   (Sparkle in the bundle), so no one is stranded on a build that cannot update. Signed builds
+   for David and friends can come before it, as private betas installed by hand.
+5. **The cask: our own tap first.** Homebrew's main cask repository takes apps with a following
+   (stars, users); until then `brew install --cask xd4v/oyez/oyez` from a `homebrew-oyez` repo.
+   Whose: `xd4v`, or the GitHub organization still open in §2? Moving it later is one redirect,
+   but the install line people copy changes. The cask says `auto_updates true` (M6.2).
+
+## David's part, once (only the account holder can)
+
+1. **The Developer ID Application certificate**: developer.apple.com › Certificates › `+` ›
+   Developer ID Application (the G2 sub-authority). It asks for a signing request: Keychain
+   Access › Certificate Assistant › Request a Certificate From a Certificate Authority, saved to
+   disk. Download the `.cer` and double-click it into the login keychain. Then export it with its
+   key as a `.p12` into 1Password: lose that key and you must make a new certificate.
+2. **Apple's intermediate certificate** "Developer ID - G2" from apple.com/certificateauthority,
+   double-clicked into the keychain (Xcode would install it; the Command Line Tools do not).
+   `security find-identity -v -p codesigning` then lists
+   `Developer ID Application: <the SASU's name> (<team ID>)`.
+3. **An App Store Connect API key** for notarization: appstoreconnect.apple.com › Users and
+   Access › Integrations › Team Keys, role Developer. Download the `.p8` (once only), note its
+   Key ID and Issuer ID, then run `xcrun notarytool store-credentials oyez --key <p8> --key-id
+   <id> --issuer <issuer>`, and keep the `.p8` in 1Password.
+
+## Done when
+
+A DMG from `cargo xtask release` opens with a double-click on a Mac that has never seen oyez
+(a fresh user account, downloaded through a browser so it is quarantined): no warning beyond
+macOS's "downloaded from the Internet" prompt, notifications ask once and keep their answer
+across an update, the `oyez` inside runs agents' hooks, and `spctl --assess --type open
+--context context:primary-signature` accepts the DMG. The same on Intel (Rosetta here). Then
+`brew install --cask` installs it from the tap.
+
+## To know
+
+- The `oyez` command inside the bundle is signed with it; a symlink to it (`/usr/local/bin`)
+  keeps working across updates because the path inside the bundle does not change.
+- Hardened runtime strips `DYLD_*` variables from oyez itself, not from what its panes start:
+  shells and agents run as before. To check, not assume: panes, hooks, notifications and the
+  socket under the signed build, before calling it done.
+- Settings' connected agents point at the `oyez` of the build that connected them; the first
+  signed install asks to reconnect once, as the development bundle does (`dev-bundle.md`).
