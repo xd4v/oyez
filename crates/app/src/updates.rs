@@ -108,11 +108,31 @@ pub fn start(cx: &mut App) {
         let mut wait = core::CHECK_AFTER_LAUNCH;
         loop {
             cx.background_executor().timer(wait).await;
-            cx.update(|cx| check(false, cx));
+            // Settings › General's switch, as it stands at each check: off, only asking checks.
+            cx.update(|cx| {
+                if crate::prefs::general(cx).check_updates {
+                    check(false, cx);
+                }
+            });
             wait = core::CHECK_EVERY;
         }
     })
     .detach();
+}
+
+/// Checks now, as Check for updates does: Settings › General's *check now*.
+pub fn check_now(cx: &mut App) {
+    check(true, cx);
+}
+
+/// How this copy came, once looked at: Settings › General says how it updates.
+pub fn came(cx: &App) -> Option<Installed> {
+    cx.try_global::<State>().and_then(|state| state.came)
+}
+
+/// The version running, as Settings › General says it.
+pub fn running() -> &'static str {
+    RUNNING
 }
 
 /// Whether this is a release, the only build that checks on its own.

@@ -302,21 +302,23 @@ fn main() {
             // never makes one behind your back: with none there, the first run asks.
             let mut notes: Vec<String> =
                 limit_note.into_iter().chain(carried_note).chain(shell_note).chain(socket_note).collect();
-            let (remembered, known, boards, agents) = match loaded {
+            let (remembered, known, boards, agents, general) = match loaded {
                 Some(Ok(settings)) => (
                     settings.current().map(std::path::PathBuf::from),
                     settings.vaults,
                     settings.boards,
                     settings.agents,
+                    settings.general,
                 ),
                 Some(Err(e)) => {
                     notes.push(format!("this Mac's oyez settings are unreadable: {e}"));
-                    (None, Vec::new(), Default::default(), Default::default())
+                    (None, Vec::new(), Default::default(), Default::default(), Default::default())
                 }
-                None => (None, Vec::new(), Default::default(), Default::default()),
+                None => (None, Vec::new(), Default::default(), Default::default(), Default::default()),
             };
             prefs::know(boards, settings_file.clone(), cx);
             prefs::know_agents(agents, cx);
+            prefs::know_general(general, cx);
             let overridden = std::env::var("OYEZ_VAULT").ok().filter(|vault| !vault.is_empty());
             let vault = settings::locate_vault(overridden.as_deref(), remembered.as_deref(), home.as_deref());
             // Each vault's `.atelier/`, brought over before its spaces and windows are read.

@@ -17,7 +17,9 @@ Settings › General's switch (both wait on a drawing). A copy without the check
 **Built (13 December 2026):** `core::updates` (the feed read, versions, the words, the fetch,
 Homebrew's upgrade, the keys) and `app/src/updates.rs` (the signature by the Security framework,
 the daily check of a release, **Check for updates** in the app menu and the palette, the status
-bar's line and *update*). Until restart is built, an update Homebrew installed says
+bar's line and *update*), and Settings › General (`oyez-settings-general`: the switch, kept in
+`settings.json` as `general.check_updates`, and the version with *check now* and how this copy
+updates). Until restart is built, an update Homebrew installed says
 `oyez 0.4 installed, from your next launch`; one Homebrew had not yet says
 `Homebrew has no oyez 0.4 yet: try again later`, read from the bundle's `Info.plist` on disk.
 - **Task:** `oyez/app-updates` (M6.2).
