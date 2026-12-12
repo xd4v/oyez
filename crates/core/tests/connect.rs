@@ -549,3 +549,27 @@ fn the_profiles_offered_are_each_folder_and_an_installed_agent_s_default_in_harn
         ]
     );
 }
+
+/// Your login shell, asked for its PATH, never touches the terminal oyez runs in: an interactive
+/// zsh takes it over (and your prompt draws on it), stopping `oyez welcome` as it reads keys.
+#[test]
+fn the_login_shell_asked_for_path_has_no_terminal_of_yours() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new();
+    let shell = dir.0.join("shell");
+    let mark = connect::PATH_MARK;
+    fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\ngroup=$(ps -o pgid= -p $$ | tr -d ' ')\n\
+             if (: </dev/tty) 2>/dev/null; then tty=yes; else tty=none; fi\n\
+             printf '%s%s %s %s%s' {mark} \"$group\" \"$$\" \"$tty\" {mark}\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+    let said = connect::login_path(&shell);
+    let [group, pid, tty] = said.split(' ').collect::<Vec<_>>()[..] else { panic!("the shell said {said:?}") };
+    assert_eq!(group, pid, "a session of its own: {said}");
+    assert_eq!(tty, "none", "no terminal to take: {said}");
+}
