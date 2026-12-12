@@ -80,34 +80,6 @@ pub enum Seen {
     Autowrap(bool),
 }
 
-/// Standard base64, padded or not; `None` when it is not base64.
-pub fn base64(text: &[u8]) -> Option<Vec<u8>> {
-    let text = text.strip_suffix(b"==").or_else(|| text.strip_suffix(b"=")).unwrap_or(text);
-    if text.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(text.len() / 4 * 3 + 2);
-    let (mut bits, mut held) = (0u32, 0u32);
-    for &byte in text {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        bits = bits << 6 | u32::from(value);
-        held += 6;
-        if held >= 8 {
-            held -= 8;
-            out.push((bits >> held) as u8);
-            bits &= (1 << held) - 1;
-        }
-    }
-    Some(out)
-}
-
 /// The colours a placeholder cell carries: its placement (24 bits) as its foreground, its row as
 /// its underline colour.
 pub fn marker(placement: u32, row: u32) -> ([u8; 3], [u8; 3]) {
@@ -597,7 +569,7 @@ impl Filter {
         command.too_big = self.too_big;
         command.payload = match self.too_big {
             true => Vec::new(),
-            false => base64(&self.upload).unwrap_or_default(),
+            false => oyez_core::base64::decode(&self.upload).unwrap_or_default(),
         };
         self.upload = Vec::new();
         Some(command)
@@ -671,17 +643,6 @@ mod tests {
 
     fn whole(input: &[u8]) -> (Vec<u8>, Vec<(usize, Seen)>) {
         filtered(input, &[])
-    }
-
-    #[test]
-    fn base64_reads_padded_and_unpadded_text_and_refuses_the_rest() {
-        assert_eq!(base64(b"aGVsbG8="), Some(b"hello".to_vec()));
-        assert_eq!(base64(b"aGVsbG8"), Some(b"hello".to_vec()));
-        assert_eq!(base64(b"aGk="), Some(b"hi".to_vec()));
-        assert_eq!(base64(b"+/+/"), Some(vec![0xfb, 0xff, 0xbf]));
-        assert_eq!(base64(b""), Some(Vec::new()));
-        assert_eq!(base64(b"aGk*"), None, "not base64");
-        assert_eq!(base64(b"a"), None, "one character is no byte");
     }
 
     #[test]

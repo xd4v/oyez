@@ -6,6 +6,7 @@ pub mod agents;
 pub mod autocommit;
 pub mod avatars;
 pub mod banner;
+pub mod base64;
 pub mod blocks;
 pub mod board;
 pub mod board_view;
