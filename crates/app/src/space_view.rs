@@ -640,18 +640,19 @@ impl SpaceView {
     }
 
     /// A note (from the diff, a hook's output, `oyez send`) typed into the agent's pane and sent, as
-    /// you would type it: the name of the agent's tab, or `None` with no agent in the space.
-    fn send_to_agent(&mut self, note: &str, cx: &mut Context<Self>) -> Option<SharedString> {
+    /// you would type it: the name of the agent's tab and its pane, or `None` with no agent in the
+    /// space.
+    fn send_to_agent(&mut self, note: &str, cx: &mut Context<Self>) -> Option<(SharedString, PaneId)> {
         let pane = self.agent_pane(cx)?;
         let terminal = self.panes.get(&pane)?;
         terminal.update(cx, |terminal, _| terminal.send_message(note));
-        Some(self.face(pane, cx).map_or_else(|| format!("pane {}", pane.0).into(), |face| face.label))
+        Some((self.face(pane, cx).map_or_else(|| format!("pane {}", pane.0).into(), |face| face.label), pane))
     }
 
-    /// A message for the space's agent, from `oyez send`: who got it, or why nobody did.
+    /// A message for the space's agent, from `oyez send`: who got it and where, or why nobody did.
     pub fn send_for(&mut self, text: &str, cx: &mut Context<Self>) -> Response {
         match self.send_to_agent(text, cx) {
-            Some(agent) => Ok(Reply::Said { text: format!("sent to {agent}") }),
+            Some((agent, pane)) => Ok(Reply::Sent { agent: agent.to_string(), pane }),
             None => {
                 let task = self.task.as_ref().map_or_else(String::new, |task| format!(" of `{task}`"));
                 Err(Refusal::failed(format!("no agent in the space{task}: start one in a pane, then again")))

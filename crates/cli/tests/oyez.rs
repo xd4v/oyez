@@ -635,11 +635,12 @@ fn send(env: &[(&str, &str)], args: &[&str]) -> (i32, String, String) {
 fn send_types_into_its_task_s_agent_or_fails_saying_why() {
     use oyez_core::protocol::{Refusal, Reply, Request};
     use oyez_core::socket;
+    use oyez_core::space::PaneId;
     use oyez_core::task::TaskId;
 
     let (code, _, err) = send(&[], &["/quality-check"]);
     assert_eq!(code, 1, "outside a task, nothing to send to");
-    assert!(err.contains("task's pane or hook"), "{err}");
+    assert!(err.contains("task's pane or hook") && err.contains("TASK_ID="), "and what to do: {err}");
 
     let dir = socket_dir("send");
     let path = dir.join("oyez.sock");
@@ -659,8 +660,15 @@ fn send_types_into_its_task_s_agent_or_fails_saying_why() {
     let listener = socket::listen(&path).unwrap();
     let app = std::thread::spawn(move || {
         let mut heard = Vec::new();
-        let answers =
-            [Ok(Reply::Said { text: "sent to Claude Code".into() }), Err(Refusal::failed("no agent in fix-auth"))];
+        let sent = || Ok(Reply::Sent { agent: "Claude Code".into(), pane: PaneId(3) });
+        let answers = [
+            sent(),
+            sent(),
+            // An app before it says its words alone.
+            Ok(Reply::Said { text: "sent to Claude Code".into() }),
+            Ok(Reply::Said { text: "sent to Claude Code".into() }),
+            Err(Refusal::failed("no agent in fix-auth")),
+        ];
         for answer in answers {
             let mut stream = listener.accept().unwrap();
             heard.push(socket::read_request(&mut stream).unwrap());
@@ -669,7 +677,15 @@ fn send_types_into_its_task_s_agent_or_fails_saying_why() {
         heard
     });
     let (code, out, err) = send(&env, &["/quality-check", "and add your report"]);
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""), "sent, nothing to say");
+    let said = "sent to Claude Code in fix-auth \u{b7} pane 3\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (0, said, ""), "sent, and to whom");
+    let (code, out, _) = send(&env, &["--json", "hello"]);
+    let json = "{\"sent\":true,\"agent\":\"Claude Code\",\"task\":\"fix-auth\",\"pane\":3}\n";
+    assert_eq!((code, out.as_str()), (0, json));
+    let (code, out, _) = send(&env, &["hello"]);
+    assert_eq!((code, out.as_str()), (0, "sent to Claude Code in fix-auth\n"), "what an older app knew");
+    let (code, out, _) = send(&env, &["--json", "hello"]);
+    assert_eq!((code, out.as_str()), (0, "{\"sent\":true,\"task\":\"fix-auth\"}\n"), "what an older app knew");
     let (code, _, err) = send(&env, &["hello"]);
     assert_eq!(code, 1, "a hook that could not send fails");
     assert!(err.contains("no agent in fix-auth"), "{err}");
