@@ -135,6 +135,31 @@ what it does; then what you could not try.
 ## Open questions
 ````
 
+## Proposed: the welcome in the first task's shell (drawn, waiting on David)
+
+David, 12 December 2026, after trying it: "I'd run something in the terminal like oyez setup with
+the oyez banner and asking what agent they want to set up." Drawn: `oyez-set-up-welcome`.
+
+- **What:** the first task's first shell runs one command at its first prompt (as a new task's runs
+  `oyez setup`, through `OYEZ_FIRST_PROMPT`): the banner (`brand/oyez/assets/Terminal/`, 80
+  columns, 40 in a narrower pane), the two lines under it, then which agent to connect: each
+  profile found (`connect::profiles`), its version, connected ones said, those not found said.
+  A number connects it as Settings › Agents does (its hooks, oyez's MCP server, backed up first,
+  undone exactly), then `Now type claude, and say go.` `n` leaves it, the status bar still saying
+  `connect an agent first · connect`.
+- **Its name, proposed:** `oyez connect`, a command of its own (connect an agent from a terminal,
+  as Settings › Agents does: one sentence, and useful outside the first run too); the banner on top
+  only when it greets, in the first task.
+- **Calls it needs:**
+  1. **The banner outside `--help`.** `positioning.md` §8 says only on `--help`, nothing else in the
+     command branded. This makes the first run's welcome the second place. Proposed: yes, there
+     only (the medium volume: printed when someone arrives, never on everyday output).
+  2. **It does not start the agent.** Picking Claude Code connects it; you type `claude`. Starting
+     it for you would bring back a retired line ("the app starting an agent, telling it its task",
+     §3, positioning §5). Proposed: keep it so.
+  3. **Connecting from a terminal touches your agent's config**: the number typed is the yes, the
+     same merge, backup and exact undo as Settings.
+
 ## Calls (the task's open questions, with what is drawn)
 
 - **Joining a team:** Start fresh only. A cloned vault has its files; what a new member needs

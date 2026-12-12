@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oyez · set up oyez, the welcome in its shell</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+body{margin:0;background:var(--ground);font-family:'JetBrains Mono',ui-monospace,monospace;-webkit-font-smoothing:antialiased}
+a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
+@keyframes blink{50%{opacity:0}}
+.dot{width:6px;height:6px;border-radius:50%;flex:none;display:inline-block}
+.idle{box-shadow:inset 0 0 0 1px var(--idle-ring)}
+.caret{display:inline-block;width:7px;height:14px;vertical-align:-2px;animation:blink 1.1s steps(1) infinite}
+.term{margin:0;padding:16px;font:inherit;font-size:12px;line-height:1.7;color:var(--text);white-space:pre-wrap;overflow:auto}
+.m{color:var(--text-secondary)}
+.v{color:var(--automation)}
+.ban{line-height:1;letter-spacing:0;font-variant-ligatures:none}
+.tl{width:12px;height:12px;border-radius:50%;display:inline-block}.ic{all:unset;cursor:pointer;display:inline-flex;width:28px;height:28px;align-items:center;justify-content:center;border-radius:4px;color:var(--text-secondary)}.ic:hover{background:var(--hover);color:var(--text)}
+.pane{display:flex;flex-direction:column;background:var(--ground);min-height:0;min-width:0}
+.tabs{display:flex;align-items:stretch;height:34px;flex:none;background:var(--strip);border-bottom:1px solid var(--hairline);font-size:12px;color:var(--text-secondary)}
+.tab{display:flex;align-items:center;gap:8px;padding:0 14px;border-right:1px solid var(--hairline);position:relative;white-space:nowrap}
+.tab.on{color:var(--text);background:var(--ground)}.tab.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:var(--ground)}
+.tabs .r{margin-left:auto;display:flex;align-items:center;gap:16px;padding:0 6px 0 16px}
+.md{padding:20px 24px;font-size:14px;line-height:1.6;overflow:auto;flex:1 1 0;min-height:0}
+.md .fm{font-size:12px;color:var(--text-secondary);margin-bottom:16px;display:flex;gap:16px;flex-wrap:wrap}
+.md h2{margin:24px 0 8px;font-size:14px;font-weight:600}
+.md h2:first-of-type{margin-top:0}
+.md h3{margin:16px 0 4px;font-size:14px;font-weight:600;color:var(--text-secondary)}
+.md p{margin:0 0 10px;max-width:62ch}
+.md ol,.md ul{margin:0 0 10px;padding-left:22px;max-width:62ch}
+.md li{margin:2px 0}
+.md code{font:inherit;background:var(--code);border-radius:2px;padding:0 2px}
+.md strong{font-weight:600;color:var(--text)}
+.md pre{margin:0 0 10px 16px;font:inherit;font-size:12px;color:var(--syntax-value)}
+@media (prefers-reduced-motion:reduce){.caret{animation:none}}
+</style>
+</head>
+<body>
+<div style="height: 900px; display: flex; flex-direction: column; background: var(--ground); color: var(--text); font-size: 14px; line-height: 1.5">
+<header style="height: 40px; flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 16px; padding: 0 12px 0 20px; border-bottom: 1px solid var(--hairline); font-size: 12px"><span aria-hidden="true" style="display: flex; gap: 8px"><span class="tl" style="background: #ff5f57"></span><span class="tl" style="background: #febc2e"></span><span class="tl" style="background: #28c840"></span></span><span style="width: 4px"></span><span style="display: flex; gap: 4px"><button type="button" class="ic" aria-label="Hide sidebar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"></rect><path d="M6 2.5v11"></path></svg></button><button type="button" class="ic" aria-label="New task"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg></button></span><span style="display: flex; gap: 12px; margin-left: 4px"><a href="oyez-empty-first-run.html" style="color: var(--text-secondary)">tasks</a><span aria-hidden="true" style="color: var(--quiet)">/</span><span>Set up oyez</span></span></header>
+<div style="flex: 1; display: flex; flex-wrap: wrap; min-height: 0">
+
+<aside style="flex: 1 1 200px; box-sizing: border-box; border-right: 1px solid var(--hairline); display: flex; flex-direction: column; position: relative">
+<div class="vault" style="position: relative; padding: 12px 16px 0"><button type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Vault: oyez. Switch or add a vault" style="all: unset; cursor: pointer; box-sizing: border-box; display: inline-flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; font-size: 12px; color: var(--text-secondary)">oyez<svg width="8" height="8" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6l5 5 5-5"></path></svg></button></div>
+<nav style="flex: 1; padding: 8px 16px 20px; display: flex; flex-direction: column">
+<a href="#" style="display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; background: var(--selected); color: var(--text)">tasks</a>
+</nav>
+<div style="border-top: 1px solid var(--hairline); padding: 3px 16px; display: flex"><button type="button" class="ic" aria-label="Menu" aria-haspopup="menu" aria-expanded="false" style="color: var(--text-secondary)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7"></path><circle cx="10.5" cy="5" r="1.5"></circle><circle cx="5.5" cy="11" r="1.5"></circle></svg></button></div>
+</aside>
+
+<div style="flex: 999 1 560px; min-width: 0; min-height: 0; display: flex; flex-direction: column">
+<div style="flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 1px; background: var(--hairline); min-height: 0">
+
+<section class="pane">
+<div class="tabs" role="tablist"><span class="tab on" role="tab" aria-selected="true">zsh</span></div>
+<pre class="term draft" data-draft="the first task's welcome: the banner, then which agent to connect" style="flex: 1; min-height: 0; white-space: pre"><div class="ban">████████████████████████████████████████████████████████████████████████████████
+█████████▀▀      ▀▀███     ████▀    ███             █              █████████████
+███████▀            ▀██▄    ██     ████             █              █████████████
+██████▀    ▄████▄    ▀██▄        ▄█████    █████████████████      ▄█████████████
+██████    ████████    ███▄      ▄██████           ████████▀     ▄███████████████
+██████    ████████    █████    ▄███████           ██████▀     ▄█████████████████
+██████▄    ▀████▀    ▄█████    ████████    ███████████▀     ▄█████████▀▀████████
+███████▄            ▄██████    ████████             █              ██    ▀██████
+█████████▄▄      ▄▄████████    ████████             █              ██▄   ███████
+████████████████████████████████████████████████████████████████████████████████</div>
+<span style="font-weight: 600">NEVER LEAVE AN AGENT WAITING.</span>                                             <span class="m">0.1.0</span>
+Your agents work. You decide.
+
+<span class="v">▍</span> <span class="m">Which agent sets this vault up? Connected, its dot follows it</span>
+<span class="v">▍</span> <span class="m">everywhere, and it gets oyez's tools to write your boards.</span>
+<span class="v">▍</span>   1  Claude Code  <span class="m">~/.claude            claude · 2.1.4</span>
+<span class="v">▍</span>   2  Claude Code  <span class="m">~/.claude-personal   claude · 2.1.4</span>
+<span class="v">▍</span>   3  pi           <span class="m">~/.pi/agent          pi · 0.84.2</span>
+<span class="v">▍</span>      <span class="m">Codex        not found on your PATH</span>
+<span class="v">▍</span> <span class="m">1, 2 or 3 · n not now</span>
+<span style="color: var(--you)">›</span> 1
+<span class="v">▍</span> <span class="m">Claude Code, ~/.claude: its hooks into settings.json, oyez as its MCP</span>
+<span class="v">▍</span> <span class="m">server; backed up first, and Settings › Agents takes them out exactly.</span>
+<span class="v">▍</span> <span class="m">✓ connected</span>
+<span class="v">▍</span> Now type <span style="color: var(--text)">claude</span>, and say <span style="color: var(--text)">go</span>.
+
+<span class="m">~/oyez/work/tasks/set-up-oyez</span> $ <span class="caret" style="background: var(--you)"></span></pre>
+</section>
+
+<section class="pane">
+<div class="tabs" role="tablist"><span class="tab on" role="tab" aria-selected="true">set-up-oyez.md</span><span class="r"><button type="button" class="ic" aria-label="Edit" style="width: 24px; height: 24px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"></path><path d="M9 4l3 3"></path></svg></button></span></div>
+<div class="md">
+<div class="fm"><span>status: todo</span><span>created: 2026-12-12</span></div>
+<h2>Spec</h2>
+<p>Fit this vault to your repos and the way you work. Your agent asks you a few questions, writes the vault's files, tries each setup command, and moves this task to review with what it wrote. You read it, and move it on. Rather do it by hand? This is the checklist.</p>
+<p><strong>To start:</strong> connect your agent in Settings › Agents (⌘,), then type <code>claude</code>, <code>codex</code> or <code>pi</code> in the pane beside this one and say <code>go</code>.</p>
+<h3>oyez in five lines</h3>
+<ul>
+<li>A board is a folder in <code>boards/</code>; a task is a markdown file in it, in the column its <code>status:</code> names.</li>
+<li>Opening a task makes a copy of each of its repos on <code>task/&lt;id&gt;</code> and opens its space, terminal panes in that copy.</li>
+<li>An agent works in a pane where the person sees it; its dot says working, or waiting on them.</li>
+<li>The agent keeps its task's status true; the person decides when the work is done.</li>
+<li>Three files, all optional, fit oyez to how someone works: below.</li>
+</ul>
+<h3>Ask, one question at a time</h3>
+<p>Read what answers itself first (each repo's README, its package files, its CI); ask the rest.</p>
+<ol>
+<li>Which repos the work happens in, and where each is checked out on this Mac.</li>
+<li>How finished work lands: a pull request, a merge into main, or neither.</li>
+<li>What must pass before it does: tests, a lint, a build.</li>
+<li>Whether work stops in review for the person to read before it lands.</li>
+<li>Which boards: one per project or side of their life, or one for everything.</li>
+</ol>
+<h3>Write, in this vault only ($OYEZ_VAULT)</h3>
+<p><strong>Boards:</strong> <code>oyez board new &lt;name&gt; --columns todo,ongoing,review,done</code>. <code>tasks</code> is there already, holding this task.</p>
+<p><strong>board.yml</strong>, in each board's folder: its columns, and the hooks that run when a task lands in one, in its copy of each repo, in order. The first that fails stops the rest and takes the task back where it came from.</p>
+</div>
+</section>
+
+</div>
+
+<footer style="display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; padding: 8px 16px; border-top: 1px solid var(--hairline); font-size: 12px; min-height: 18px">
+<span></span>
+<span style="margin-left: auto; color: var(--text-secondary)">2m</span>
+</footer>
+</div>
+
+</div>
+</div>
+</body>
+</html>
