@@ -31,21 +31,6 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --locked
-      - name: terminal budgets
-        run: cargo test --release --locked -p oyez-terminal --test budget -- --ignored --nocapture --test-threads 1
-        env:
-          OYEZ_BUDGET_FACTOR: "2"
-      - name: board budget
-        # A 1,000-task board, drawn with the real text system: scrolling and an edited file.
-        run: cargo test --profile budget --locked -p oyez-app a_thousand -- --ignored --nocapture
-        env:
-          OYEZ_BUDGET_FACTOR: "2"
-      - name: file reader budget
-        # An 8 MB file opened at its middle, drawn with the real text system.
-        run: cargo test --profile budget --locked -p oyez-app a_large_file -- --ignored --nocapture
-        env:
-          OYEZ_BUDGET_FACTOR: "2"
-      - name: vault load budget
-        run: cargo test --release --locked -p oyez-core --test vault_budget -- --ignored --nocapture
-        env:
-          OYEZ_BUDGET_FACTOR: "2"
+      # The terminal, the board, the file reader and the vault load, each timed against its budget
+      # (listed in xtask's check.rs, which a release's review runs too).
+      - run: cargo xtask check --budgets

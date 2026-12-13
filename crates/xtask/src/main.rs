@@ -7,7 +7,7 @@
 //! last the site's notes page and signed update feed; `--feed`, those two alone, for a release out;
 //! `--samples`, one of each file this version writes, kept for every later one to read; `--new
 //! [minor|patch]`, the next release's card on the `releases` board (`docs/RELEASING.md`).
-//! `cargo xtask check [--all | --since <ref>]`: before a commit, formatting, clippy and the tests
+//! `cargo xtask check [--all | --since <ref> | --budgets]`: before a commit, formatting, clippy and the tests
 //! of what changed; `--since <ref>`, what a branch changed since it left `<ref>` too (a task signed
 //! off, all committed); `--all`, before a push, every test and a build (`xtask::check`).
 //! `cargo xtask mockups`: the mockups served on this Mac with the comment tool (`xtask::mockups`).
@@ -33,6 +33,7 @@ fn main() -> ExitCode {
         ["check"] => return said(run_check(false, None)),
         ["check", "--all"] => return said(run_check(true, None)),
         ["check", "--since", base] => return said(run_check(false, Some(base))),
+        ["check", "--budgets"] => return said(run_budgets()),
         ["install"] => return said(install()),
         ["release"] => return said(make_release(Publish::No)),
         ["release", "--publish"] => return said(make_release(Publish::Asking)),
@@ -587,6 +588,30 @@ fn run_check(all: bool, since: Option<&str>) -> Result<(), String> {
         let mut args = vec!["test", "--locked"];
         args.extend(run.args.iter().map(String::as_str));
         step(&format!("test {}", run.args.join(" ")), &args)?;
+    }
+    Ok(())
+}
+
+/// `cargo xtask check --budgets`: each budget test, in optimized code, given room for the work
+/// around it (`check::BUDGET_FACTOR`).
+fn run_budgets() -> Result<(), String> {
+    let root = root()?;
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    for (label, args) in check::BUDGETS {
+        println!("check: {label}");
+        let started = Instant::now();
+        let ran = Command::new(&cargo)
+            .current_dir(&root)
+            .arg("test")
+            .args(args)
+            .env("OYEZ_BUDGET_FACTOR", check::BUDGET_FACTOR)
+            .status()
+            .map_err(|e| format!("cargo: {e}"))?;
+        let took = started.elapsed().as_secs_f32();
+        if !ran.success() {
+            return Err(format!("{label} failed, {took:.1}s"));
+        }
+        println!("check: {label}: ok, {took:.1}s");
     }
     Ok(())
 }
