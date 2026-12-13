@@ -7,18 +7,21 @@
 <link rel="stylesheet" href="tokens.css">
 <style>
 body{margin:0;background:var(--ground);font-family:'JetBrains Mono',ui-monospace,monospace;-webkit-font-smoothing:antialiased}
+a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
 @keyframes breathe{0%,100%{opacity:.3}50%{opacity:1}}
 .dot{width:6px;height:6px;border-radius:50%;flex:none;display:inline-block}
 .thinking{background:var(--agent);animation:breathe 2.4s ease-in-out infinite}
-.term{margin:0;padding:16px;font:inherit;font-size:12px;line-height:1.7;color:var(--text);white-space:pre;overflow:visible}
+.waiting{background:var(--you)}
+.term{margin:0;padding:16px;font:inherit;font-size:12px;line-height:1.7;color:var(--text);white-space:pre;overflow:hidden}
 .m{color:var(--text-secondary)}
 .tabs{display:flex;align-items:stretch;height:34px;flex:none;background:var(--strip);border-bottom:1px solid var(--hairline);font-size:12px;color:var(--text-secondary)}
 .tab{all:unset;display:flex;align-items:center;gap:8px;padding:0 14px;border-right:1px solid var(--hairline);position:relative;white-space:nowrap;color:var(--text);background:var(--ground)}
 .tab::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:var(--ground)}
-.pane{overflow:hidden;display:flex;flex-direction:column;background:var(--ground);border:1px solid var(--hairline)}
-.hold{position:relative;display:inline-block;text-decoration:underline 1px var(--you);text-underline-offset:4px;cursor:pointer}
-.tip{position:absolute;z-index:6;display:inline-flex;align-items:center;white-space:nowrap;padding:4px 8px;background:var(--hover);border:1px solid var(--border);border-radius:4px;box-shadow:0 8px 24px rgba(0,0,0,.4);font-size:12px;line-height:18px;color:var(--text-secondary);pointer-events:none}.tip b{font-weight:var(--regular);color:var(--text)}
-.below{top:calc(100% + 6px);left:0}.above{bottom:calc(100% + 6px);left:0}
+.window{width:1040px;display:flex;flex-direction:column;background:var(--ground);border:1px solid var(--hairline);color:var(--text);font-size:14px;line-height:1.5}
+.hold{text-decoration:underline 1px var(--you);text-underline-offset:4px;cursor:pointer}
+.bar{display:flex;align-items:center;gap:4px 16px;padding:8px 16px;border-top:1px solid var(--hairline);font-size:12px;white-space:nowrap}
+.right{margin-left:auto;min-width:0;display:inline-flex;gap:16px;color:var(--text-secondary)}
+.goes{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary)}.goes b{font-weight:var(--regular);color:var(--text)}
 .cap{margin:0 0 8px;color:var(--text-secondary)}
 .lg td{padding:10px 24px 10px 0;border-bottom:1px solid var(--hairline);vertical-align:top}
 @media (prefers-reduced-motion:reduce){.thinking{animation:none}}
@@ -27,49 +30,54 @@ body{margin:0;background:var(--ground);font-family:'JetBrains Mono',ui-monospace
 <body>
 <div style="min-height: 900px; box-sizing: border-box; padding: 48px; background: var(--ground); color: var(--text-secondary); font-size: 12px; line-height: 1.6">
 <p style="margin: 0 0 4px; font-size: 14px; color: var(--text)">where a link goes</p>
-<p style="margin: 0 0 32px; max-width: 640px">A link a program prints can say one thing and go to another. While ⌘ is held over a web link whose words are not its address, the address shows below it, before the click.</p>
+<p style="margin: 0 0 32px; max-width: 640px">While ⌘ is held over a link, the status bar says what a click opens, in place of the branch. The agents line stays.</p>
 
-<p class="cap">⌘ held over words that are not the address</p>
-<section class="pane" style="width: 880px; margin-bottom: 32px">
+<p class="cap">⌘ held over a link a program printed</p>
+<div class="window" style="margin-bottom: 40px">
 <div class="tabs"><span class="tab"><span class="dot thinking"></span>Claude Opus 5.5 high</span><span style="margin-left: auto; padding: 0 16px; display: flex; align-items: center">thinking</span></div>
 <pre class="term"><span class="m">read</span>   src/term/grid.rs
 <span class="m">fetch</span>  alacritty changelog
 
-The scroll region bug was fixed upstream, see the <span class="hold">release notes<span role="tooltip" class="tip below draft" data-draft="the address, below the link: its host in the primary tone">https://<b>github.com</b>/alacritty/alacritty/releases/tag/v0.15.0</span></span>.
+The scroll region bug was fixed upstream, see the <span class="hold">release notes</span>.
 Bumping alacritty_terminal to 0.26 picks it up.
 
-
 <span class="m">edit</span>   Cargo.toml  <span class="m">+1 −1</span></pre>
-</section>
-
-<div style="display: grid; grid-template-columns: repeat(2, 424px); gap: 32px; margin-bottom: 40px">
-<div>
-<p class="cap">words that are the address: the underline alone</p>
-<section class="pane">
-<div class="tabs"><span class="tab">zsh</span></div>
-<pre class="term"><span class="m">$</span> gh pr view 412 --web
-Opening <span class="hold">github.com/xd4v/oyez/pull/412</span>
-
-</pre>
-</section>
-</div>
-<div>
-<p class="cap">no room below: above; cut at the pane's edge</p>
-<section class="pane">
-<div class="tabs"><span class="tab">zsh</span></div>
-<pre class="term"><span class="m">$</span> cargo deny check
-error: <span class="hold">RUSTSEC-2026-0142<span role="tooltip" class="tip above draft" data-draft="the address, above the link when there is no room below">https://<b>rustsec.org</b>/advisories/RUSTSEC-202…</span></span> in idna</pre>
-</section>
-</div>
+<footer class="bar">
+<span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span>
+<span aria-hidden="true" style="color: var(--quiet)">·</span>
+<a href="#" style="display: inline-flex; align-items: center; gap: 8px"><span class="dot waiting"></span>1 waiting on you</a>
+<span class="goes draft" data-draft="what a click opens, in place of the branch while ⌘ is held over a link">open https://<b>github.com</b>/alacritty/alacritty/releases/tag/v0.15.0</span>
+</footer>
 </div>
 
-<table class="lg" style="border-collapse: collapse; width: 100%; max-width: 900px">
-<tr><td style="color: var(--text); width: 8ch">when</td><td>⌘ is held over a link a program printed (OSC 8) that goes to the web, and its words are not its address (its scheme and a last <span style="color: var(--text)">/</span> aside)</td></tr>
-<tr><td style="color: var(--text); width: 8ch">then</td><td>at once, with the underline: the address, its host in the primary tone, the rest secondary, so the place it goes reads first</td></tr>
-<tr><td style="color: var(--text); width: 8ch">hides</td><td>with the underline: ⌘ let go, the pointer off the link, the click</td></tr>
-<tr><td style="color: var(--text); width: 8ch">never</td><td>for an address you can read on screen, a file (the reader or Finder says which), or what does not open</td></tr>
-<tr><td style="color: var(--text); width: 8ch">words</td><td>the address as the program printed it, nothing else; cut at its end with … when wider than the pane, so its host stays</td></tr>
-<tr><td style="color: var(--text); width: 8ch">where</td><td>below the link, its left edge on the link's first character; above it when there is no room; the shortcut hint's tip (oyez-tip-rules), no new style</td></tr>
+<p class="cap">the status bar, by what the link opens</p>
+<div style="width: 1040px; display: flex; flex-direction: column; gap: 12px; margin-bottom: 40px">
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="right"><span>task/bump-alacritty</span><span>1 ahead of main</span></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">no ⌘, or ⌘ over nothing to open: the branch, as now</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">open <b>~/vault/work/oyez/bump-alacritty/oyez/src/term/grid.rs:42</b></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">a file (<span style="color: var(--text)">src/term/grid.rs:42</span> on screen): its whole path, so you know which copy</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">open <b>fix-auth</b></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">a task: its space</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">open <b>~/vault/work/oyez/bump-alacritty/oyez/crates/</b> in Finder</span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">a folder</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">show <b>/Applications/Calculator.app</b> in Finder</span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">an app or a package: selected, never run</p>
+
+<div class="window" style="width: 640px"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span aria-hidden="true" style="color: var(--quiet)">·</span><a href="#" style="display: inline-flex; align-items: center; gap: 8px"><span class="dot waiting"></span>1 waiting on you</a><span class="goes">open https://<b>rustsec.org</b>/advisories/RUSTSEC-2026-0142</span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">a narrow window: cut at its end, so the host stays</p>
+</div>
+
+<table class="lg" style="border-collapse: collapse; width: 100%; max-width: 1040px">
+<tr><td style="color: var(--text); width: 8ch">when</td><td>⌘ is held over anything a ⌘-click opens: in a terminal pane, a file's text or a markdown preview; a link a program printed (OSC 8) or one written out</td></tr>
+<tr><td style="color: var(--text); width: 8ch">then</td><td>at once, with the underline: the status bar's right says what a click opens, in place of the branch; the agents line on its left never moves</td></tr>
+<tr><td style="color: var(--text); width: 8ch">hides</td><td>with the underline: ⌘ let go, the pointer off the link, the click; the branch comes back</td></tr>
+<tr><td style="color: var(--text); width: 8ch">words</td><td><span style="color: var(--text)">open</span> and the address; <span style="color: var(--text)">open</span> and a file's or a folder's whole path, <span style="color: var(--text)">~</span> for home, its <span style="color: var(--text)">:line</span> kept; <span style="color: var(--text)">open</span> and a task's id; <span style="color: var(--text)">in Finder</span> after what opens there, <span style="color: var(--text)">show</span> for what is only selected</td></tr>
+<tr><td style="color: var(--text); width: 8ch">tone</td><td>the verb and <span style="color: var(--text)">in Finder</span> secondary, what opens primary; an address's host primary and the rest secondary, so the place it goes reads first</td></tr>
+<tr><td style="color: var(--text); width: 8ch">cut</td><td>at its end with … when it does not fit beside the agents line</td></tr>
 </table>
 </div>
 </body>

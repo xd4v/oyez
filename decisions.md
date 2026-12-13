@@ -685,7 +685,7 @@ Still to draw:
 13. **The task menu** (§6 Board, right-click), and the confirmation when deleting a task with live agents. The column menu is the pattern. Drawn: `oyez-task-menu`, `oyez-task-delete`, `oyez-task-delete-failed`; built (M2.7, `docs/plans/task-menu.md`), with a selected task on the board.
 14. **Tabs in a pane** (§6 Space): the strip with two or more tabs, each with its dot, name and close; the focused tab; a tab being dragged and where it would land. With one tab it stays the pane header of `oyez-space`.
 15. ~~**A task's PRs**~~: not needed (David, 4 December 2026): PRs are a done hook, never shown by oyez (§5, §11).
-17. **Where a link goes** (§6 Space, ⌘-click; security audit finding 4, `link-says-where-it-goes`): a web link a program prints whose words are not its address shows the address before the click. Drawn: `oyez-link-address`, the shortcut hint's tip below the link; waiting on David's call.
+17. **Where a link goes** (§6 Space, ⌘-click; security audit finding 4, `link-says-where-it-goes`): while ⌘ is held over a link, the status bar says what a click opens (`open https://...`, `open fix-auth`), in place of the branch. Drawn: `oyez-link-address`; waiting on David's call.
 
 ---
 
