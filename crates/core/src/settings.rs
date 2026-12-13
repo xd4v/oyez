@@ -365,6 +365,20 @@ pub fn locate_vault(override_root: Option<&str>, remembered: Option<&Path>, home
     }
 }
 
+/// The vault `oyez` works in: `flag` (`--vault`), else `OYEZ_VAULT`, else the one chosen at the
+/// app's first run, so `oyez` and the app agree, else `~/oyez`. Reads the environment and this
+/// Mac's settings.
+pub fn vault_root(flag: Option<&str>) -> Result<PathBuf, String> {
+    let env = std::env::var("OYEZ_VAULT").ok();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let remembered = home
+        .as_deref()
+        .and_then(|home| load(&file(home)).ok())
+        .and_then(|settings| settings.current().map(PathBuf::from));
+    locate_vault(flag.or(env.as_deref()), remembered.as_deref(), home.as_deref())
+        .ok_or_else(|| "cannot find your home folder: pass --vault <path>".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

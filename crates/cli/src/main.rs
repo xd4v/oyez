@@ -64,7 +64,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    match vault_root(cli.vault.as_deref()).and_then(|root| run(&root, cli)) {
+    match settings::vault_root(cli.vault.as_deref()).and_then(|root| run(&root, cli)) {
         Ok((out, failed)) => {
             print!("{out}");
             if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
@@ -79,7 +79,7 @@ fn main() -> ExitCode {
 /// `oyez mcp`: answers an agent's MCP messages on stdin and stdout until it hangs up. In a task's
 /// pane, that task is the one its tools act on when they name none.
 fn mcp(vault: Option<&str>) -> ExitCode {
-    let root = match vault_root(vault) {
+    let root = match settings::vault_root(vault) {
         Ok(root) => root,
         Err(message) => {
             eprintln!("oyez mcp: {message}");
@@ -423,7 +423,7 @@ fn exec(machine: &Machine, copy: &Copy, hook: &Hook) -> Ended {
 /// asked about here, and skipped where nothing can be asked. Fails when a command did.
 fn setup(vault: Option<&str>) -> Result<ExitCode, String> {
     use std::io::{BufRead, IsTerminal, Write};
-    let root = vault_root(vault)?;
+    let root = settings::vault_root(vault)?;
     let (machine, copies, mut trouble) = task_copies(&root)?;
     let trust = oyez_core::hook_trust::load(&root).unwrap_or_else(|e| {
         trouble.push(format!("the commands you trusted cannot be read ({e}): each is asked about"));
@@ -474,7 +474,7 @@ fn setup(vault: Option<&str>) -> Result<ExitCode, String> {
 /// copy of that repo gets it. Said as setup says what it runs.
 fn link(vault: Option<&str>, file: &str) -> Result<ExitCode, String> {
     use std::io::Write;
-    let root = vault_root(vault)?;
+    let root = settings::vault_root(vault)?;
     let (machine, copies, _) = task_copies(&root)?;
     let cwd = std::env::current_dir().map_err(|e| format!("cannot tell where this is: {e}"))?;
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -703,19 +703,6 @@ fn status(args: &[String]) {
         Ok(Err(refused)) => eprintln!("oyez status: {refused}"),
         Err(failed) => eprintln!("oyez status: {failed}"),
     }
-}
-
-/// `--vault`, else `OYEZ_VAULT`, else `~/oyez`.
-fn vault_root(flag: Option<&str>) -> Result<PathBuf, String> {
-    let env = std::env::var("OYEZ_VAULT").ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    // The vault chosen at the app's first run, so `oyez` and the app agree.
-    let remembered = home
-        .as_deref()
-        .and_then(|home| settings::load(&settings::file(home)).ok())
-        .and_then(|settings| settings.current().map(PathBuf::from));
-    settings::locate_vault(flag.or(env.as_deref()), remembered.as_deref(), home.as_deref())
-        .ok_or_else(|| "cannot find your home folder: pass --vault <path>".to_string())
 }
 
 /// Does what `cli` asks of the vault at `root`: its answer, and whether it is a failure (`oyez
