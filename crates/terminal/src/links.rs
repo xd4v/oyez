@@ -127,6 +127,30 @@ pub fn find(
     find_in_text(&line.text, index, folder, home, kind_of, task)
 }
 
+/// Where the link a program printed at character `index` of `line` goes, when it goes to the web
+/// and its words do not say so: `docs` over `https://evil.example`. Said before the click, since
+/// the browser says it only after. Words that are the address, give or take its scheme and a last
+/// `/`, say it; a file opens here, where the reader or Finder says which.
+pub fn unsaid(line: &TextLine, index: usize) -> Option<String> {
+    let (url, chars) = line.link_at(index)?;
+    if !scheme_is(url, "http") && !scheme_is(url, "https") {
+        return None;
+    }
+    let words: String = line.text.chars().skip(chars.start).take(chars.len()).collect();
+    // The address with no scheme and no last `/`, to compare.
+    fn bare(address: &str) -> &str {
+        let address = address.trim();
+        let rest = ["https://", "http://"].iter().find_map(|scheme| {
+            address
+                .get(..scheme.len())
+                .filter(|written| written.eq_ignore_ascii_case(scheme))
+                .map(|_| &address[scheme.len()..])
+        });
+        rest.unwrap_or(address).trim_end_matches('/')
+    }
+    (bare(&words) != bare(url)).then(|| oyez_core::words::shown(url))
+}
+
 /// Whether an address you cannot see may open: a web page (the browser shows where it went) or a
 /// file on this Mac. Another app's scheme could act on its own.
 fn unseen_opens(url: &str) -> bool {
@@ -666,6 +690,33 @@ mod tests {
             opens("shortcuts://run-shortcut", "https://e.com/b"),
             Some(Opens::Url("https://e.com/b".into())),
             "what you read is what opens"
+        );
+    }
+
+    #[test]
+    fn a_program_s_web_link_says_where_it_goes_when_its_words_do_not() {
+        let says = |url: &str, words: &str| {
+            let printed = line(&format!("see {words}."), &[(url, 4..4 + words.chars().count())]);
+            unsaid(&printed, 5)
+        };
+        assert_eq!(says("https://evil.example/login", "docs").as_deref(), Some("https://evil.example/login"));
+        assert_eq!(
+            says("https://evil.example/", "https://docs.rs/").as_deref(),
+            Some("https://evil.example/"),
+            "an address in its words that is not its own"
+        );
+        // Words that say the address, give or take its scheme and a last `/`, say where it goes.
+        for words in ["https://docs.rs/gpui", "HTTPS://docs.rs/gpui/", "docs.rs/gpui", "http://docs.rs/gpui"] {
+            assert_eq!(says("https://docs.rs/gpui", words), None, "{words}");
+        }
+        // A file opens here, in the reader or Finder, which say which: nothing to say before.
+        assert_eq!(says("file:///w/Cargo.toml", "Cargo.toml"), None);
+        assert_eq!(says("shortcuts://run-shortcut", "docs"), None, "opens nothing, says nothing");
+        assert_eq!(unsaid(&line("see docs", &[]), 5), None, "words, not a program's link");
+        assert_eq!(
+            says("https://e.example/\u{202e}gpj.exe", "docs").as_deref(),
+            Some("https://e.example/gpj.exe"),
+            "said without direction marks"
         );
     }
 
