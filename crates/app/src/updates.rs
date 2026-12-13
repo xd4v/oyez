@@ -9,7 +9,7 @@ use std::ptr;
 
 use gpui::{
     App, Global, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    Window, WindowId, div, prelude::FluentBuilder, px,
 };
 use objc2_core_foundation::{CFData, CFDictionary, CFRetained, CFString};
 use objc2_security::{
@@ -54,11 +54,20 @@ struct State {
     pointer: Pointer,
 }
 
-/// Whether the pointer is on the status bar's `is out · update`, and on the card above it.
+/// Whether the pointer is on the status bar's `is out · update`, and on the card above it, in
+/// the window it is in: one vault's window, the others' status bars as they were.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Pointer {
+    window: Option<WindowId>,
     on_line: bool,
     on_card: bool,
+}
+
+/// What of a release out the pointer can be on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Over {
+    Line,
+    Card,
 }
 
 impl Global for State {}
@@ -93,10 +102,28 @@ impl State {
         self.line = line;
     }
 
-    /// The release out whose card shows: the pointer on its line or on the card.
-    fn card(&self) -> Option<&Release> {
+    /// The pointer came onto `over` (`on`) or left it, in `window`: whether what shows changed.
+    fn point(&mut self, window: WindowId, over: Over, on: bool) -> bool {
+        let was = self.pointer;
+        if self.pointer.window != Some(window) {
+            // A leave from a window it already left; or the pointer come into another.
+            if !on {
+                return false;
+            }
+            self.pointer = Pointer { window: Some(window), ..Pointer::default() };
+        }
+        match over {
+            Over::Line => self.pointer.on_line = on,
+            Over::Card => self.pointer.on_card = on,
+        }
+        self.pointer != was
+    }
+
+    /// The release out whose card shows in `window`: the pointer on its line or on the card.
+    fn card(&self, window: WindowId) -> Option<&Release> {
         let Some(Line::Out(release)) = &self.line else { return None };
-        (self.pointer.on_line || self.pointer.on_card).then_some(release)
+        let pointer = self.pointer;
+        (pointer.window == Some(window) && (pointer.on_line || pointer.on_card)).then_some(release)
     }
 }
 
@@ -267,7 +294,7 @@ pub fn quiet_element(window: &Window, cx: &App) -> Option<gpui::AnyElement> {
         Line::Quiet(words) | Line::Answer(words) => return Some(said.child(words).into_any_element()),
         Line::Out(release) => release,
     };
-    let card = state.card().map(|release| brings_card(release, window));
+    let card = state.card(window.window_handle().window_id()).map(|release| brings_card(release, window));
     let to = release.version;
     let words = core::out_said(to);
     let element = div()
@@ -279,7 +306,7 @@ pub fn quiet_element(window: &Window, cx: &App) -> Option<gpui::AnyElement> {
         .px(px(layout::UPDATE_LINE_PAD))
         .rounded(px(layout::RADIUS))
         .when(card.is_some(), |line| line.bg(colour::HOVER))
-        .on_hover(|on: &bool, _, cx| point(|pointer| pointer.on_line = *on, cx))
+        .on_hover(|on: &bool, window, cx| point(window, Over::Line, *on, cx))
         .child(said.child(words))
         .child(div().text_color(colour::QUIET).child("\u{b7}"))
         .child(
@@ -305,12 +332,9 @@ pub fn quiet_element(window: &Window, cx: &App) -> Option<gpui::AnyElement> {
     Some(element.into_any_element())
 }
 
-/// Where the pointer is on a release out, as `set` says.
-fn point(set: impl FnOnce(&mut Pointer), cx: &mut App) {
-    let state = cx.global_mut::<State>();
-    let was = state.pointer;
-    set(&mut state.pointer);
-    if state.pointer != was {
+/// The pointer came onto `over` or left it, in `window`: redrawn when what shows changed.
+fn point(window: &Window, over: Over, on: bool, cx: &mut App) {
+    if cx.global_mut::<State>().point(window.window_handle().window_id(), over, on) {
         cx.refresh_windows();
     }
 }
@@ -334,7 +358,8 @@ fn brings_card(release: &Release, window: &Window) -> gpui::AnyElement {
             .cursor_pointer()
             .hover(|row| row.bg(colour::HOVER))
             .on_click(move |_, _, cx| {
-                point(|pointer| *pointer = Pointer::default(), cx);
+                cx.global_mut::<State>().pointer = Pointer::default();
+                cx.refresh_windows();
                 cx.open_url(&notes);
             })
     };
@@ -373,7 +398,7 @@ fn brings_card(release: &Release, window: &Window) -> gpui::AnyElement {
         .id("update-card")
         .debug_selector(|| "update-card".into())
         .occlude()
-        .on_hover(|on: &bool, _, cx| point(|pointer| pointer.on_card = *on, cx))
+        .on_hover(|on: &bool, window, cx| point(window, Over::Card, *on, cx))
         .pb(px(layout::STATUS_BAR_PAD.0 + layout::MENU_BELOW))
         .child(panel)
         .into_any_element()
@@ -496,27 +521,46 @@ mod tests {
         assert_eq!(after_check(&shown, Checked::UpToDate, false), None, "a release taken back goes");
     }
 
+    const ONE: fn() -> WindowId = || WindowId::from(1);
+    const TWO: fn() -> WindowId = || WindowId::from(2);
+
     #[test]
     fn what_a_release_brings_shows_while_the_pointer_is_on_its_line_or_its_card() {
         let mut state = State { line: Some(Line::Out(release("0.4.0"))), ..State::default() };
-        assert_eq!(state.card(), None);
-        state.pointer.on_line = true;
-        assert_eq!(state.card(), Some(&release("0.4.0")));
-        state.pointer = Pointer { on_line: false, on_card: true };
-        assert_eq!(state.card(), Some(&release("0.4.0")), "gone onto it");
+        assert_eq!(state.card(ONE()), None);
+        assert!(state.point(ONE(), Over::Line, true));
+        assert_eq!(state.card(ONE()), Some(&release("0.4.0")));
+        state.point(ONE(), Over::Card, true);
+        assert!(!state.point(ONE(), Over::Card, true), "no change, no redraw");
+        state.point(ONE(), Over::Line, false);
+        assert_eq!(state.card(ONE()), Some(&release("0.4.0")), "gone onto it");
+        state.point(ONE(), Over::Card, false);
+        assert_eq!(state.card(ONE()), None, "off both");
+        state.point(ONE(), Over::Line, true);
         let quiet = State { line: Some(Line::Quiet("updating oyez to 0.4".into())), pointer: state.pointer, ..state };
-        assert_eq!(quiet.card(), None, "only a release out has one");
+        assert_eq!(quiet.card(ONE()), None, "only a release out has one");
+    }
+
+    #[test]
+    fn what_a_release_brings_shows_only_in_the_window_the_pointer_is_in() {
+        let mut state = State { line: Some(Line::Out(release("0.4.0"))), ..State::default() };
+        state.point(ONE(), Over::Line, true);
+        assert_eq!(state.card(TWO()), None, "another vault's window, its status bar as it was");
+        state.point(TWO(), Over::Line, true);
+        assert_eq!((state.card(ONE()), state.card(TWO()).is_some()), (None, true), "gone to the other");
+        assert!(!state.point(ONE(), Over::Line, false), "the first window's leave, late, changes nothing");
+        assert!(state.card(TWO()).is_some());
     }
 
     #[test]
     fn a_line_that_changes_forgets_where_the_pointer_was() {
         let mut state = State { line: Some(Line::Out(release("0.4.0"))), ..State::default() };
-        state.pointer.on_line = true;
+        state.point(ONE(), Over::Line, true);
         state.say(Some(Line::Out(release("0.4.0"))));
-        assert!(state.card().is_some(), "the same release found again stays shown");
+        assert!(state.card(ONE()).is_some(), "the same release found again stays shown");
         state.say(Some(Line::Quiet("updating oyez to 0.4".into())));
         state.say(Some(Line::Out(release("0.5.0"))));
-        assert_eq!(state.card(), None, "not shown until the pointer comes to it");
+        assert_eq!(state.card(ONE()), None, "not shown until the pointer comes to it");
     }
 
     #[test]
