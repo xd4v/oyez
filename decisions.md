@@ -685,6 +685,7 @@ Still to draw:
 13. **The task menu** (§6 Board, right-click), and the confirmation when deleting a task with live agents. The column menu is the pattern. Drawn: `oyez-task-menu`, `oyez-task-delete`, `oyez-task-delete-failed`; built (M2.7, `docs/plans/task-menu.md`), with a selected task on the board.
 14. **Tabs in a pane** (§6 Space): the strip with two or more tabs, each with its dot, name and close; the focused tab; a tab being dragged and where it would land. With one tab it stays the pane header of `oyez-space`.
 15. ~~**A task's PRs**~~: not needed (David, 4 December 2026): PRs are a done hook, never shown by oyez (§5, §11).
+16. **Quitting with agents working** (`agents-outlive-quit`, David, 13 December 2026): the ⌘Q sheet that names them, with **Keep them working**, and the menu bar item oyez stays in while its window is closed. Drawn for review: `oyez-quit`, `oyez-menu-bar`; §6 changes once they are agreed.
 
 ---
 
@@ -729,6 +730,8 @@ All in this folder, as HTML, and nothing else: no image of a mockup is committed
 | `oyez-task-delete` | deleting a task with live agents |
 | `oyez-move-to-board` | a task dragged onto another board in the sidebar, let go, and refused |
 | `oyez-task-delete-failed` | a delete that could not finish |
+| `oyez-quit` | ⌘Q with agents working: keep them working, or stop them and quit |
+| `oyez-menu-bar` | the window closed, agents working: the menu bar item, its menu and its states |
 | ~~`oyez-sign-off`~~ | removed (revamp item 3) |
 | ~~`oyez-sign-off-failed`~~ | removed (revamp item 3) |
 | `oyez-sync-states` | the status bar's six sync states |
