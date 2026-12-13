@@ -10,3 +10,4 @@ pub mod mockups;
 pub mod next;
 pub mod release;
 pub mod shot;
+pub mod upgrades;

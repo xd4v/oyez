@@ -6,7 +6,8 @@
 //! (`xtask::release`); `--publish`, from main as pushed, asks, then a GitHub Release, the cask, and
 //! last the site's notes page and signed update feed; `--feed`, those two alone, for a release out;
 //! `--samples`, one of each file this version writes, kept for every later one to read; `--new
-//! [minor|patch]`, the next release's card on the `releases` board (`docs/RELEASING.md`).
+//! [minor|patch]`, the next release's card on the `releases` board (`docs/RELEASING.md`);
+//! `--upgrades`, every past release's `oyez` on what this one writes, and the permissions kept.
 //! `cargo xtask check [--all | --since <ref> | --budgets]`: before a commit, formatting, clippy and the tests
 //! of what changed; `--since <ref>`, what a branch changed since it left `<ref>` too (a task signed
 //! off, all committed); `--all`, before a push, every test and a build (`xtask::check`).
@@ -18,9 +19,9 @@ use std::process::{Command, ExitCode};
 
 use std::time::Instant;
 
-use xtask::{bundle, check, mockups, next, release, shot};
+use xtask::{bundle, check, mockups, next, release, shot, upgrades};
 
-const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish [--yes] | --feed | --samples | --new [minor | patch]] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
+const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish [--yes] | --feed | --samples | --new [minor | patch] | --upgrades] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
 
 /// The ports the mockups are served on, the first free one taken: one per checkout running it.
 const MOCKUP_PORTS: std::ops::Range<u16> = 4300..4320;
@@ -40,6 +41,7 @@ fn main() -> ExitCode {
         ["release", "--publish", "--yes"] => return said(make_release(Publish::Told)),
         ["release", "--feed"] => return said(feed_only()),
         ["release", "--samples"] => return said(write_samples()),
+        ["release", "--upgrades"] => return said(check_upgrades()),
         ["release", "--new"] => return said(new_release(None)),
         ["release", "--new", bump] => return said(new_release(Some(bump))),
         ["mockups"] => return said(serve_mockups()),
@@ -295,6 +297,151 @@ fn step(label: &str, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(),
     work().map_err(|why| format!("{label}: {why}"))?;
     println!("release: {label}: ok, {:.1}s", started.elapsed().as_secs_f32());
     Ok(())
+}
+
+/// `cargo xtask release --upgrades`: each release out, its `oyez` (downloaded once, kept in
+/// `~/Library/Caches/oyez-release/`), reads what this version writes and moves a task in it; and
+/// the app the review made keeps the last release's designated requirement, so macOS keeps the
+/// permissions it gave. After `cargo xtask release`, from the same commit.
+fn check_upgrades() -> Result<(), String> {
+    let version = env!("CARGO_PKG_VERSION");
+    release::shippable(version)?;
+    let root = root()?;
+    let listed = gh(&["release", "list", "--repo", release::REPO, "--json", "tagName,isDraft", "--limit", "1000"])?;
+    let past: Vec<_> = upgrades::released(&listed)?.into_iter().filter(|past| past.to_string() != version).collect();
+    let Some(last) = past.first().copied() else {
+        println!("release: no release before {version}: nothing to upgrade from");
+        return Ok(());
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("no home folder")?;
+    let cache = home.join("Library/Caches/oyez-release");
+    for older in &past {
+        let kept = past_release(&cache, &older.to_string())?;
+        step(&format!("oyez {older} reads and moves a task in what {version} writes"), &mut || {
+            old_reads_new(&kept.join("oyez"))
+        })?;
+    }
+    step(&format!("macOS keeps the permissions it gave {last}"), &mut || {
+        let commit = git(&root, &["rev-parse", "HEAD"])?.trim().to_string();
+        let out = target(&root).join("universal/release");
+        let note = std::fs::read_to_string(out.join(release::MADE)).unwrap_or_default();
+        if release::made_from(&note, &commit, version).is_none() {
+            return Err("no app made from this commit: cargo xtask release first, this reads what it made".into());
+        }
+        let theirs = std::fs::read_to_string(cache.join(last.to_string()).join("requirement.txt"))
+            .map_err(|e| format!("{last}'s requirement: {e}"))?;
+        let app = out.join(format!("{}.app", bundle::NAME));
+        let ours = upgrades::requirement(&codesign_said(&app)?).ok_or("the app made is not signed")?;
+        (ours == theirs.trim()).then_some(()).ok_or_else(|| {
+            format!(
+                "its designated requirement changed, so macOS would ask for every permission again:\n  {last}: {}\n  {version}: {ours}",
+                theirs.trim()
+            )
+        })
+    })
+}
+
+/// A release out, kept: its `oyez` and its app's designated requirement, from its DMG, downloaded
+/// and read once. Made beside it first, so a failure leaves nothing half kept.
+fn past_release(cache: &Path, version: &str) -> Result<PathBuf, String> {
+    let kept = cache.join(version);
+    if kept.join("oyez").is_file() && kept.join("requirement.txt").is_file() {
+        return Ok(kept);
+    }
+    let making = cache.join(format!(".{version}-making"));
+    let _ = std::fs::remove_dir_all(&making);
+    std::fs::create_dir_all(&making).map_err(|e| format!("{}: {e}", making.display()))?;
+    let made = step(&format!("oyez {version}, downloaded once"), &mut || {
+        gh(&[
+            "release",
+            "download",
+            &format!("v{version}"),
+            "--repo",
+            release::REPO,
+            "--pattern",
+            release::DMG,
+            "--dir",
+            &making.to_string_lossy(),
+        ])?;
+        let mount = making.join("mounted");
+        let attach = Command::new("hdiutil")
+            .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
+            .arg(&mount)
+            .arg(making.join(release::DMG))
+            .output()
+            .map_err(|e| format!("hdiutil: {e}"))?;
+        if !attach.status.success() {
+            return Err(format!("hdiutil attach: {}", String::from_utf8_lossy(&attach.stderr).trim()));
+        }
+        let app = mount.join(format!("{}.app", bundle::NAME));
+        let read = std::fs::copy(app.join("Contents/MacOS/oyez"), making.join("oyez"))
+            .map_err(|e| format!("its oyez: {e}"))
+            .and_then(|_| codesign_said(&app))
+            .and_then(|said| upgrades::requirement(&said).ok_or_else(|| "its app is not signed".to_string()))
+            .and_then(|rule| std::fs::write(making.join("requirement.txt"), rule).map_err(|e| e.to_string()));
+        // Detached whatever was read: a mounted image left behind is the user's to find.
+        let detached = Command::new("hdiutil").args(["detach", "-quiet"]).arg(&mount).status();
+        read?;
+        detached
+            .ok()
+            .filter(|done| done.success())
+            .map(|_| ())
+            .ok_or_else(|| format!("hdiutil detach {}", mount.display()))?;
+        std::fs::remove_file(making.join(release::DMG)).map_err(|e| e.to_string())?;
+        std::fs::rename(&making, &kept).map_err(|e| format!("{}: {e}", kept.display()))
+    });
+    if made.is_err() {
+        let _ = std::fs::remove_dir_all(&making);
+    }
+    made.map(|()| kept)
+}
+
+/// What `codesign -d -r-` says of an app: its designated requirement among it.
+fn codesign_said(app: &Path) -> Result<String, String> {
+    let out = Command::new("codesign").args(["-d", "-r-"]).arg(app).output().map_err(|e| format!("codesign: {e}"))?;
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    out.status.success().then_some(said.clone()).ok_or_else(|| format!("codesign -d: {}", said.trim()))
+}
+
+/// An older `oyez` on what this version writes: it reads the vault (`check`, `task list`) and
+/// moves the task, its `status:` line alone changed, keys it does not know kept. In a home of its
+/// own, so nothing of this Mac's is read or written.
+fn old_reads_new(oyez: &Path) -> Result<(), String> {
+    let scratch = std::env::temp_dir().join(format!("oyez-upgrade-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let checked = (|| {
+        oyez_core::samples::write(&scratch)?;
+        let vault = scratch.join("vault");
+        let run = |args: &[&str]| -> Result<String, String> {
+            let out = Command::new(oyez)
+                .arg("--vault")
+                .arg(&vault)
+                .args(args)
+                .env("HOME", scratch.join("home"))
+                .env_remove("OYEZ_VAULT")
+                .env_remove("TASK_ID")
+                .env_remove("OYEZ_PANE")
+                .output()
+                .map_err(|e| format!("{}: {e}", oyez.display()))?;
+            let said = String::from_utf8_lossy(&out.stdout).into_owned();
+            match out.status.success() {
+                true => Ok(said),
+                false => Err(format!("oyez {}: {}{}", args.join(" "), said, String::from_utf8_lossy(&out.stderr))),
+            }
+        };
+        run(&["check"])?;
+        let listed = run(&["--json", "task", "list"])?;
+        if !listed.contains("drag-cards") {
+            return Err(format!("oyez task list does not list the task: {listed}"));
+        }
+        let task = vault.join("boards/oyez/drag-cards.md");
+        let before = std::fs::read_to_string(&task).map_err(|e| e.to_string())?;
+        run(&["task", "move", "drag-cards", "ongoing"])?;
+        let after = std::fs::read_to_string(&task).map_err(|e| e.to_string())?;
+        upgrades::only_its_status(&before, &after, "ongoing")
+    })();
+    let _ = std::fs::remove_dir_all(&scratch);
+    checked
 }
 
 /// `cargo xtask release --samples`: this version's samples, in `crates/core/tests/from/<version>/`.
