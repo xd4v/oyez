@@ -114,6 +114,7 @@ enum Publish {
 /// `publish` sends it anywhere, and asks first unless told.
 fn make_release(publish: Publish) -> Result<(), String> {
     let (root, version, entry) = release_entry()?;
+    release::samples_written(&root, version)?;
     let commit = git(&root, &["rev-parse", "HEAD"])?.trim().to_string();
     if publish != Publish::No {
         main_as_pushed(&root, &commit)?;

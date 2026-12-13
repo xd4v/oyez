@@ -162,3 +162,12 @@ fn a_version_writes_its_samples_once() {
     let entries = std::fs::read_dir(folder.parent().unwrap()).unwrap().count();
     assert_eq!(entries, 1, "nothing left beside it");
 }
+
+#[test]
+fn a_release_is_made_only_with_its_samples() {
+    let root = TempDir::new("samples-written");
+    let why = release::samples_written(&root.0, "0.2.0").unwrap_err();
+    assert!(why.contains("cargo xtask release --samples"), "{why}");
+    release::write_samples(&root.0, "0.2.0").unwrap();
+    assert_eq!(release::samples_written(&root.0, "0.2.0"), Ok(()));
+}

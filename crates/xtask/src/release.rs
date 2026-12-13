@@ -110,6 +110,14 @@ pub fn made_from(note: &str, commit: &str, version: &str) -> Option<String> {
     (said("commit") == Some(commit) && said("version") == Some(version)).then(|| sha256.to_string())
 }
 
+/// Whether `version`'s samples are in, so the next version has what it wrote to read.
+pub fn samples_written(root: &Path, version: &str) -> Result<(), String> {
+    let folder = root.join("crates/core/tests/from").join(version);
+    folder.join("app/settings.json").is_file().then_some(()).ok_or_else(|| {
+        format!("{version}'s samples are not in {}: cargo xtask release --samples, then commit them", folder.display())
+    })
+}
+
 /// What notarization said of a submission it did not accept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
