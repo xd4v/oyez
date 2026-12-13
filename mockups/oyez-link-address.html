@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oyez · where a link goes</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+body{margin:0;background:var(--ground);font-family:'JetBrains Mono',ui-monospace,monospace;-webkit-font-smoothing:antialiased}
+@keyframes breathe{0%,100%{opacity:.3}50%{opacity:1}}
+.dot{width:6px;height:6px;border-radius:50%;flex:none;display:inline-block}
+.thinking{background:var(--agent);animation:breathe 2.4s ease-in-out infinite}
+.term{margin:0;padding:16px;font:inherit;font-size:12px;line-height:1.7;color:var(--text);white-space:pre;overflow:visible}
+.m{color:var(--text-secondary)}
+.tabs{display:flex;align-items:stretch;height:34px;flex:none;background:var(--strip);border-bottom:1px solid var(--hairline);font-size:12px;color:var(--text-secondary)}
+.tab{all:unset;display:flex;align-items:center;gap:8px;padding:0 14px;border-right:1px solid var(--hairline);position:relative;white-space:nowrap;color:var(--text);background:var(--ground)}
+.tab::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:var(--ground)}
+.pane{overflow:hidden;display:flex;flex-direction:column;background:var(--ground);border:1px solid var(--hairline)}
+.hold{position:relative;display:inline-block;text-decoration:underline 1px var(--you);text-underline-offset:4px;cursor:pointer}
+.tip{position:absolute;z-index:6;display:inline-flex;align-items:center;white-space:nowrap;padding:4px 8px;background:var(--hover);border:1px solid var(--border);border-radius:4px;box-shadow:0 8px 24px rgba(0,0,0,.4);font-size:12px;line-height:18px;color:var(--text-secondary);pointer-events:none}.tip b{font-weight:var(--regular);color:var(--text)}
+.below{top:calc(100% + 6px);left:0}.above{bottom:calc(100% + 6px);left:0}
+.cap{margin:0 0 8px;color:var(--text-secondary)}
+.lg td{padding:10px 24px 10px 0;border-bottom:1px solid var(--hairline);vertical-align:top}
+@media (prefers-reduced-motion:reduce){.thinking{animation:none}}
+</style>
+</head>
+<body>
+<div style="min-height: 900px; box-sizing: border-box; padding: 48px; background: var(--ground); color: var(--text-secondary); font-size: 12px; line-height: 1.6">
+<p style="margin: 0 0 4px; font-size: 14px; color: var(--text)">where a link goes</p>
+<p style="margin: 0 0 32px; max-width: 640px">A link a program prints can say one thing and go to another. While ⌘ is held over a web link whose words are not its address, the address shows below it, before the click.</p>
+
+<p class="cap">⌘ held over words that are not the address</p>
+<section class="pane" style="width: 880px; margin-bottom: 32px">
+<div class="tabs"><span class="tab"><span class="dot thinking"></span>Claude Opus 5.5 high</span><span style="margin-left: auto; padding: 0 16px; display: flex; align-items: center">thinking</span></div>
+<pre class="term"><span class="m">read</span>   src/term/grid.rs
+<span class="m">fetch</span>  alacritty changelog
+
+The scroll region bug was fixed upstream, see the <span class="hold">release notes<span role="tooltip" class="tip below draft" data-draft="the address, below the link: its host in the primary tone">https://<b>github.com</b>/alacritty/alacritty/releases/tag/v0.15.0</span></span>.
+Bumping alacritty_terminal to 0.26 picks it up.
+
+
+<span class="m">edit</span>   Cargo.toml  <span class="m">+1 −1</span></pre>
+</section>
+
+<div style="display: grid; grid-template-columns: repeat(2, 424px); gap: 32px; margin-bottom: 40px">
+<div>
+<p class="cap">words that are the address: the underline alone</p>
+<section class="pane">
+<div class="tabs"><span class="tab">zsh</span></div>
+<pre class="term"><span class="m">$</span> gh pr view 412 --web
+Opening <span class="hold">github.com/xd4v/oyez/pull/412</span>
+
+</pre>
+</section>
+</div>
+<div>
+<p class="cap">no room below: above; cut at the pane's edge</p>
+<section class="pane">
+<div class="tabs"><span class="tab">zsh</span></div>
+<pre class="term"><span class="m">$</span> cargo deny check
+error: <span class="hold">RUSTSEC-2026-0142<span role="tooltip" class="tip above draft" data-draft="the address, above the link when there is no room below">https://<b>rustsec.org</b>/advisories/RUSTSEC-202…</span></span> in idna</pre>
+</section>
+</div>
+</div>
+
+<table class="lg" style="border-collapse: collapse; width: 100%; max-width: 900px">
+<tr><td style="color: var(--text); width: 8ch">when</td><td>⌘ is held over a link a program printed (OSC 8) that goes to the web, and its words are not its address (its scheme and a last <span style="color: var(--text)">/</span> aside)</td></tr>
+<tr><td style="color: var(--text); width: 8ch">then</td><td>at once, with the underline: the address, its host in the primary tone, the rest secondary, so the place it goes reads first</td></tr>
+<tr><td style="color: var(--text); width: 8ch">hides</td><td>with the underline: ⌘ let go, the pointer off the link, the click</td></tr>
+<tr><td style="color: var(--text); width: 8ch">never</td><td>for an address you can read on screen, a file (the reader or Finder says which), or what does not open</td></tr>
+<tr><td style="color: var(--text); width: 8ch">words</td><td>the address as the program printed it, nothing else; cut at its end with … when wider than the pane, so its host stays</td></tr>
+<tr><td style="color: var(--text); width: 8ch">where</td><td>below the link, its left edge on the link's first character; above it when there is no room; the shortcut hint's tip (oyez-tip-rules), no new style</td></tr>
+</table>
+</div>
+</body>
+</html>
