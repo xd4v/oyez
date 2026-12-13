@@ -81,6 +81,8 @@ pub fn candidates(row: &str, column: usize) -> Vec<Candidate> {
 pub enum Kind {
     Folder,
     File,
+    /// A folder macOS opens as one thing, and may run (`Foo.app`).
+    Package,
 }
 
 /// What ⌘-click opens: a folder (in Finder), a file (at a line), a URL (in the browser), or a task
@@ -88,7 +90,13 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Opens {
     Folder(PathBuf),
-    File { path: PathBuf, line: Option<u32>, column: Option<u32> },
+    /// A package, shown selected in Finder: never opened, since opening an app runs it.
+    Package(PathBuf),
+    File {
+        path: PathBuf,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
     Url(String),
     Task(String),
 }
@@ -100,9 +108,11 @@ pub struct Link {
     pub chars: Range<usize>,
 }
 
-/// The link at character `index` of `line`, if any: an OSC 8 link the program printed; else the
-/// first candidate that is a URL or a path that exists, as `kind_of` says (the disk: called off
-/// the UI thread, a dozen times at most); else the first that names a task, as `task` says.
+/// The link at character `index` of `line`, if any: an OSC 8 link the program printed, when it
+/// goes to the web or a file here (its address is not on screen, so nothing else it might name
+/// opens); else the first candidate that is a URL or a path that exists, as `kind_of` says (the
+/// disk: called off the UI thread, a dozen times at most); else the first that names a task, as
+/// `task` says.
 pub fn find(
     line: &TextLine,
     index: usize,
@@ -111,10 +121,16 @@ pub fn find(
     kind_of: impl Fn(&Path) -> Option<Kind>,
     task: impl Fn(&str) -> Option<String>,
 ) -> Option<Link> {
-    if let Some((url, chars)) = line.link_at(index) {
+    if let Some((url, chars)) = line.link_at(index).filter(|(url, _)| unseen_opens(url)) {
         return open_url(url, &kind_of).map(|opens| Link { opens, chars });
     }
     find_in_text(&line.text, index, folder, home, kind_of, task)
+}
+
+/// Whether an address you cannot see may open: a web page (the browser shows where it went) or a
+/// file on this Mac. Another app's scheme could act on its own.
+fn unseen_opens(url: &str) -> bool {
+    ["http", "https", "file"].iter().any(|safe| scheme_is(url, safe))
 }
 
 /// The link at character `index` of plain `text` (a file's line, a preview's run), if any: as
@@ -197,10 +213,17 @@ fn looks_like_path(word: &str) -> bool {
 
 /// A URL opened: a file's as its path, wherever it came from, and only if it is there.
 fn open_url(url: &str, kind_of: &impl Fn(&Path) -> Option<Kind>) -> Option<Opens> {
-    match file_url(url) {
-        Some(path) => opens_path(path, None, None, kind_of),
-        None => Some(Opens::Url(url.to_string())),
+    if !scheme_is(url, "file") {
+        return Some(Opens::Url(url.to_string()));
     }
+    // A file, however written, is opened as one here or not at all: never handed to macOS, which
+    // would run an app it names.
+    opens_path(file_url(url)?, None, None, kind_of)
+}
+
+/// Whether `url`'s scheme is `scheme`, in any case.
+fn scheme_is(url: &str, scheme: &str) -> bool {
+    url.split_once(':').is_some_and(|(written, _)| written.eq_ignore_ascii_case(scheme))
 }
 
 /// What a link's address opens (a markdown file's `[text](address)`): a URL, else a path (`~/`,
@@ -228,19 +251,27 @@ fn opens_path(
 ) -> Option<Opens> {
     match kind_of(&path)? {
         Kind::Folder => Some(Opens::Folder(path)),
+        Kind::Package => Some(Opens::Package(path)),
         Kind::File => Some(Opens::File { path, line, column }),
     }
 }
 
-/// What a path is on this disk, if anything: a few microseconds of IO, never on the UI thread.
+/// What a path is on this disk, if anything: a few microseconds of IO, never on the UI thread. A
+/// folder is a package when its name has an extension (`.app`, `.workflow`, `.prefPane`) or it
+/// holds a bundle's `Contents/Info.plist`: what macOS may run when asked to open it.
 pub fn kind_on_disk(path: &Path) -> Option<Kind> {
     let metadata = std::fs::metadata(path).ok()?;
-    Some(if metadata.is_dir() { Kind::Folder } else { Kind::File })
+    if !metadata.is_dir() {
+        return Some(Kind::File);
+    }
+    let package = path.extension().is_some() || path.join("Contents/Info.plist").exists();
+    Some(if package { Kind::Package } else { Kind::Folder })
 }
 
 /// The file a `file://` URL names (an OSC 8 link's, often): this Mac's, whatever host it says.
 pub fn file_url(url: &str) -> Option<PathBuf> {
-    crate::marks::file_url_path(url.as_bytes())
+    let rest = url.get(..7).filter(|prefix| prefix.eq_ignore_ascii_case("file://")).map(|_| &url[7..])?;
+    crate::marks::file_url_path(format!("file://{rest}").as_bytes())
 }
 
 /// The file a path names: `~` is `home`, a relative path is under `folder` (none without one,
@@ -612,11 +643,78 @@ mod tests {
     }
 
     #[test]
+    fn a_program_s_link_opens_only_the_web_or_a_file_since_its_address_is_not_on_screen() {
+        let (folder, home) = (Some(Path::new("/w")), None);
+        let opens = |url: &str, words: &str| {
+            let printed = line(words, &[(url, 0..words.chars().count())]);
+            find(&printed, 1, folder, home, disk(&[], &[]), no_task).map(|link| link.opens)
+        };
+        assert_eq!(opens("HTTPS://e.com/a", "docs"), Some(Opens::Url("HTTPS://e.com/a".into())));
+        assert_eq!(opens("http://e.com/a", "docs"), Some(Opens::Url("http://e.com/a".into())));
+        for hidden in [
+            "shortcuts://run-shortcut?name=wipe",
+            "x-apple.systempreferences:com.apple.preference.security",
+            "ssh://-oProxyCommand=x/a",
+            "smb://evil.example/share",
+            "vscode://file/etc/hosts",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(opens(hidden, "docs"), None, "{hidden}: words that say docs open nothing else");
+        }
+        // The words under it, when they are an address, are read as written.
+        assert_eq!(
+            opens("shortcuts://run-shortcut", "https://e.com/b"),
+            Some(Opens::Url("https://e.com/b".into())),
+            "what you read is what opens"
+        );
+    }
+
+    #[test]
+    fn a_file_url_however_written_is_a_path_here_or_nothing() {
+        let (folder, home) = (Some(Path::new("/w")), None);
+        let package = |path: &Path| (path == Path::new("/Applications/Calc.app")).then_some(Kind::Package);
+        let printed = |url: &str| {
+            let printed = line("docs", &[(url, 0..4)]);
+            find(&printed, 1, folder, home, package, no_task).map(|link| link.opens)
+        };
+        let shown = Some(Opens::Package("/Applications/Calc.app".into()));
+        assert_eq!(printed("FILE:///Applications/Calc.app"), shown);
+        assert_eq!(printed("File://host/Applications/Calc.app"), shown);
+        assert_eq!(printed("file:/Applications/Calc.app"), None, "never handed to macOS to open");
+        assert_eq!(printed("file:Calc.app"), None);
+        let written = line("FILE:///Applications/Calc.app", &[]);
+        let opens = find(&written, 3, folder, home, package, no_task).map(|link| link.opens);
+        assert_eq!(opens, shown, "written out, the same");
+    }
+
+    #[test]
     fn a_file_url_names_a_file_on_this_mac() {
         assert_eq!(file_url("file:///Users/me/my%20notes.md"), Some("/Users/me/my notes.md".into()));
         assert_eq!(file_url("file://mac.local/tmp/a"), Some("/tmp/a".into()), "the host is this Mac");
         assert_eq!(file_url("https://e.com/a"), None);
         assert_eq!(file_url("file://"), None);
+    }
+
+    #[test]
+    fn a_folder_macos_would_run_is_a_package_and_never_opens() {
+        let dir = std::env::temp_dir().join(format!("oyez-links-packages-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // What a repo you cloned can hold, under a name that says nothing of it.
+        std::fs::create_dir_all(dir.join("Notes.app")).unwrap();
+        std::fs::create_dir_all(dir.join("README/Contents")).unwrap();
+        std::fs::write(dir.join("README/Contents/Info.plist"), "").unwrap();
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("notes.md"), "").unwrap();
+        let kind = |name: &str| kind_on_disk(&dir.join(name));
+        assert_eq!(kind("Notes.app"), Some(Kind::Package));
+        assert_eq!(kind("README"), Some(Kind::Package), "a bundle is one by what it holds, whatever its name");
+        assert_eq!(kind("docs"), Some(Kind::Folder));
+        assert_eq!(kind("notes.md"), Some(Kind::File));
+
+        let app = format!("file://{}", dir.join("Notes.app").display());
+        let opens = open_url(&app, &kind_on_disk);
+        assert_eq!(opens, Some(Opens::Package(dir.join("Notes.app"))), "a program's link to an app only shows it");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

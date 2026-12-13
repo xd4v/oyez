@@ -31,6 +31,7 @@ impl<V: EventEmitter<OpenFile> + EventEmitter<OpenTask>> Opener for V {}
 pub fn open<V: Opener>(opens: &Opens, cx: &mut Context<V>) {
     match opens {
         Opens::Folder(path) => cx.open_with_system(path),
+        Opens::Package(path) => cx.reveal_path(path),
         Opens::Url(url) => cx.open_url(url),
         Opens::File { path, line, column } => cx.emit(OpenFile { path: path.clone(), line: *line, column: *column }),
         Opens::Task(id) => {
