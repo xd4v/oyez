@@ -311,12 +311,10 @@ impl Menu {
             choosable: false,
         }));
         // Asked as Settings › Agents asks it, in its words.
-        let question = vec![
-            (listing::QUESTION.to_string(), false),
-            (listing::CONNECTED_MEANS.to_string(), true),
-            // A line between the question and the list.
-            (String::new(), true),
-        ];
+        let mut question = vec![(listing::QUESTION.to_string(), false)];
+        question.extend(listing::CONNECTED_MEANS.map(|sentence| (sentence.to_string(), true)));
+        // A line between the question and the list.
+        question.push((String::new(), true));
         Menu::of(question, rows, true, "\u{2191}\u{2193} move \u{b7} space tick \u{b7} \u{21b5} submit \u{b7} esc exit")
     }
 
@@ -526,7 +524,8 @@ mod tests {
             menu.lines(&Ink::plain(), false),
             [
                 "\u{258d} Which agents do you use?",
-                "\u{258d} Connected, an agent's dot follows it everywhere, and it can manage its tasks.",
+                "\u{258d} A connected agent shows everywhere when it is working or waiting on you.",
+                "\u{258d} It can also manage its tasks.",
                 "\u{258d}",
                 "\u{258d}   [x] Claude Code  ~/.claude           claude \u{b7} 2.1.4  connected",
                 "\u{258d} \u{203a} [ ] Claude Code  ~/.claude-personal  claude \u{b7} 2.1.4",
@@ -542,7 +541,7 @@ mod tests {
         assert_eq!(menu.press(Key::Down), None, "the last it can be on: it stays");
         assert_eq!(menu.press(Key::Up), None);
         assert_eq!(menu.press(Key::Up), None, "never on one connected: it stays");
-        assert!(menu.lines(&Ink::plain(), false)[4].starts_with("\u{258d} \u{203a} [x] Claude Code"));
+        assert!(menu.lines(&Ink::plain(), false)[5].starts_with("\u{258d} \u{203a} [x] Claude Code"));
         assert_eq!(menu.press(Key::Enter), Some(Outcome::Chosen(vec![1, 2])));
         let ended = menu.lines(&Ink::plain(), true);
         assert!(ended.iter().all(|line| !line.contains('\u{203a}') && !line.contains("move")), "{ended:?}");

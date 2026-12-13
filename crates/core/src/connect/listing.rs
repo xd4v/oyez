@@ -7,17 +7,16 @@ use super::{Harness, Hooked, Profile};
 /// What both ask, the welcome and the page.
 pub const QUESTION: &str = "Which agents do you use?";
 
-/// What connecting does, said once under the question.
-pub const CONNECTED_MEANS: &str = "Connected, an agent's dot follows it everywhere, and it can manage its tasks.";
+/// What connecting does, said once under the question, in short sentences (David, 13 December
+/// 2026): a line each in the welcome.
+pub const CONNECTED_MEANS: [&str; 2] =
+    ["A connected agent shows everywhere when it is working or waiting on you.", "It can also manage its tasks."];
 
 /// What turning one off does, on the page, where it can be.
-pub const OFF_MEANS: &str = "Off gives its files back as they were.";
+pub const OFF_MEANS: &str = "Off puts its files back as they were.";
 
 /// An agent with no profile on this Mac.
 pub const NOT_FOUND: &str = "not found";
-
-/// A profile whose hooks an older or another oyez wrote, before its reconnect.
-pub const OUT_OF_DATE: &str = "out of date: an older or another oyez connected it";
 
 /// An agent as the page lists it: its profiles' rows, by their place in the page's rows; none,
 /// it is not found.
@@ -54,33 +53,23 @@ pub struct Shown {
     pub enabled: bool,
     /// Whether it offers its details: what connecting wrote.
     pub details: bool,
-    pub note: Option<Note>,
-}
-
-/// What a row says under itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Note {
-    /// Its hooks an older or another oyez's: reconnect.
-    OutOfDate,
-    /// What went wrong, in coral.
-    Failed(String),
+    /// What went wrong, said in coral under it.
+    pub failed: Option<String>,
 }
 
 /// How a profile's row shows how it stands (`state`), what its last change said (`error`),
 /// whether a change is under way (`busy`), and whether oyez is there to connect it to.
 pub fn shown(state: &Result<Hooked, String>, error: Option<&str>, busy: bool, oyez_found: bool) -> Shown {
     let connected = matches!(state, Ok(Hooked::Yes | Hooked::Stale));
-    let note = match (error.or(state.as_ref().err().map(String::as_str)), state) {
-        (Some(why), _) => Some(Note::Failed(why.to_string())),
-        (None, Ok(Hooked::Stale)) => Some(Note::OutOfDate),
-        (None, _) => None,
-    };
+    // Out of date says nothing: oyez brings it up to date at launch (`connect::update`), or
+    // another copy of oyez runs it, and it works.
+    let failed = error.or(state.as_ref().err().map(String::as_str)).map(String::from);
     Shown {
         // Where it goes while it changes: a click flips it at once.
         on: connected != busy,
         enabled: !busy && (connected || oyez_found),
         details: connected,
-        note,
+        failed,
     }
 }
 
@@ -142,14 +131,22 @@ mod tests {
     }
 
     #[test]
-    fn a_connected_profile_offers_its_details_and_says_what_is_wrong_under_it() {
+    fn a_connected_profile_offers_its_details_and_says_only_what_failed() {
         let yes = shown(&Ok(Hooked::Yes), None, false, true);
-        assert_eq!(yes, Shown { on: true, enabled: true, details: true, note: None }, "connected: nothing to say");
+        assert_eq!(yes, Shown { on: true, enabled: true, details: true, failed: None }, "connected: nothing to say");
         assert!(!shown(&Ok(Hooked::No), None, false, true).details, "nothing written, nothing to detail");
-        assert_eq!(shown(&Ok(Hooked::Stale), None, false, true).note, Some(Note::OutOfDate));
+        let stale = shown(&Ok(Hooked::Stale), None, false, true);
+        assert_eq!(stale, yes, "out of date: oyez brings it up to date itself, or another oyez runs it");
         let failed = shown(&Ok(Hooked::Stale), Some("Claude Code was not found"), false, true);
-        assert_eq!(failed.note, Some(Note::Failed("Claude Code was not found".into())), "what failed, first");
-        let unreadable = shown(&Err("{ broken".into()), None, false, true);
-        assert_eq!(unreadable.note, Some(Note::Failed("{ broken".into())));
+        assert_eq!(failed.failed.as_deref(), Some("Claude Code was not found"));
+        assert_eq!(shown(&Err("{ broken".into()), None, false, true).failed.as_deref(), Some("{ broken"));
+    }
+
+    #[test]
+    fn what_connecting_does_is_said_in_short_sentences() {
+        for sentence in CONNECTED_MEANS {
+            assert!(sentence.ends_with('.') && sentence.matches(". ").count() == 0, "one sentence: {sentence}");
+            assert!(sentence.chars().count() <= 76, "a line of the welcome's 80 columns: {sentence}");
+        }
     }
 }

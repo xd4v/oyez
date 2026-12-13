@@ -339,9 +339,10 @@ fn main() {
                     let chrome = cx.new(|cx| window::board_window(vault, note, window, cx));
                     // The others behind it, read off the UI thread.
                     vaults::open_others(cx);
-                    // Agents Atelier connected, moved over to oyez; then whether any agent is
-                    // connected: the status bar says so while none is.
-                    settings_view::move_atelier_s_agents(cx);
+                    // Agents Atelier connected, moved over to oyez, and those connected before
+                    // brought up to date; then whether any agent is connected: the status bar
+                    // says so while none is.
+                    settings_view::keep_agents_connected(cx);
                     chrome
                 }
                 None => cx.new(|cx| {

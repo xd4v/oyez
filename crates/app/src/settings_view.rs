@@ -90,36 +90,48 @@ pub fn know_connected(connected: bool, cx: &mut App) {
 }
 
 /// At launch, off the UI thread: moves the agents Atelier connected over to the `oyez` beside this
-/// app (decisions.md §2), then finds out whether any agent is connected. A move that fails is said
-/// in the status bar: an agent left on Atelier's hooks reports to nothing.
-pub fn move_atelier_s_agents(cx: &mut App) {
+/// app (decisions.md §2), brings those connected before up to date with it (`connect::update`:
+/// you connected them, keeping them working asks nothing), then finds out whether any agent is
+/// connected. What fails is said in the status bar: an agent left behind reports to nothing.
+pub fn keep_agents_connected(cx: &mut App) {
     let Some(home) = std::env::home_dir() else { return };
     let oyez = crate::shell::oyez();
     let backups = oyez_core::settings::support_dir(&home).join("backups");
     let shell = std::env::var_os("SHELL").map_or_else(|| PathBuf::from("/bin/zsh"), PathBuf::from);
-    let moving = cx.background_executor().spawn(async move {
+    let keeping = cx.background_executor().spawn(async move {
         let left = connect::profiles(&home).iter().any(Profile::atelier_left);
-        let moved = match (left, oyez.is_file()) {
-            (false, _) => Ok(0),
-            // Hooks never point at nothing.
-            (true, false) => Err(format!("{} is not there to run", oyez.display())),
-            (true, true) => {
-                // Claude Code's server goes through its own `claude`, found where your shell finds it.
-                let path = connect::login_path(&shell);
-                let claude = connect::find_in_path(&path, Harness::Claude.name(), |program| program.is_file());
-                connect::migrate(&home, &oyez, &backups, claude.as_deref())
-            }
+        // Hooks never point at nothing.
+        if !oyez.is_file() {
+            let why =
+                left.then(|| format!("agents not moved over from Atelier: {} is not there to run", oyez.display()));
+            return (why, connect::any_connected(&home, &oyez));
+        }
+        let outdated = connect::outdated(&home, &oyez);
+        // Claude Code's server goes through its own `claude`, found where your shell finds it:
+        // a login shell, started only when one of its profiles needs it.
+        let claude = (left || outdated.iter().any(|profile| profile.harness == Harness::Claude)).then(|| {
+            let path = connect::login_path(&shell);
+            connect::find_in_path(&path, Harness::Claude.name(), |program| program.is_file())
+        });
+        let claude = claude.flatten();
+        let moved = match left {
+            true => connect::migrate(&home, &oyez, &backups, claude.as_deref()).err(),
+            false => None,
         };
-        (moved, connect::any_connected(&home, &oyez))
+        // One the move just connected is connected again as once: nothing written twice.
+        let updated = connect::update(&outdated, &oyez, &backups, claude.as_deref()).err();
+        let why = match (moved, updated) {
+            (Some(why), _) => Some(format!("agents not moved over from Atelier: {why}")),
+            (None, Some(why)) => Some(format!("agents not brought up to date: {why}")),
+            (None, None) => None,
+        };
+        (why, connect::any_connected(&home, &oyez))
     });
     cx.spawn(async move |cx| {
-        let (moved, connected) = moving.await;
+        let (why, connected) = keeping.await;
         cx.update(|cx| {
-            if let Err(why) = moved {
-                crate::vaults::say(
-                    format!("agents not moved over from Atelier: {why} \u{b7} Settings \u{203a} Agents"),
-                    cx,
-                );
+            if let Some(why) = why {
+                crate::vaults::say(format!("{why} \u{b7} Settings \u{203a} Agents"), cx);
             }
             know_connected(connected, cx);
         });
@@ -405,25 +417,11 @@ impl SettingsView {
                     .child(hook_lines(connect::described(harness)).children(notes)),
             )
         });
-        let note = shown.note.map(|note| {
-            let said = match note {
-                listing::Note::Failed(why) => {
-                    meta(why, colour::FAILED).debug_selector(move || format!("agent-error-{index}"))
-                }
-                listing::Note::OutOfDate => {
-                    let reconnect = link(("agent-reconnect", index))
-                        .debug_selector(move || format!("agent-reconnect-{index}"))
-                        .on_click(cx.listener(move |view, _, _, cx| view.connect(index, cx)))
-                        .child("reconnect");
-                    meta(format!("{} \u{b7}\u{a0}", listing::OUT_OF_DATE), colour::TEXT_SECONDARY)
-                        .debug_selector(move || format!("agent-out-of-date-{index}"))
-                        .flex()
-                        .children(self.oyez_found.then_some(reconnect))
-                }
-            };
+        let failed = shown.failed.map(|why| {
+            let said = meta(why, colour::FAILED).debug_selector(move || format!("agent-error-{index}"));
             grid().child(under().pb(px(layout::AGENT_NOTE_PAD)).child(said))
         });
-        [Some(line), hooks, note].into_iter().flatten().collect()
+        [Some(line), hooks, failed].into_iter().flatten().collect()
     }
 
     /// Any other agent: one quiet line, opening the commands its own hooks call, to copy.
@@ -1011,7 +1009,7 @@ impl SettingsView {
             .border_color(colour::HAIRLINE)
             .child(listing::QUESTION)
             .child(
-                meta(format!("{} {}", listing::CONNECTED_MEANS, listing::OFF_MEANS), colour::TEXT_SECONDARY)
+                meta(format!("{} {}", listing::CONNECTED_MEANS.join(" "), listing::OFF_MEANS), colour::TEXT_SECONDARY)
                     .debug_selector(|| "agents-connected-means".into()),
             );
         let looking = self.found.is_none().then(|| {
@@ -1438,11 +1436,11 @@ esac
     }
 
     #[gpui::test]
-    fn hooks_of_another_oyez_read_out_of_date_and_reconnect(cx: &mut TestAppContext) {
+    fn hooks_another_oyez_still_runs_read_connected_and_say_nothing(cx: &mut TestAppContext) {
         let home = TempDir::new();
         home.write(".claude-personal/settings.json", YOURS);
         let setup = setup(&home);
-        let other = home.0.join("old.app/Contents/MacOS/oyez");
+        let other = home.0.join("dev.app/Contents/MacOS/oyez");
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         std::fs::write(&other, "").unwrap();
         let profile = Profile { harness: Harness::Claude, folder: home.0.join(".claude-personal") };
@@ -1450,12 +1448,9 @@ esac
         let (view, cx) = cx.add_window_view(|window, cx| SettingsView::new(setup, window, cx));
         assert!(settle(&view, cx, |view| !view.rows().is_empty()));
         assert_eq!(view.read_with(cx, |view, _| view.rows()[0].state.clone()), Ok(Hooked::Stale));
-        assert!(cx.debug_bounds("agent-out-of-date-0").is_some(), "said under its row");
-        click(cx, "agent-reconnect-0");
-        settle(&view, cx, |view| !view.rows()[0].busy);
-        let row = view.read_with(cx, |view, _| view.rows()[0].clone());
-        assert_eq!(row.state, Ok(Hooked::Yes), "this oyez's now: {row:?}");
-        assert!(cx.debug_bounds("agent-out-of-date-0").is_none());
+        assert!(cx.debug_bounds("agent-show-hooks-0").is_some(), "connected: its details");
+        assert!(cx.debug_bounds("agent-error-0").is_none(), "it works: nothing said under it");
+        assert!(cx.debug_bounds("agent-reconnect-0").is_none());
     }
 
     #[gpui::test]
