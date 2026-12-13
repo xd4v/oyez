@@ -1605,6 +1605,9 @@ impl Workspace {
             crate::away::leave(crate::away::Leave::Quit, cx);
             return;
         }
+        // Minimized or behind another app's, the window comes to the front: a sheet no one sees
+        // would leave ⌘Q answering only it.
+        window.activate_window();
         if let Some((sheet, _)) = &self.quit_sheet {
             window.focus(&sheet.focus_handle(cx), cx);
             return;
