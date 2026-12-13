@@ -307,11 +307,7 @@ impl SettingsView {
         let lines: Vec<Div> = match agent.rows.is_empty() {
             true => {
                 let url = harness.docs();
-                let docs = div()
-                    .id(SharedString::from(format!("agent-docs-{}", harness.name())))
-                    .cursor_pointer()
-                    .text_color(colour::YOU)
-                    .hover(|style| style.text_color(colour::YOU_HOVER))
+                let docs = link(SharedString::from(format!("agent-docs-{}", harness.name())))
                     .on_click(move |_, _, cx| cx.open_url(url))
                     .child(url.trim_start_matches("https://"));
                 let said = div()
@@ -345,13 +341,9 @@ impl SettingsView {
         let home = Some(self.setup.home.as_path());
         let [name, profile, folder, more, toggle] = layout::AGENT_CELLS;
         let details = shown.details.then(|| {
-            div()
-                .id(("agent-show-hooks", index))
+            link(("agent-show-hooks", index))
                 .debug_selector(move || format!("agent-show-hooks-{index}"))
-                .cursor_pointer()
                 .text_size(px(text::META))
-                .text_color(colour::YOU)
-                .hover(|style| style.text_color(colour::YOU_HOVER))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if let Some(row) = view.rows.get_mut(index) {
                         row.hooks_shown = !row.hooks_shown;
@@ -373,10 +365,11 @@ impl SettingsView {
             });
         let line = grid()
             .child(cell(name).when(first, |cell| cell.child(harness.title())))
-            .child(cell(profile).child(listing::name(&row.profile)))
+            .child(cell(profile).child(div().min_w_0().truncate().child(listing::name(&row.profile))))
             .child(
                 cell(folder).child(
                     div()
+                        .min_w_0()
                         .truncate()
                         .text_size(px(text::META))
                         .text_color(colour::TEXT_SECONDARY)
@@ -418,12 +411,8 @@ impl SettingsView {
                     meta(why, colour::FAILED).debug_selector(move || format!("agent-error-{index}"))
                 }
                 listing::Note::OutOfDate => {
-                    let reconnect = div()
-                        .id(("agent-reconnect", index))
+                    let reconnect = link(("agent-reconnect", index))
                         .debug_selector(move || format!("agent-reconnect-{index}"))
-                        .cursor_pointer()
-                        .text_color(colour::YOU)
-                        .hover(|style| style.text_color(colour::YOU_HOVER))
                         .on_click(cx.listener(move |view, _, _, cx| view.connect(index, cx)))
                         .child("reconnect");
                     meta(format!("{} \u{b7}\u{a0}", listing::OUT_OF_DATE), colour::TEXT_SECONDARY)
@@ -439,12 +428,8 @@ impl SettingsView {
 
     /// Any other agent: one quiet line, opening the commands its own hooks call, to copy.
     fn other(&self, cx: &mut Context<Self>) -> Div {
-        let how = div()
-            .id("agents-how")
+        let how = link("agents-how")
             .debug_selector(|| "agents-how".into())
-            .cursor_pointer()
-            .text_color(colour::YOU)
-            .hover(|style| style.text_color(colour::YOU_HOVER))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.how_shown = !view.how_shown;
                 cx.notify();
@@ -461,32 +446,26 @@ impl SettingsView {
             .child(how);
         let commands = self.how_shown.then(|| {
             let oyez = self.setup.oyez.to_string_lossy().into_owned();
-            let copied = ["working", "waiting", "done"].map(|word| format!("{oyez} status {word}")).join("\n");
-            let copy = div()
-                .id("agent-copy")
+            let copied = REPORTS.map(|(_, word)| format!("{oyez} status {word}")).join("\n");
+            let copy = link("agent-copy")
                 .debug_selector(|| "agent-copy".into())
                 .pt(px(space::S4))
-                .cursor_pointer()
-                .text_color(colour::YOU)
-                .hover(|style| style.text_color(colour::YOU_HOVER))
                 .on_click(
                     cx.listener(move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
                 )
                 .child("copy");
-            let lines = [
-                ("working", "oyez status working"),
-                ("waiting on you", "oyez status waiting"),
-                ("done", "oyez status done"),
-                ("to come back", "--session <id> --resume '<command with {session}>'"),
-            ]
-            .map(|(said, command)| (said.to_string(), command.to_string()));
+            let lines: Vec<(String, String)> = REPORTS
+                .iter()
+                .map(|(said, word)| (said.to_string(), format!("oyez status {word}")))
+                .chain([("to come back".into(), "--session <id> --resume '<command with {session}>'".into())])
+                .collect();
             let (above, below) = layout::HOOKS_SHOWN_PAD;
             let note = meta(
                 "Call these from its own hooks. TASK_ID is already set in every pane.".into(),
                 colour::TEXT_SECONDARY,
             )
             .pb(px(space::S4));
-            div().pt(px(above)).pb(px(below)).child(note).child(hook_lines(lines.to_vec()).child(copy))
+            div().pt(px(above)).pb(px(below)).child(note).child(hook_lines(lines).child(copy))
         });
         div().flex().flex_col().child(line).children(commands)
     }
@@ -511,13 +490,9 @@ impl SettingsView {
             let selector = format!("agent-docs-{}", harness.name());
             columns_two(
                 div().child(harness.title()).into_any_element(),
-                div()
-                    .id(SharedString::from(selector.clone()))
+                link(SharedString::from(selector.clone()))
                     .debug_selector(move || selector)
-                    .cursor_pointer()
                     .text_size(px(text::META))
-                    .text_color(colour::YOU)
-                    .hover(|style| style.text_color(colour::YOU_HOVER))
                     .on_click(move |_, _, cx| cx.open_url(url))
                     .child(url.trim_start_matches("https://"))
                     .into_any_element(),
@@ -573,6 +548,14 @@ fn columns_two(name: gpui::AnyElement, value: gpui::AnyElement) -> Div {
         .gap(px(layout::AGENT_COLUMN_GAP))
         .child(div().flex_basis(gpui::relative(3.0 / 12.0)).flex_shrink_0().child(name))
         .child(div().flex_1().min_w_0().child(value))
+}
+
+/// The words any other agent's hooks report, as the page says each, and as `oyez status` takes it.
+const REPORTS: [(&str, &str); 3] = [("working", "working"), ("waiting on you", "waiting"), ("done", "done")];
+
+/// A link: blue where you can act, lighter under the pointer.
+fn link(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
+    div().id(id).cursor_pointer().text_color(colour::YOU).hover(|style| style.text_color(colour::YOU_HOVER))
 }
 
 /// Settings › Agents' grid: twelve columns, as the mockup's (`repeat(12, 1fr)`).
