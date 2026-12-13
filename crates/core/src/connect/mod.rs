@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub use crate::agents::Harness;
 use crate::json::Json;
 
+pub mod listing;
 pub mod server;
 use crate::quote::{first_word, shell_word};
 use crate::renamed;
