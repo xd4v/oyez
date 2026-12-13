@@ -53,6 +53,11 @@ pub fn plan(changed: &[&str], packages: &[Package]) -> Vec<Run> {
             ("src", Some(module)) => {
                 let module = module.strip_suffix("/mod").unwrap_or(module);
                 want.modules.insert(format!("{}::", module.replace('/', "::")));
+                // A file's format can change in any of core's modules, so each change reads
+                // again what every release wrote (`docs/RELEASING.md`, Upgrades).
+                if package.name == "oyez-core" {
+                    want.files.insert("samples".to_string());
+                }
             }
             ("tests", Some(file)) if !file.contains('/') => {
                 want.files.insert(file.to_string());
@@ -164,16 +169,43 @@ mod tests {
     }
 
     #[test]
+    fn any_change_to_core_s_code_reads_again_what_each_release_wrote() {
+        assert_eq!(
+            runs(&["crates/core/src/settings.rs"]),
+            ["-p oyez-core --all-features --lib -- settings::", "-p oyez-core --all-features --test samples"]
+        );
+        assert_eq!(
+            runs(&["crates/core/src/space_file.rs", "crates/core/tests/ops.rs"]),
+            [
+                "-p oyez-core --all-features --lib -- space_file::",
+                "-p oyez-core --all-features --test ops --test samples"
+            ]
+        );
+        assert_eq!(
+            runs(&["crates/app/src/board.rs"]),
+            ["-p oyez-app --all-features --bins -- board::"],
+            "not the app's"
+        );
+    }
+
+    #[test]
     fn a_module_changed_runs_its_tests_and_a_crate_s_modules_run_together() {
         assert_eq!(runs(&["crates/app/src/space_view.rs"]), ["-p oyez-app --all-features --bins -- space_view::"]);
         assert_eq!(
             runs(&["crates/core/src/vault.rs", "crates/core/src/task/frontmatter.rs", "crates/core/src/task/mod.rs"]),
-            ["-p oyez-core --all-features --lib -- task:: task::frontmatter:: vault::"],
+            [
+                "-p oyez-core --all-features --lib -- task:: task::frontmatter:: vault::",
+                "-p oyez-core --all-features --test samples"
+            ],
             "one run a crate, its filters in order, once each"
         );
         assert_eq!(
             runs(&["crates/core/src/goto.rs", "crates/app/src/palette.rs"]),
-            ["-p oyez-app --all-features --bins -- palette::", "-p oyez-core --all-features --lib -- goto::"]
+            [
+                "-p oyez-app --all-features --bins -- palette::",
+                "-p oyez-core --all-features --lib -- goto::",
+                "-p oyez-core --all-features --test samples"
+            ]
         );
     }
 
