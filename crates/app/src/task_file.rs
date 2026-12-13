@@ -606,6 +606,7 @@ impl Render for TaskFileView {
                 let (this, linked) = (cx.entity().downgrade(), cx.entity().downgrade());
                 let hovering = cx.entity().downgrade();
                 let owner = preview::Owner {
+                    view: self.editor.entity_id(),
                     written,
                     folders: self.links.folders(cx),
                     hovered: self.link_hovered.clone(),
@@ -638,6 +639,8 @@ impl Render for TaskFileView {
                 .debug_selector(|| "task-file-editor".into())
                 // ⌘ held over a link underlines it, the pointer still or not.
                 .on_modifiers_changed(crate::file_links::command_changed)
+                .id("task-file-editor")
+                .on_hover(crate::file_links::left(self.editor.entity_id()))
                 // ⌘-click, as in a terminal: the link where the click put the cursor, unless its
                 // press opened it; a relative path beside the file, then in the task's copies.
                 .on_mouse_up(

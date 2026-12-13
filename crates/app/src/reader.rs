@@ -864,6 +864,7 @@ impl Render for ReaderView {
                 let (this, linked) = (cx.entity().downgrade(), cx.entity().downgrade());
                 let hovering = cx.entity().downgrade();
                 let owner = preview::Owner {
+                    view: self.editor.entity_id(),
                     written,
                     folders: self.links.folders(cx),
                     hovered: self.link_hovered.clone(),
@@ -892,6 +893,8 @@ impl Render for ReaderView {
                 .debug_selector(|| "file-reader-text".into())
                 // ⌘ held over a link underlines it, the pointer still or not.
                 .on_modifiers_changed(crate::file_links::command_changed)
+                .id("file-reader-text")
+                .on_hover(crate::file_links::left(self.editor.entity_id()))
                 // ⌘-click, as in a terminal: the link where the click put the cursor (a click,
                 // not a drag selecting text), unless its press opened it.
                 .on_mouse_up(
@@ -1294,6 +1297,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_link_under_the_pointer_in_a_preview_is_told_to_its_window(cx: &mut gpui::TestAppContext) {
+        // `oyez-link-address`: a markdown link's address, or a path written plain under ⌘.
+        use gpui::{Modifiers, point};
+        let dir = TempDir::new();
+        dir.write("docs/plan.md", "# Plan\n");
+        dir.write("Makefile", "all:\n");
+        dir.write("notes.md", "See [the plan](docs/plan.md) now.\n\nOr Makefile here.\n");
+        let (_reader, cx) = opened(&dir, "notes.md", cx);
+        cx.dispatch_action(crate::preview::TogglePreview);
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let window = cx.update(|window, _| window.window_handle().window_id());
+        let pointed = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| crate::pointed::pointed(window, cx));
+        let file =
+            |name: &str| Some(oyez_terminal::links::Opens::File { path: dir.0.join(name), line: None, column: None });
+        let until = |cx: &mut gpui::VisualTestContext, want: &Option<oyez_terminal::links::Opens>| {
+            crate::test_support::until(|| {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                pointed(cx) == *want
+            })
+        };
+        let advance = text::ADVANCE * text::BODY;
+        let first = cx.debug_bounds("preview-block-0").expect("its first paragraph");
+        let second = cx.debug_bounds("preview-block-1").expect("its second paragraph");
+        // `See the plan now.`: on the `p` of `plan`.
+        cx.simulate_modifiers_change(Modifiers::command());
+        cx.simulate_mouse_move(point(first.left() + px(advance * 8.5), first.center().y), None, Modifiers::command());
+        assert!(until(cx, &file("docs/plan.md")), "its address, as a click opens it: {:?}", pointed(cx));
+        // `Or Makefile here.`: a path written plain, a link with ⌘.
+        cx.simulate_mouse_move(point(second.left() + px(advance * 4.5), second.center().y), None, Modifiers::command());
+        assert!(until(cx, &file("Makefile")), "{:?}", pointed(cx));
+        // On a word that opens nothing, then out of the preview.
+        cx.simulate_mouse_move(
+            point(second.left() + px(advance * 13.5), second.center().y),
+            None,
+            Modifiers::command(),
+        );
+        assert!(until(cx, &None), "`here` opens nothing: {:?}", pointed(cx));
+        cx.simulate_mouse_move(point(first.left() + px(advance * 8.5), first.center().y), None, Modifiers::command());
+        assert!(until(cx, &file("docs/plan.md")));
+        cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::command());
+        assert!(until(cx, &None), "gone out of the preview");
+    }
+
+    #[gpui::test]
     fn command_click_on_a_link_in_a_preview_opens_where_it_points(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, point};
         let dir = TempDir::new();
@@ -1446,6 +1496,38 @@ mod tests {
         });
         assert!(found, "⌘ pressed, the pointer still: the path under it");
         let _ = point(px(0.), px(0.));
+    }
+
+    #[gpui::test]
+    fn the_link_under_command_in_a_file_s_text_is_told_to_its_window(cx: &mut gpui::TestAppContext) {
+        // `oyez-link-address`: the status bar says what a click opens, as for a terminal's.
+        let dir = TempDir::new();
+        dir.write("docs/plan.md", "# Plan\n");
+        dir.write("notes.txt", "see docs/plan.md here\n");
+        let (reader, cx) = opened(&dir, "notes.txt", cx);
+        let window = cx.update(|window, _| window.window_handle().window_id());
+        let pointed = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| crate::pointed::pointed(window, cx));
+        let editor = reader.read_with(cx, |reader, _| reader.editor().clone());
+        let ask = |offset: usize, cx: &mut gpui::VisualTestContext| {
+            let asked = cx.update(|window, cx| {
+                let editor = editor.read(cx);
+                let links = editor.lsp().definition_provider.clone().expect("a file's links");
+                links.definitions(&editor.text().clone(), offset, window, cx)
+            });
+            cx.foreground_executor().block_test(asked).expect("asked");
+        };
+        ask(6, cx);
+        let plan = dir.0.join("docs/plan.md");
+        assert_eq!(pointed(cx), Some(oyez_terminal::links::Opens::File { path: plan, line: None, column: None }));
+        ask(18, cx);
+        assert_eq!(pointed(cx), None, "`here` opens nothing");
+        // Out of the text with ⌘ held: the editor asks nothing, and its link is no longer under it.
+        ask(6, cx);
+        let inside = editor.update(cx, |editor, _| editor.range_to_bounds(&(9..10))).map(|b| b.center()).unwrap();
+        cx.simulate_mouse_move(inside, None, gpui::Modifiers::command());
+        cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, gpui::Modifiers::command());
+        cx.run_until_parked();
+        assert_eq!(pointed(cx), None, "gone out of the text");
     }
 
     #[gpui::test]

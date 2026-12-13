@@ -171,6 +171,10 @@ pub mod layout {
     /// Between the parts of a note at the status bar's right (a failed delete: its dot, what
     /// happened, retry; `gap: 12px`).
     pub const STATUS_NOTE_GAP: f32 = 12.0;
+    /// Between `open`, the lock and where a link goes, in the status bar (`oyez-link-address`,
+    /// `gap: 8px`); and the lock's size.
+    pub const STATUS_LINK_GAP: f32 = S8;
+    pub const LINK_LOCK: f32 = 12.0;
     /// Between dots side by side (a board's agents in the sidebar, `gap: 4px`).
     pub const DOT_GAP: f32 = S4;
     /// Between a sidebar entry's name and its dots.
@@ -415,12 +419,24 @@ pub mod layout {
     pub const KEY_CHIP_PAD_X: f32 = 6.0;
     pub const KEY_CHIP_MIN: f32 = 12.0;
     pub const KEY_CHIP_GAP: f32 = S4;
-    /// An agent's row: its padding, the space between its lines, its four columns' shares
-    /// (`span 3 / 4 / 3 / 2` of twelve) and the space between them.
-    pub const AGENT_ROW_PAD: f32 = 12.0;
-    pub const AGENT_ROW_GAP: f32 = 10.0;
-    pub const AGENT_COLUMNS: [f32; 4] = [3.0, 4.0, 3.0, 2.0];
+    /// Settings › Agents (`oyez-settings-agents`): its question and sentence over a hairline (the
+    /// space below them), its grid of twelve columns and the space between them, and the lines
+    /// each of its cells starts and ends at: the agent, its profile, its folder, its details, its
+    /// switch, then what sits under a profile's row (from the profile's column on).
+    pub const AGENTS_INTRO_PAD: f32 = 12.0;
+    pub const AGENTS_GRID: u16 = 12;
     pub const AGENT_COLUMN_GAP: f32 = S16;
+    pub const AGENT_CELLS: [(i16, i16); 5] = [(1, 4), (4, 6), (6, 10), (10, 12), (12, 13)];
+    pub const AGENT_UNDER: (i16, i16) = (4, 13);
+    /// An agent's padding (vertical) over its hairline, a profile's line's height, and the space
+    /// below what a profile's row says under it.
+    pub const AGENT_GROUP_PAD: f32 = S8;
+    pub const AGENT_LINE: f32 = S32;
+    pub const AGENT_NOTE_PAD: f32 = S8;
+    /// Another agent's line, below the agents.
+    pub const AGENTS_OTHER_TOP: f32 = S8;
+    /// How strongly a switch is drawn while it changes or cannot (`opacity: .5`).
+    pub const SWITCH_DIMMED_STRENGTH: f32 = 0.5;
     /// No agent found (`oyez-agents-none`): its title below the heading, the space above and
     /// below its sentence, a docs row's padding, the Look again line above its rows and between
     /// its parts, and another agent's line below its heading.
@@ -434,8 +450,8 @@ pub mod layout {
     /// the space between its lines.
     pub const HOOK_EVENT_WIDTH: f32 = 28.0 * super::text::ADVANCE * super::text::META;
     pub const HOOK_LINE_GAP: f32 = S4;
-    /// Above a connected row's hooks, once shown (`padding-top: 6px`).
-    pub const HOOKS_SHOWN_PAD: f32 = 6.0;
+    /// Around a profile's details, once shown (`padding: 4px 0 12px`): above, below.
+    pub const HOOKS_SHOWN_PAD: (f32, f32) = (S4, 12.0);
     /// The title after the traffic lights in a bare title bar (`gap: 24px`).
     pub const BARE_TITLE_INSET: f32 = S8;
     /// A menu taller than this scrolls.
@@ -517,6 +533,22 @@ pub mod layout {
     /// A dialog that asks first (`oyez-task-delete`): its width, how far down, its padding
     /// (vertical, horizontal), and its lines' padding and label column (`14ch` at the meta size).
     pub const DIALOG_WIDTH: f32 = 480.0;
+    /// ⌘Q's dialog (`oyez-quit`): its three buttons on one line.
+    pub const QUIT_DIALOG_WIDTH: f32 = 520.0;
+
+    /// The menu bar item while the window is closed (`oyez-menu-bar`), in points: its padding at
+    /// each end, from a dot to its count, between one count and the next dot.
+    pub const MENU_BAR_PAD: f32 = S8;
+    pub const MENU_BAR_DOT_GAP: f32 = S4;
+    pub const MENU_BAR_GROUP_GAP: f32 = S8;
+    /// A lime dot's dark ring, to be seen on a light menu bar: its width and its black's alpha.
+    pub const MENU_BAR_LIME_RING: (f32, f32) = (0.5, 0.35);
+    /// A row of its menu: its height, where its dot sits, from the dot to the task, from the task to
+    /// what it does, its right padding; its highlight's inset and corners, as macOS draws a menu's.
+    pub const MENU_ROW_HEIGHT: f32 = 22.0;
+    pub const MENU_ROW_INSET: f32 = 14.0;
+    pub const MENU_ROW_GAP: f32 = S8;
+    pub const MENU_ROW_HIGHLIGHT: (f32, f32) = (5.0, 4.0);
     pub const DIALOG_TOP: f32 = 200.0;
     pub const DIALOG_PAD: (f32, f32) = (20.0, S24);
     pub const DIALOG_LINES_PAD: f32 = 12.0;

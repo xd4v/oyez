@@ -127,6 +127,65 @@ pub fn find(
     find_in_text(&line.text, index, folder, home, kind_of, task)
 }
 
+/// What the status bar says a ⌘-click opens, after `open` (`oyez-link-address`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    /// Where it goes: an address without `https://`, a whole path (`~` for home), a task's id.
+    pub text: String,
+    /// The bytes of `text` said brightest: an address's host, else all of it.
+    pub bright: Range<usize>,
+    /// A web page sent without https, not on this Mac: the open lock before it.
+    pub insecure: bool,
+    /// It opens in Finder: `in Finder` after it.
+    pub in_finder: bool,
+}
+
+/// What `opens` is said as while ⌘ is held over it, `home` written `~`.
+pub fn said(opens: &Opens, home: Option<&Path>) -> Said {
+    let whole = |text: String, in_finder| Said { bright: 0..text.len(), text, insecure: false, in_finder };
+    match opens {
+        Opens::Url(url) => said_url(&oyez_core::words::shown(url)),
+        Opens::File { path, line, column } => {
+            let place = [line, column].into_iter().flatten().map(|n| format!(":{n}")).collect::<String>();
+            whole(format!("{}{place}", from_home(path, home)), false)
+        }
+        Opens::Folder(path) => whole(format!("{}/", from_home(path, home).trim_end_matches('/')), true),
+        Opens::Package(path) => whole(from_home(path, home), true),
+        Opens::Task(id) => whole(oyez_core::words::shown(id), false),
+    }
+}
+
+/// An address said: a web page's without its scheme, its host (after any `name@`) brightest, and
+/// insecure when it is `http` to somewhere not this Mac.
+fn said_url(url: &str) -> Said {
+    let web = ["https", "http"].into_iter().find(|scheme| scheme_is(url, scheme));
+    let text = match web {
+        Some(scheme) => url[scheme.len()..].trim_start_matches(':').trim_start_matches('/'),
+        None => url,
+    };
+    let authority = text.find("://").map_or(0, |at| at + 3);
+    let end = text[authority..].find(['/', '?', '#']).map_or(text.len(), |at| authority + at);
+    let host = text[authority..end].rfind('@').map_or(authority, |at| authority + at + 1);
+    let name = text[host..end].to_ascii_lowercase();
+    // Its port aside: `[::1]:3000` and `localhost:3000`.
+    let name = match name.split_once(']') {
+        Some((v6, _)) => format!("{v6}]"),
+        None => name.split(':').next().unwrap_or_default().to_string(),
+    };
+    let local = name == "localhost" || name.ends_with(".localhost") || name == "127.0.0.1" || name == "[::1]";
+    Said { bright: host..end, insecure: web == Some("http") && !local, in_finder: false, text: text.to_string() }
+}
+
+/// A path as said: from `~` when it is under `home`.
+fn from_home(path: &Path, home: Option<&Path>) -> String {
+    let shown = |path: &Path| oyez_core::words::shown(&path.to_string_lossy());
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", shown(rest)),
+        None => shown(path),
+    }
+}
+
 /// Whether an address you cannot see may open: a web page (the browser shows where it went) or a
 /// file on this Mac. Another app's scheme could act on its own.
 fn unseen_opens(url: &str) -> bool {
@@ -667,6 +726,77 @@ mod tests {
             Some(Opens::Url("https://e.com/b".into())),
             "what you read is what opens"
         );
+    }
+
+    #[test]
+    fn a_link_is_said_as_where_it_goes_its_host_brightest() {
+        let home = Some(Path::new("/Users/me"));
+        let url = |url: &str| said(&Opens::Url(url.into()), home);
+        let bright = |said: &Said| said.text[said.bright.clone()].to_string();
+        let docs = url("https://github.com/alacritty/alacritty/releases/tag/v0.15.0");
+        assert_eq!(docs.text, "github.com/alacritty/alacritty/releases/tag/v0.15.0", "https:// left out");
+        assert_eq!((bright(&docs), docs.insecure, docs.in_finder), ("github.com".into(), false, false));
+        assert_eq!(url("HTTPS://docs.rs").text, "docs.rs");
+        // The host is what goes after the last `@`: the words before it are a name, not a place.
+        let trick = url("https://docs.rs@evil.example/login");
+        assert_eq!((trick.text.as_str(), bright(&trick).as_str()), ("docs.rs@evil.example/login", "evil.example"));
+        assert_eq!(bright(&url("https://e.example?q=a/b")), "e.example");
+        // Any other scheme is said as written: it is not a web page.
+        let ssh = url("ssh://git.example.org/repo");
+        assert_eq!(
+            (ssh.text.as_str(), bright(&ssh).as_str(), ssh.insecure),
+            ("ssh://git.example.org/repo", "git.example.org", false)
+        );
+    }
+
+    #[test]
+    fn a_web_page_without_https_is_insecure_unless_it_is_on_this_mac() {
+        let url = |url: &str| said(&Opens::Url(url.into()), None);
+        let wiki = url("http://wiki.example.org/setup/vpn");
+        assert_eq!((wiki.text.as_str(), wiki.insecure), ("wiki.example.org/setup/vpn", true));
+        for local in [
+            "http://localhost:3000/board",
+            "HTTP://LOCALHOST",
+            "http://127.0.0.1:8080",
+            "http://[::1]:3000/",
+            "http://app.localhost/",
+        ] {
+            assert!(!url(local).insecure, "{local}: a dev server is not at risk");
+        }
+        assert_eq!(url("http://localhost:3000/board").text, "localhost:3000/board");
+        let local = url("http://localhost:3000/board");
+        assert_eq!(&local.text[local.bright], "localhost:3000");
+        assert!(url("http://localhost.evil.example/").insecure, "only a name that ends in localhost");
+        assert!(url("http://me@localhost.example/").insecure);
+    }
+
+    #[test]
+    fn a_path_is_said_whole_from_home_and_a_task_by_its_id() {
+        let home = Some(Path::new("/Users/me"));
+        let say = |opens: Opens| {
+            let said = said(&opens, home);
+            assert_eq!(said.bright, 0..said.text.len(), "all of it bright");
+            (said.text, said.in_finder)
+        };
+        let file = |path: &str, line, column| Opens::File { path: path.into(), line, column };
+        assert_eq!(say(file("/Users/me/w/src/grid.rs", Some(42), None)), ("~/w/src/grid.rs:42".into(), false));
+        assert_eq!(say(file("/Users/me/w/a.rs", Some(4), Some(2))).0, "~/w/a.rs:4:2");
+        assert_eq!(say(file("/etc/hosts", None, None)).0, "/etc/hosts");
+        assert_eq!(say(file("/Users/meg/a", None, None)).0, "/Users/meg/a", "another's home is not yours");
+        assert_eq!(say(Opens::Folder("/Users/me/w/crates".into())), ("~/w/crates/".into(), true));
+        assert_eq!(say(Opens::Folder("/Users/me".into())), ("~/".into(), true));
+        assert_eq!(
+            say(Opens::Package("/Applications/Calculator.app".into())),
+            ("/Applications/Calculator.app".into(), true)
+        );
+        assert_eq!(say(Opens::Task("fix-auth".into())), ("fix-auth".into(), false));
+    }
+
+    #[test]
+    fn what_a_link_is_said_as_shows_no_control_or_direction_marks() {
+        let said = said(&Opens::Url("https://e.example/\u{202e}gpj.exe\u{7}".into()), None);
+        assert_eq!(said.text, "e.example/gpj.exe ");
+        assert_eq!(&said.text[said.bright], "e.example");
     }
 
     #[test]

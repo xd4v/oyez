@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub use crate::agents::Harness;
 use crate::json::Json;
 
+pub mod listing;
 pub mod server;
 use crate::quote::{first_word, shell_word};
 use crate::renamed;
@@ -618,6 +619,11 @@ impl Profile {
         }
     }
 
+    /// The `oyez` its hooks run: none without ours. Reads the disk.
+    pub fn runs(&self) -> Option<PathBuf> {
+        hooks_run(self.harness, &self.read(Piece::Hooks).ok().flatten()?)
+    }
+
     /// Whether its files have what connecting writes in them, for this `oyez`. Reads the disk.
     pub fn state(&self, oyez: &Path) -> Result<Hooked, String> {
         let states = self.pieces().iter().map(|piece| self.state_of(*piece, self.read(*piece)?.as_deref(), oyez));
@@ -1000,6 +1006,56 @@ pub fn migrate(home: &Path, oyez: &Path, backups: &Path, claude: Option<&Path>) 
     if failed.is_empty() { Ok(moved) } else { Err(failed.join("; ")) }
 }
 
+/// The profiles connected before that are out of date with this `oyez`: some of what connecting
+/// writes is missing or older. Not one another copy of oyez still on this Mac runs: its own, and
+/// working. Reads the disk.
+pub fn outdated(home: &Path, oyez: &Path) -> Vec<Profile> {
+    let outdated = |profile: &Profile| match profile.linked(oyez) {
+        Ok(state) => to_update(&state, profile.runs().as_deref(), oyez, Path::is_file),
+        Err(_) => false,
+    };
+    profiles(home).into_iter().filter(outdated).collect()
+}
+
+/// Brings `profiles` up to date with this `oyez`, as a connect does (backed up, merged, its first
+/// backup kept for an exact undo): how many were, or what could not be. You connected them;
+/// keeping them working asks nothing more (David, 13 December 2026). Claude Code's is left for
+/// now when `claude` is not found: its tools go through it. Reads and writes the agents' files,
+/// and runs `claude`: off the UI thread.
+pub fn update(profiles: &[Profile], oyez: &Path, backups: &Path, claude: Option<&Path>) -> Result<usize, String> {
+    let mut updated = 0;
+    let mut failed = Vec::new();
+    for profile in profiles.iter().filter(|profile| profile.harness != Harness::Claude || claude.is_some()) {
+        match profile.link(oyez, backups, claude) {
+            Ok(()) => updated += 1,
+            Err(why) => failed.push(why),
+        }
+    }
+    if failed.is_empty() { Ok(updated) } else { Err(failed.join("; ")) }
+}
+
+/// Whether a connection is to be brought up to date with this `oyez`: some of it is missing or
+/// older, and its hooks do not run another oyez that `exists`.
+fn to_update(state: &Hooked, runs: Option<&Path>, oyez: &Path, exists: impl Fn(&Path) -> bool) -> bool {
+    *state == Hooked::Stale && !runs.is_some_and(|runs| runs != oyez && exists(runs))
+}
+
+/// The `oyez` a hooks file runs, as it says: none without ours (Atelier's `atl` is not).
+fn hooks_run(harness: Harness, text: &str) -> Option<PathBuf> {
+    let program = match harness {
+        // pi's extension names it once, as a JSON string.
+        Harness::Pi => {
+            let line = text.lines().find_map(|line| line.strip_prefix("const OYEZ = ")?.strip_suffix(';'))?;
+            Json::parse(line).ok()?.as_str()?.to_string()
+        }
+        _ => {
+            let fields = fields(Some(text)).ok()?;
+            handlers(&fields).into_iter().find_map(ours)?
+        }
+    };
+    (program_name(&program) == "oyez").then(|| PathBuf::from(program))
+}
+
 /// Whether a hooks config still has Atelier's hooks, or its trust in Atelier's tools.
 fn atelier_hooks(text: &str) -> bool {
     let Ok(fields) = fields(Some(text)) else { return false };
@@ -1251,6 +1307,32 @@ mod tests {
     const CLAUDE: &str = "claude --resume {session}";
     const CODEX: &str = "codex resume {session}";
     const PI: &str = "pi --session {session}";
+
+    #[test]
+    fn a_hooks_file_says_which_oyez_it_runs() {
+        let other = Path::new("/Users/me/dev/oyez.app/Contents/MacOS/oyez");
+        let claude = add_hooks(None, other, Harness::Claude, CLAUDE).unwrap();
+        assert_eq!(hooks_run(Harness::Claude, &claude).as_deref(), Some(other));
+        let codex = add_hooks(None, oyez(), Harness::Codex, CODEX).unwrap();
+        assert_eq!(hooks_run(Harness::Codex, &codex).as_deref(), Some(oyez()));
+        assert_eq!(hooks_run(Harness::Pi, &pi_extension(other, PI)).as_deref(), Some(other));
+        assert_eq!(hooks_run(Harness::Claude, "{\"model\": \"opus\"}"), None, "none of ours");
+        assert_eq!(hooks_run(Harness::Claude, "{ broken"), None);
+        assert_eq!(hooks_run(Harness::Pi, "// mine\n"), None);
+    }
+
+    #[test]
+    fn a_connection_out_of_date_is_brought_up_to_date_unless_another_oyez_still_runs_it() {
+        let here = |_: &Path| true;
+        let gone = |_: &Path| false;
+        let other = Path::new("/Users/me/dev/oyez.app/Contents/MacOS/oyez");
+        assert!(to_update(&Hooked::Stale, Some(oyez()), oyez(), here), "an older oyez wrote fewer of its pieces");
+        assert!(to_update(&Hooked::Stale, None, oyez(), here), "its hooks gone, the rest still there");
+        assert!(to_update(&Hooked::Stale, Some(other), oyez(), gone), "an oyez since moved or deleted: runs nothing");
+        assert!(!to_update(&Hooked::Stale, Some(other), oyez(), here), "another copy's, and it works");
+        assert!(!to_update(&Hooked::Yes, Some(oyez()), oyez(), here), "up to date");
+        assert!(!to_update(&Hooked::No, None, oyez(), here), "never connected: never connected for you");
+    }
 
     #[test]
     fn a_hook_runs_oyez_s_own_oyez_by_its_full_path_saying_how_to_resume() {

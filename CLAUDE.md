@@ -45,6 +45,12 @@ is the line that matters most on screen. Everything else earns its place by deep
    remember, simplify it before building it. Prefer a forgiving reading over an error state: read
    what can be read, ignore the rest, never make something disappear. Every rule the user must
    learn is a cost; an edge case gets a better default, not a new rule.
+4. **Do it for them, behind the scenes.** Whatever oyez can do for the user without asking, it
+   does, quietly, so the app feels like magic: a state they would have to read and act on (out of
+   date, reconnect, refresh) is a chore oyez should have done. The limits: only what they already
+   chose (they connected the agent; keeping it working is the same choice), done exactly as they
+   would do it by hand (backed up, undone exactly), never touching what is not oyez's or this
+   copy's, and a failure still said (the status bar), never swallowed.
 
 When two options are close, pick the one the user would feel, not the one with more capability.
 
@@ -110,6 +116,11 @@ file, act on each note, then answer each on its thread, what changed or what you
 curl -s -X POST 127.0.0.1:<port>/__feedback/reply -H 'content-type: application/json' \
   -d '{"id":"<note id>","by":"agent","text":"<answer>"}'
 ```
+
+**After drawing or changing mockups, list the pages** (David, 13 December 2026): end the message
+with each one's address on the running server, one per line
+(`http://127.0.0.1:<port>/oyez-quit.html`), starting the server in a pane if it is not running, so
+he opens the right one without looking for it.
 
 Never resolve a note: resolving is his, from the page. A proposal drawn for him to judge in place
 carries `class="draft" data-draft="<what it is>"` (outlined by the tool) until he keeps it.

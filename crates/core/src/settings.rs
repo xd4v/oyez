@@ -68,6 +68,9 @@ pub struct Agents {
     /// `wait_for_exit`); off, they run commands in their own shell, as pi and Claude Code do alone
     /// (David, 9 December 2026).
     pub open_panes: bool,
+    /// Each agent in a pane when oyez quit starts again at launch, in its space opened behind the
+    /// window, waiting on you; off, each comes back when its task opens (David, 13 December 2026).
+    pub back_at_launch: bool,
 }
 
 /// What an agent is told when it asks for a pane with them off, and why.
@@ -75,7 +78,7 @@ pub const PANES_OFF: &str = "the person turned off agents opening panes in oyez'
 
 impl Default for Agents {
     fn default() -> Agents {
-        Agents { open_panes: true }
+        Agents { open_panes: true, back_at_launch: false }
     }
 }
 
@@ -166,7 +169,11 @@ fn read(json: &Json, schema: i64) -> Settings {
     let boards = json.get("boards").map_or_else(Boards::default, Boards::read);
     // Missing, or not a yes or no: on.
     let open_panes = json.get("agents").and_then(|agents| agents.get("open_panes")).and_then(Json::as_bool);
-    let agents = Agents { open_panes: open_panes.unwrap_or(Agents::default().open_panes) };
+    let back_at_launch = json.get("agents").and_then(|agents| agents.get("back_at_launch")).and_then(Json::as_bool);
+    let agents = Agents {
+        open_panes: open_panes.unwrap_or(Agents::default().open_panes),
+        back_at_launch: back_at_launch.unwrap_or(Agents::default().back_at_launch),
+    };
     // Key by key: one that is not a string is left, the others kept.
     let keys = match json.get("keys") {
         Some(Json::Object(fields)) => fields
@@ -340,7 +347,13 @@ fn to_json(settings: &Settings) -> Json {
         ("vaults", Json::Array(vaults.collect())),
         ("current", Json::opt_str(current.as_deref())),
         ("boards", settings.boards.to_json()),
-        ("agents", Json::object([("open_panes", Json::Bool(settings.agents.open_panes))])),
+        (
+            "agents",
+            Json::object([
+                ("open_panes", Json::Bool(settings.agents.open_panes)),
+                ("back_at_launch", Json::Bool(settings.agents.back_at_launch)),
+            ]),
+        ),
         ("general", Json::object([("check_updates", Json::Bool(settings.general.check_updates))])),
         (
             "keys",
@@ -479,7 +492,7 @@ mod tests {
         remember(&path, &whimsical, Some("whimsical")).unwrap();
         remember(&path, &personal, None).unwrap();
         set_boards(&path, Boards { fold_tests: false, ..Boards::default() }).unwrap();
-        set_agents(&path, Agents { open_panes: false }).unwrap();
+        set_agents(&path, Agents { open_panes: false, ..Agents::default() }).unwrap();
         set_keys(&path, &[("Quit".into(), "cmd-q".into())]).unwrap();
         let before = std::fs::read_to_string(&path).unwrap();
         let settings = load(&path).unwrap();
@@ -539,12 +552,25 @@ mod tests {
     }
 
     #[test]
+    fn agents_back_at_launch_is_kept_and_off_unless_said_on() {
+        let dir = std::env::temp_dir().join(format!("oyez-back-at-launch-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        assert!(!Agents::default().back_at_launch, "off: each comes back when its task opens");
+        set_agents(&path, Agents { back_at_launch: true, ..Agents::default() }).unwrap();
+        let agents = load(&path).unwrap().agents;
+        assert!(agents.back_at_launch && agents.open_panes, "kept, beside the other");
+        let odd = r#"{"schema":2,"agents":{"back_at_launch":"yes"}}"#;
+        assert_eq!(read(&Json::parse(odd).unwrap(), 2).agents, Agents::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn agents_opening_panes_is_kept_and_on_unless_said_off() {
         let dir = std::env::temp_dir().join(format!("oyez-agents-{}", std::process::id()));
         let path = dir.join("settings.json");
         assert!(Agents::default().open_panes, "on, as before");
         remember(&path, Path::new("/a/personal"), None).unwrap();
-        set_agents(&path, Agents { open_panes: false }).unwrap();
+        set_agents(&path, Agents { open_panes: false, ..Agents::default() }).unwrap();
         set_boards(&path, Boards { confirm_hooks: false, ..Boards::default() }).unwrap();
         let settings = load(&path).unwrap();
         assert!(!settings.agents.open_panes, "kept, by the boards set after");
@@ -563,7 +589,7 @@ mod tests {
         assert!(General::default().check_updates, "on");
         remember(&path, Path::new("/a/personal"), None).unwrap();
         set_general(&path, General { check_updates: false }).unwrap();
-        set_agents(&path, Agents { open_panes: false }).unwrap();
+        set_agents(&path, Agents { open_panes: false, ..Agents::default() }).unwrap();
         let settings = load(&path).unwrap();
         assert!(!settings.general.check_updates, "kept, by the agents set after");
         assert!(!settings.agents.open_panes);
@@ -582,7 +608,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, r#"{"schema":2,"username":"xd4v"}"#).unwrap();
         assert_eq!(load(&path).unwrap().username.as_deref(), Some("xd4v"));
-        set_agents(&path, Agents { open_panes: false }).unwrap();
+        set_agents(&path, Agents { open_panes: false, ..Agents::default() }).unwrap();
         assert_eq!(load(&path).unwrap().username.as_deref(), Some("xd4v"), "kept through a switch");
         set_username(&path, Some("jane")).unwrap();
         let settings = load(&path).unwrap();

@@ -509,6 +509,46 @@ fn what_atelier_connected_moves_to_oyez_whole_and_still_undoes_to_before_atelier
 }
 
 #[test]
+fn what_is_out_of_date_is_brought_up_to_date_and_another_oyez_s_left_as_it_is() {
+    let dir = TempDir::new();
+    let (program, _) = fake_claude(&dir);
+    // Connected by an oyez since moved: its hooks run nothing.
+    let moved = Profile { harness: Harness::Claude, folder: dir.0.join(".claude-personal") };
+    fs::create_dir_all(&moved.folder).unwrap();
+    moved.link(&dir.0.join("Downloads/oyez.app/Contents/MacOS/oyez"), &backups(&dir), Some(&program)).unwrap();
+    // Connected by another copy of oyez still on this Mac: its own, and working.
+    let other = dir.0.join("dev/oyez.app/Contents/MacOS/oyez");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "").unwrap();
+    let copy = Profile { harness: Harness::Pi, folder: dir.0.join(".pi/agent") };
+    fs::create_dir_all(&copy.folder).unwrap();
+    copy.link(&other, &backups(&dir), None).unwrap();
+    let copy_s = fs::read_to_string(copy.file()).unwrap();
+    // Connected by this oyez when it wrote fewer pieces: its server since gone.
+    let partial = Profile { harness: Harness::Codex, folder: dir.0.join(".codex") };
+    fs::create_dir_all(&partial.folder).unwrap();
+    partial.link(oyez(), &backups(&dir), None).unwrap();
+    fs::write(partial.folder.join("config.toml"), "model = \"gpt-5.5\"\n").unwrap();
+    for profile in [&moved, &copy, &partial] {
+        assert_eq!(profile.linked(oyez()), Ok(Hooked::Stale), "{:?}", profile.harness);
+    }
+
+    let outdated = |dir: &TempDir| connect::outdated(&dir.0, oyez());
+    assert_eq!(outdated(&dir), [moved.clone(), partial.clone()], "not another oyez's");
+    assert_eq!(
+        connect::update(&outdated(&dir), oyez(), &backups(&dir), None),
+        Ok(1),
+        "Claude Code not found: left for now"
+    );
+    assert_eq!(partial.linked(oyez()), Ok(Hooked::Yes));
+    assert_eq!(moved.linked(oyez()), Ok(Hooked::Stale));
+    assert_eq!(connect::update(&outdated(&dir), oyez(), &backups(&dir), Some(&program)), Ok(1));
+    assert_eq!(moved.linked(oyez()), Ok(Hooked::Yes), "this oyez's now");
+    assert_eq!(fs::read_to_string(copy.file()).unwrap(), copy_s, "another oyez's, untouched");
+    assert_eq!(outdated(&dir), [], "once is enough");
+}
+
+#[test]
 fn a_profile_without_atelier_s_is_left_alone_by_the_move() {
     let dir = TempDir::new();
     let yours = fixture("claude-with-hooks.json");

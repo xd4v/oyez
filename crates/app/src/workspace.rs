@@ -29,6 +29,7 @@ use crate::move_flow::{ConfirmHook, HookChoice, Moving, Stopped};
 use crate::new_board::{BoardSheetEvent, NewBoardSheet};
 use crate::new_task::{NewTaskSheet, SheetEvent};
 use crate::palette::{Choice, Mode, Palette, PaletteEvent};
+use crate::quit_sheet::{QuitChoice, QuitSheet};
 use crate::reader::ReaderView;
 use crate::remove_vault::{RemoveChoice, RemoveVaultSheet};
 use crate::space_view::{CloseTab, Rang, Save, SpaceView, Store};
@@ -132,6 +133,8 @@ pub struct Workspace {
     note: Option<Note>,
     /// The dialog asking before a task with live agents is deleted, while it is open.
     delete_sheet: Option<(Entity<DeleteSheet>, Subscription)>,
+    /// ⌘Q's question, while something works (`oyez-quit`).
+    quit_sheet: Option<(Entity<QuitSheet>, Subscription)>,
     /// Adding a vault (decisions.md §4 Several vaults), while its sheet is open.
     add_vault: Option<(Entity<AddVaultSheet>, Subscription)>,
     /// Removing a vault, while its sheet is open, and its push being followed.
@@ -256,6 +259,7 @@ impl Workspace {
             trouble: None,
             note: None,
             delete_sheet: None,
+            quit_sheet: None,
             palette: None,
             add_vault: None,
             remove_vault: None,
@@ -1075,6 +1079,7 @@ impl Workspace {
         self.sheet.is_some()
             || self.board_sheet.is_some()
             || self.delete_sheet.is_some()
+            || self.quit_sheet.is_some()
             || self.add_vault.is_some()
             || self.remove_vault.is_some()
     }
@@ -1590,6 +1595,43 @@ impl Workspace {
         });
         window.focus(&sheet.focus_handle(cx), cx);
         self.delete_sheet = Some((sheet, subscription));
+        cx.notify();
+    }
+
+    /// Whether ⌘Q's sheet is open.
+    #[cfg(test)]
+    pub fn is_asking_to_quit(&self) -> bool {
+        self.quit_sheet.is_some()
+    }
+
+    /// ⌘Q (`oyez-quit`): quits at once unless something in `live` works that quitting would stop;
+    /// then asks, over whatever else is open.
+    pub fn ask_to_quit(&mut self, live: oyez_core::live::Live, window: &mut Window, cx: &mut Context<Self>) {
+        if !live.asks_before_quitting() {
+            crate::away::leave(crate::away::Leave::Quit, cx);
+            return;
+        }
+        // Minimized or behind another app's, the window comes to the front: a sheet no one sees
+        // would leave ⌘Q answering only it.
+        window.activate_window();
+        if let Some((sheet, _)) = &self.quit_sheet {
+            window.focus(&sheet.focus_handle(cx), cx);
+            return;
+        }
+        let sheet = cx.new(|cx| QuitSheet::new(&live, cx));
+        let subscription = cx.subscribe_in(&sheet, window, |workspace, _, choice: &QuitChoice, window, cx| {
+            workspace.quit_sheet = None;
+            workspace.show(window, cx);
+            workspace.ask_waiting(window, cx);
+            cx.notify();
+            match choice {
+                QuitChoice::Keep => crate::away::leave(crate::away::Leave::KeepWorking, cx),
+                QuitChoice::Stop => crate::away::leave(crate::away::Leave::Quit, cx),
+                QuitChoice::Cancel => {}
+            }
+        });
+        window.focus(&sheet.focus_handle(cx), cx);
+        self.quit_sheet = Some((sheet, subscription));
         cx.notify();
     }
 
@@ -2197,6 +2239,17 @@ impl Workspace {
         Some(crate::space_view::DiffSource { load, code, vault, task })
     }
 
+    /// Agents back at launch (Settings › Agents): each of `tasks`' spaces started behind the
+    /// window, its agents resuming in their panes; a task no longer in the vault, or open, is left.
+    pub fn resume_behind(&mut self, tasks: Vec<TaskId>, window: &mut Window, cx: &mut Context<Self>) {
+        for task in tasks {
+            let there = self.model.read(cx).vault().find(&task).is_ok();
+            if there && !self.spaces.contains_key(&task) {
+                self.start_space(task, window, cx);
+            }
+        }
+    }
+
     /// Starts a task's space: its saved layout read off the UI thread, then its panes.
     fn start_space(&mut self, task: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.starting.insert(task.clone()) {
@@ -2580,6 +2633,10 @@ impl Render for Workspace {
             .children(self.delete_sheet.as_ref().map(|(sheet, _)| {
                 let corner = anchored().position_mode(AnchoredPositionMode::Window).position(point(px(0.0), px(0.0)));
                 deferred(corner.child(sheet.clone())).with_priority(1)
+            }))
+            .children(self.quit_sheet.as_ref().map(|(sheet, _)| {
+                let corner = anchored().position_mode(AnchoredPositionMode::Window).position(point(px(0.0), px(0.0)));
+                deferred(corner.child(sheet.clone())).with_priority(2)
             }))
             .children(self.confirming.as_ref().map(|(_, view, _)| {
                 let corner = anchored().position_mode(AnchoredPositionMode::Window).position(point(px(0.0), px(0.0)));
@@ -3927,7 +3984,9 @@ mod tests {
         let missing = ask_live(&workspace, Request::OpenSpace { task: task("nope") }, cx);
         assert!(missing.borrow().clone().unwrap().is_err());
         // Agents' panes turned off in Settings › Agents: an agent started before is told so.
-        cx.update(|_, cx| crate::prefs::know_agents(oyez_core::settings::Agents { open_panes: false }, cx));
+        cx.update(|_, cx| {
+            crate::prefs::know_agents(oyez_core::settings::Agents { open_panes: false, ..Default::default() }, cx)
+        });
         let run = Request::Run {
             task: task("drag-cards"),
             caller: Some(PaneId(0)),
@@ -5824,6 +5883,123 @@ mod tests {
         }));
         assert!(workspace.read_with(cx, |w, _| w.delete_sheet.is_none()), "nothing to ask");
         assert!(workspace.read_with(cx, |w, cx| w.model.read(cx).vault().board("empty").is_none()));
+    }
+
+    /// What leaving asked of the platform, recorded instead of done.
+    fn fake_leaving(cx: &mut VisualTestContext) -> std::rc::Rc<std::cell::RefCell<Vec<crate::away::Leave>>> {
+        let left = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let record = left.clone();
+        cx.update(|_, cx| {
+            let call: crate::away::Call = std::rc::Rc::new(move |leave, _| record.borrow_mut().push(leave));
+            cx.set_global(crate::away::Leaving(call));
+        });
+        left
+    }
+
+    /// What ⌘Q sees: the workspace's vault, its agents and hooks.
+    fn live(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> oyez_core::live::Live {
+        workspace.read_with(cx, |w, cx| crate::quitting::gather([(w.model.read(cx).root(), &w.model)], cx))
+    }
+
+    fn report(workspace: &Entity<Workspace>, id: &str, report: oyez_core::agents::Report, cx: &mut VisualTestContext) {
+        let agents = workspace.read_with(cx, |w, cx| w.model.read(cx).agents().clone());
+        agents.update(cx, |agents, cx| {
+            agents.opened(&task(id), PaneId(0));
+            let claude = oyez_core::agents::Detail { harness: Some("claude".into()), ..Default::default() };
+            agents.report_with(&task(id), PaneId(0), report, claude, std::time::SystemTime::now(), cx).unwrap();
+        });
+    }
+
+    #[gpui::test]
+    fn quitting_with_an_agent_working_asks_and_names_it(cx: &mut TestAppContext) {
+        use crate::away::Leave;
+        let vault = TempDir::vault(FILES);
+        let (workspace, cx) = workspace(cx, &vault, None);
+        let left = fake_leaving(cx);
+        report(&workspace, "export-md", oyez_core::agents::Report::Working, cx);
+        let ask = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            let live = live(workspace, cx);
+            workspace.update_in(cx, |w, window, cx| w.ask_to_quit(live, window, cx));
+            settle(cx);
+        };
+        ask(&workspace, cx);
+        let words = workspace.read_with(cx, |w, cx| w.quit_sheet.as_ref().map(|(sheet, _)| sheet.read(cx).words()));
+        let (sentence, rows, waiting) = words.expect("it asks first");
+        assert!(sentence.starts_with("1 agent is working, and quitting stops it."), "{sentence}");
+        assert_eq!(rows, [("Claude Code".to_string(), "export-md \u{b7} thinking".to_string())]);
+        assert_eq!(waiting, None);
+        assert!(left.borrow().is_empty(), "nothing yet");
+        cx.simulate_keystrokes("cmd-q");
+        settle(cx);
+        assert_eq!(*left.borrow(), [Leave::KeepWorking], "⌘Q twice never stops an agent");
+        assert!(workspace.read_with(cx, |w, _| w.quit_sheet.is_none()));
+        ask(&workspace, cx);
+        cx.simulate_keystrokes("cmd-backspace");
+        settle(cx);
+        assert_eq!(*left.borrow(), [Leave::KeepWorking, Leave::Quit], "stop agents and quit");
+        ask(&workspace, cx);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(left.borrow().len(), 2, "cancel leaves everything");
+        assert!(workspace.read_with(cx, |w, _| w.quit_sheet.is_none()));
+    }
+
+    #[gpui::test]
+    fn quitting_with_a_hook_running_asks_too(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(FILES);
+        let (workspace, cx) = workspace(cx, &vault, None);
+        let left = fake_leaving(cx);
+        let now = std::time::SystemTime::now();
+        let mut checks = oyez_core::checks::Checks::started("done", now, &["push".into()]);
+        checks.running(0, now);
+        let model = workspace.read_with(cx, |w, _| w.model.clone());
+        model.update(cx, |model, cx| model.set_checks(&task("export-md"), checks, cx));
+        let asked = live(&workspace, cx);
+        workspace.update_in(cx, |w, window, cx| w.ask_to_quit(asked, window, cx));
+        settle(cx);
+        let words = workspace.read_with(cx, |w, cx| w.quit_sheet.as_ref().map(|(sheet, _)| sheet.read(cx).words()));
+        let (sentence, rows, _) = words.expect("quitting would stop the hook");
+        assert!(sentence.starts_with("1 hook is running, and quitting stops it."), "{sentence}");
+        assert_eq!(rows, [("export-md".to_string(), "moving to done \u{b7} push 0s".to_string())]);
+        assert!(left.borrow().is_empty());
+        report(&workspace, "drag-cards", oyez_core::agents::Report::Working, cx);
+        let counted = workspace.read_with(cx, |w, cx| crate::quitting::count([&w.model], cx));
+        assert_eq!(counted, live(&workspace, cx).counts(), "the menu bar's count, as the rows count");
+        assert_eq!(counted, oyez_core::live::Counts { working: 1, waiting: 0, hooks: 1 });
+    }
+
+    #[gpui::test]
+    fn agents_brought_back_at_launch_start_behind_where_you_are(cx: &mut TestAppContext) {
+        use oyez_core::space::Layout;
+        use oyez_core::space_file::{AgentSession, SavedPane, SavedSpace};
+        let vault = TempDir::vault(FILES);
+        // Typed into its pane's shell, as an agent's own resume command is: harmless here.
+        let agent = AgentSession { harness: Some("claude".into()), resume: "true".into(), seen: false };
+        let pane = SavedPane { agent: Some(agent), ..SavedPane::default() };
+        let saved = SavedSpace { layout: Layout::default(), panes: [(PaneId(0), pane)].into(), arrange: None };
+        oyez_core::space_file::save(&vault.0, &task("drag-cards"), &saved).unwrap();
+        let (workspace, cx) = workspace(cx, &vault, Some(Location::Board("b".into())));
+        let tasks = vec![task("drag-cards"), task("gone")];
+        workspace.update_in(cx, |w, window, cx| w.resume_behind(tasks, window, cx));
+        until_started(&workspace, cx, "drag-cards");
+        assert_eq!(here(&workspace, cx), Location::Board("b".into()), "behind: you stay where you are");
+        let agents = workspace.read_with(cx, |w, cx| w.model.read(cx).agents().clone());
+        let back = agents.read_with(cx, |agents, _| agents.agents().of_pane(&task("drag-cards"), PaneId(0)).cloned());
+        assert_eq!(back.and_then(|agent| agent.lit()), Some(oyez_core::agents::Lit::Waiting), "back, waiting on you");
+        assert!(workspace.read_with(cx, |w, _| w.space(&task("gone")).is_none()), "a task no longer there: nothing");
+    }
+
+    #[gpui::test]
+    fn quitting_with_nothing_working_quits_at_once(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(FILES);
+        let (workspace, cx) = workspace(cx, &vault, None);
+        let left = fake_leaving(cx);
+        report(&workspace, "export-md", oyez_core::agents::Report::NeedsYou, cx);
+        let live = live(&workspace, cx);
+        workspace.update_in(cx, |w, window, cx| w.ask_to_quit(live, window, cx));
+        settle(cx);
+        assert_eq!(*left.borrow(), [crate::away::Leave::Quit], "waiting, it comes back waiting: nothing to ask");
+        assert!(workspace.read_with(cx, |w, _| w.quit_sheet.is_none()));
     }
 
     #[gpui::test]

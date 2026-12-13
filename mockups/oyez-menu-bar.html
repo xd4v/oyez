@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oyez · the menu bar, agents working with the window closed</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+body{margin:0;background:var(--ground);-webkit-font-smoothing:antialiased}
+.sys{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue',system-ui,sans-serif}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+.dot{width:6px;height:6px;border-radius:50%;flex:none;display:inline-block}
+.working{background:var(--agent);animation:breathe var(--breath) ease-in-out infinite}
+.automating{background:var(--automation);animation:breathe var(--breath) ease-in-out infinite}
+@keyframes breathe{0%,100%{opacity:var(--breath-floor)}50%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.working,.automating{animation:none}}
+.waiting{background:var(--you)}
+.idle{box-shadow:inset 0 0 0 1px currentColor;opacity:.7}
+.light .working{box-shadow:inset 0 0 0 .5px rgba(0,0,0,.35)}
+.item{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:6px;font-size:13px;font-weight:500;font-variant-numeric:tabular-nums}
+.item b{font-weight:500;margin-right:4px}
+.menu{position:absolute;box-sizing:border-box;width:340px;padding:5px;border-radius:10px;background:rgba(246,246,246,.86);backdrop-filter:blur(30px) saturate(1.6);-webkit-backdrop-filter:blur(30px) saturate(1.6);box-shadow:0 10px 30px rgba(0,0,0,.22),0 0 0 .5px rgba(0,0,0,.12);color:#1d1d1f;font-size:13px;line-height:1}
+.row{display:flex;align-items:center;gap:8px;height:22px;padding:0 9px;border-radius:5px;white-space:nowrap}
+.row span.what{color:rgba(60,60,67,.6);overflow:hidden;text-overflow:ellipsis}
+.row.on{background:#0a64d8;color:#fff}.row.on span.what{color:rgba(255,255,255,.8)}
+.row.head{color:rgba(60,60,67,.6)}
+.sep{height:1px;margin:5px 9px;background:rgba(0,0,0,.1)}
+.bar{height:28px;display:flex;align-items:center;justify-content:flex-end;gap:14px;padding:0 12px;border-radius:6px}
+.bar.light{background:rgba(255,255,255,.55);color:#1d1d1f}
+.bar.dark{background:rgba(30,30,34,.85);color:#f2f2f7}
+</style>
+</head>
+<body>
+<div style="width: 1440px; height: 900px; position: relative; overflow: hidden; background: radial-gradient(120% 90% at 20% 10%, #cfd8e3 0%, #b7c3d1 40%, #d9cfc3 100%)">
+
+<div class="sys light" style="height: 28px; display: flex; align-items: center; gap: 18px; padding: 0 16px; background: rgba(255,255,255,.28); backdrop-filter: blur(20px); font-size: 13px; color: #1d1d1f">
+<span style="font-weight: 700">Finder</span><span>File</span><span>Edit</span><span>View</span>
+<span style="margin-left: auto; background: rgba(0,0,0,.1)" class="item" aria-label="oyez: 3 agents working, 4 waiting on you, 1 hook running" title="oyez"><span class="dot working"></span><b>3</b><span class="dot waiting"></span><b>4</b><span class="dot automating"></span><b>1</b></span>
+<span style="font-weight: 500">Sun 13 Dec  09:41</span>
+</div>
+
+<div role="menu" class="menu sys light" style="top: 32px; right: 18px">
+<div class="row head">3 agents working · 4 waiting on you · 1 hook running</div>
+<div class="sep"></div>
+<div class="row on" role="menuitem"><span class="dot waiting" style="box-shadow: 0 0 0 1px #fff"></span>drag-cards<span class="what">Claude Haiku 5.5 · needs permission</span></div>
+<div class="row" role="menuitem"><span class="dot waiting"></span>pane-layout<span class="what">Claude Opus 5.5 · done</span></div>
+<div class="row" role="menuitem"><span class="dot waiting"></span>tf-modules<span class="what">pi · needs you</span></div>
+<div class="row" role="menuitem"><span class="dot waiting"></span>dns-cutover<span class="what">Codex · done</span></div>
+<div class="sep"></div>
+<div class="row" role="menuitem"><span class="dot working"></span>drag-cards<span class="what">Claude Opus 5.5 · thinking</span></div>
+<div class="row" role="menuitem"><span class="dot working"></span>task-store<span class="what">pi · cargo test · 4m</span></div>
+<div class="row" role="menuitem"><span class="dot working"></span>bench-parser<span class="what">Codex · thinking</span></div>
+<div class="sep"></div>
+<div class="row" role="menuitem"><span class="dot automating"></span>export-md<span class="what">moving to done · push 3s</span></div>
+<div class="sep"></div>
+<div class="row" role="menuitem">Open oyez</div>
+<div class="row" role="menuitem">Stop agents and quit</div>
+</div>
+
+<div class="mono" style="position: absolute; left: 96px; top: 120px; width: 560px; color: #1d1d1f; font-size: 12px; line-height: 1.5">
+<div style="font-size: 14px; font-weight: 600">Your agents keep working with the window closed</div>
+<div style="margin-top: 8px; color: #3c3c43">Keep them working (in ⌘Q's sheet), or the window's close button, closes the window. oyez leaves the Dock and stays here, in the menu bar, with its agents, until you open it again.</div>
+<ul style="margin: 16px 0 0; padding-left: 16px; color: #3c3c43; display: flex; flex-direction: column; gap: 8px">
+<li>The item counts what the status bar counts, lime for agents working and blue for waiting on you, and violet for the tasks whose hooks are running. Its dots breathe as on the board, animated by the system, so oyez does no work a frame; with Reduce motion they are still.</li>
+<li>Its menu lists every agent, what waits on you first, then each hook running. A row opens oyez on that agent's pane, or on that task. Open oyez, or launching oyez again, brings the window back as it was, and oyez back in the Dock.</li>
+<li>Banners still come when an agent needs you, and a click on one opens its task. With no Dock icon, the item's blue count stands in for the badge.</li>
+<li>Stop agents and quit stops every agent and hook, and quits. Each comes back waiting on you when its task opens.</li>
+<li>Logging out, restarting, a crash or installing a new oyez still stop them.</li>
+</ul>
+
+<div style="margin-top: 32px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-weight: 600; font-size: 12px">The item</div>
+<div style="display: flex; align-items: center; gap: 16px"><span style="width: 18ch; flex: none; color: #3c3c43">working, waiting</span>
+<div class="bar light sys" style="width: 120px"><span class="item"><span class="dot working"></span><b>3</b><span class="dot waiting"></span><b>4</b></span></div>
+<div class="bar dark sys" style="width: 120px"><span class="item"><span class="dot working"></span><b>3</b><span class="dot waiting"></span><b>4</b></span></div></div>
+<div style="display: flex; align-items: center; gap: 16px"><span style="width: 18ch; flex: none; color: #3c3c43">working</span>
+<div class="bar light sys" style="width: 120px"><span class="item"><span class="dot working"></span><b>3</b></span></div>
+<div class="bar dark sys" style="width: 120px"><span class="item"><span class="dot working"></span><b>3</b></span></div></div>
+<div style="display: flex; align-items: center; gap: 16px"><span style="width: 18ch; flex: none; color: #3c3c43">waiting on you</span>
+<div class="bar light sys" style="width: 120px"><span class="item"><span class="dot waiting"></span><b>4</b></span></div>
+<div class="bar dark sys" style="width: 120px"><span class="item"><span class="dot waiting"></span><b>4</b></span></div></div>
+<div style="display: flex; align-items: center; gap: 16px"><span style="width: 18ch; flex: none; color: #3c3c43">hooks running</span>
+<div class="bar light sys" style="width: 120px"><span class="item"><span class="dot automating"></span><b>1</b></span></div>
+<div class="bar dark sys" style="width: 120px"><span class="item"><span class="dot automating"></span><b>1</b></span></div></div>
+<div style="display: flex; align-items: center; gap: 16px"><span style="width: 18ch; flex: none; color: #3c3c43">nothing running</span>
+<div class="bar light sys" style="width: 120px"><span class="item"><span class="dot idle"></span></span></div>
+<div class="bar dark sys" style="width: 120px"><span class="item"><span class="dot idle"></span></span></div></div>
+</div>
+
+<div class="draft" data-draft="calls for David" style="margin-top: 32px; color: #3c3c43">
+<div style="font-weight: 600; color: #1d1d1f">To decide</div>
+<ol style="margin: 8px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px">
+<li>The close button keeps them working too, so a closed window always means oyez is in the menu bar (today it closes with nowhere to come back from).</li>
+<li>The item only while the window is closed, never beside an open one.</li>
+<li>A lime dot on a light menu bar gets a dark half-pixel ring to be seen.</li>
+</ol>
+</div>
+</div>
+
+</div>
+</body>
+</html>
