@@ -4,6 +4,17 @@ Each version's entry opens with its headline, what a user would feel, at most 14
 the what's-new banner and the update card say it, and the release's notes start with it. `cargo xtask release` refuses a
 version whose entry is missing or has none.
 
+## 0.1.1 · 2026-12-14
+Close the window and your agents keep working. oyez stays in the menu bar, and says which one waits on you.
+
+- Quitting while an agent works asks first and names what it would stop: Stop agents and quit, or Keep them working.
+- Keep them working closes the window and takes oyez out of the Dock. The menu bar keeps the line, `2 agents working · 1 waiting on you`, and a click opens any agent's pane.
+- Settings › Agents › Bring agents back at launch (off unless you turn it on): each space that had an agent opens behind the window, its agent resumed and waiting on you.
+- Hold ⌘ over a link and the status bar says where a click goes, before you click. An `http` link to another machine shows an open lock.
+- Settings › Agents reads like the welcome: each agent once, a switch for each profile, what connecting does said once.
+- oyez keeps your agents' connections up to date at launch, backed up as before. Nothing to reconnect by hand.
+- When a newer oyez is out, hovering its line in the status bar shows what each release since yours brings.
+
 ## 0.1.0 · 2026-12-13
 Never leave an agent waiting.
 

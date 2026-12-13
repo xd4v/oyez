@@ -1,0 +1,14 @@
+# oyez's MCP server, for this agent's tools (Settings › Agents): disconnecting takes it out.
+[mcp_servers.oyez]
+command = "/Applications/oyez.app/Contents/MacOS/oyez"
+args = ["mcp"]
+env_vars = ["TASK_ID", "OYEZ_VAULT", "OYEZ_PANE", "OYEZ_SOCKET", "OYEZ_SECRET"]
+default_tools_approval_mode = "approve"
+[mcp_servers.oyez.tools.run]
+approval_mode = "prompt"
+[mcp_servers.oyez.tools.open_pane]
+approval_mode = "prompt"
+[mcp_servers.oyez.tools.close_pane]
+approval_mode = "prompt"
+[mcp_servers.oyez.tools.open_space]
+approval_mode = "prompt"
