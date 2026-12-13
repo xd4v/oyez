@@ -1,0 +1,405 @@
+//! Telling you of a new oyez (`docs/plans/app-updates.md`): the app's side of `core::updates`.
+//! A release checks the signed feed a minute after launch and daily after, and **Check for
+//! updates** (the app menu, the palette) checks now; the status bar says what is out, and its
+//! *update* runs Homebrew or opens GitHub's release page. The signature is checked by the
+//! system (the Security framework), so no cryptography of ours.
+
+use std::path::Path;
+use std::ptr;
+
+use gpui::{App, Global, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
+use objc2_core_foundation::{CFData, CFDictionary, CFRetained, CFString};
+use objc2_security::{
+    SecKey, kSecAttrKeyClass, kSecAttrKeyClassPublic, kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom,
+    kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+};
+use oyez_core::updates::{self as core, Checked, FEED_KEYS, Installed, Release, Update, Version};
+
+use crate::theme::{colour, layout};
+
+gpui::actions!(updates, [CheckForUpdates]);
+
+/// The version running, as Cargo built it.
+const RUNNING: &str = env!("CARGO_PKG_VERSION");
+
+/// What the status bar says of updates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// A newer release: `oyez 0.4 is out · update`.
+    Out(Release),
+    /// In the quiet tone, the answer to Check for updates: up to date, or not reached. It fades.
+    Answer(String),
+    /// In the quiet tone: up to date or not reached (asked), updating, installed, not yet.
+    Quiet(String),
+    /// In coral: a feed refused, or Homebrew failing.
+    Failed(String),
+}
+
+/// Where updates stand, for the status bar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct State {
+    line: Option<Line>,
+    /// Homebrew is updating oyez: checks wait for it.
+    updating: bool,
+    /// The version Homebrew put on disk, for the next launch.
+    installed: Option<Version>,
+    /// How this copy came: known once looked at, off the UI thread.
+    came: Option<Installed>,
+    /// A check fetching the feed, and whether it was asked.
+    checking: Option<bool>,
+}
+
+impl Global for State {}
+
+impl State {
+    /// A check asked to start (`asked` from the menu or palette): whether to fetch, which is not
+    /// while one runs; that one then answers as asked.
+    fn begin_check(&mut self, asked: bool) -> bool {
+        match &mut self.checking {
+            Some(running) => {
+                *running |= asked;
+                false
+            }
+            None => {
+                self.checking = Some(asked);
+                true
+            }
+        }
+    }
+
+    /// The check running ended: whether it was asked, by anyone meanwhile.
+    fn end_check(&mut self, asked: bool) -> bool {
+        self.checking.take().unwrap_or(false) || asked
+    }
+}
+
+/// What the status bar says once a check found `checked`: the line as it stands while an update
+/// runs or once one is installed (a check cannot undo them), else what the check says; a check
+/// of its own that has nothing to say leaves the line as it was.
+fn after_check(state: &State, checked: Checked, asked: bool) -> Option<Line> {
+    let newer_than_installed = |release: &Release| state.installed.is_none_or(|there| release.version > there);
+    if state.updating {
+        return state.line.clone();
+    }
+    match checked {
+        Checked::Out(release) if newer_than_installed(&release) => Some(Line::Out(release)),
+        _ if state.installed.is_some() => state.line.clone(),
+        Checked::Refused(_) => checked.said(asked).map(Line::Failed),
+        Checked::UpToDate if !asked => None,
+        _ => checked.said(asked).map(Line::Answer).or_else(|| state.line.clone()),
+    }
+}
+
+/// Starts: looks how this copy came and, in a release, checks a minute after launch and every
+/// day after. **Check for updates** checks now, in any build.
+pub fn start(cx: &mut App) {
+    cx.set_global(State::default());
+    cx.on_action(|_: &CheckForUpdates, cx| check(true, cx));
+    let looking = cx.background_executor().spawn(async { core::installed(|path| path.exists()) });
+    cx.spawn(async move |cx| {
+        let came = looking.await;
+        cx.update(|cx| cx.global_mut::<State>().came = Some(came));
+    })
+    .detach();
+    if !is_release() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let mut wait = core::CHECK_AFTER_LAUNCH;
+        loop {
+            cx.background_executor().timer(wait).await;
+            // Settings › General's switch, as it stands at each check: off, only asking checks.
+            cx.update(|cx| {
+                if crate::prefs::general(cx).check_updates {
+                    check(false, cx);
+                }
+            });
+            wait = core::CHECK_EVERY;
+        }
+    })
+    .detach();
+}
+
+/// Checks now, as Check for updates does: Settings › General's *check now*.
+pub fn check_now(cx: &mut App) {
+    check(true, cx);
+}
+
+/// How this copy came, once looked at: Settings › General says how it updates.
+pub fn came(cx: &App) -> Option<Installed> {
+    cx.try_global::<State>().and_then(|state| state.came)
+}
+
+/// The version running, as Settings › General says it.
+pub fn running() -> &'static str {
+    RUNNING
+}
+
+/// Whether this is a release, the only build that checks on its own.
+fn is_release() -> bool {
+    use objc2_foundation::NSBundle;
+    NSBundle::mainBundle().bundleIdentifier().is_some_and(|id| id.to_string() == core::RELEASE_IDENTIFIER)
+}
+
+/// Fetches the feed off the UI thread and says what it found; `asked` from the menu or palette.
+fn check(asked: bool, cx: &mut App) {
+    let Some(running) = Version::parse(RUNNING) else { return };
+    if !cx.global_mut::<State>().begin_check(asked) {
+        return;
+    }
+    let fetching = cx.background_executor().spawn(async move {
+        let fetched = core::fetch(RUNNING);
+        core::checked(running, fetched, verifies)
+    });
+    cx.spawn(async move |cx| {
+        let checked = fetching.await;
+        cx.update(|cx| {
+            let asked = cx.global_mut::<State>().end_check(asked);
+            let line = after_check(cx.global::<State>(), checked, asked);
+            set_line(line, cx);
+        });
+    })
+    .detach();
+}
+
+fn set_line(line: Option<Line>, cx: &mut App) {
+    if let Some(Line::Answer(_)) = &line {
+        fade(line.clone(), cx);
+    }
+    cx.global_mut::<State>().line = line;
+    cx.refresh_windows();
+}
+
+/// An answer goes once seen for as long as a pull's note stays (you just asked, so it is seen),
+/// unless something else was said meanwhile.
+fn fade(answer: Option<Line>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(oyez_core::sync::PULLED_FADE).await;
+        cx.update(|cx| {
+            if cx.global::<State>().line == answer {
+                set_line(None, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// *update*: Homebrew's upgrade, off the UI thread, said as it goes; or GitHub's release page.
+fn update(to: Version, cx: &mut App) {
+    match cx.global::<State>().came.unwrap_or(Installed::Download).update() {
+        Update::Open(url) => cx.open_url(url),
+        Update::Run(_) => {
+            let state = cx.global_mut::<State>();
+            state.updating = true;
+            set_line(Some(Line::Quiet(core::updating_said(to))), cx);
+            let upgrading = cx.background_executor().spawn(async move {
+                core::upgrade(&oyez_core::machine::login_shell())?;
+                Ok(on_disk())
+            });
+            cx.spawn(async move |cx| {
+                let upgraded: Result<Option<Version>, String> = upgrading.await;
+                cx.update(|cx| {
+                    let state = cx.global_mut::<State>();
+                    state.updating = false;
+                    let line = match upgraded {
+                        Ok(Some(there)) if there >= to => {
+                            state.installed = Some(there);
+                            Line::Quiet(core::installed_said(there))
+                        }
+                        Ok(_) => Line::Quiet(core::not_yet_said(to)),
+                        Err(why) => Line::Failed(why),
+                    };
+                    set_line(Some(line), cx);
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+/// The version of the bundle this app runs from, as it is on disk now.
+fn on_disk() -> Option<Version> {
+    let exe = std::env::current_exe().ok()?;
+    let plist = exe.parent()?.parent()?.join("Info.plist");
+    core::bundle_version(&std::fs::read_to_string(Path::new(&plist)).ok()?)
+}
+
+/// The status bar's line of updates in coral, at its left, when there is one.
+pub fn failed_element(cx: &App) -> Option<gpui::AnyElement> {
+    let Some(Line::Failed(said)) = cx.try_global::<State>()?.line.clone() else { return None };
+    Some(div().debug_selector(|| "update-failed".into()).child(said).into_any_element())
+}
+
+/// The status bar's line of updates in the quiet tone, at its right, when there is one; a release
+/// out has its *update*, in blue.
+pub fn quiet_element(cx: &App) -> Option<gpui::AnyElement> {
+    let line = cx.try_global::<State>()?.line.clone()?;
+    let said = div().debug_selector(|| "update-said".into()).text_color(colour::TEXT_SECONDARY);
+    let release = match line {
+        Line::Failed(_) => return None,
+        Line::Quiet(words) | Line::Answer(words) => return Some(said.child(words).into_any_element()),
+        Line::Out(release) => release,
+    };
+    let to = release.version;
+    let words = core::out_said(to);
+    let element = div()
+        .flex()
+        .items_center()
+        .gap(px(layout::STATUS_BAR_GAP))
+        .child(said.child(words))
+        .child(div().text_color(colour::QUIET).child("\u{b7}"))
+        .child(
+            div()
+                .id("update-oyez")
+                .debug_selector(|| "update-oyez".into())
+                .cursor_pointer()
+                .text_color(colour::YOU)
+                .hover(|link| link.text_color(colour::YOU_HOVER))
+                .on_click(move |_, _, cx| update(to, cx))
+                .child("update"),
+        );
+    Some(element.into_any_element())
+}
+
+/// Says `line` in the status bar, as a check or an update would: for tests of the window.
+#[cfg(test)]
+pub fn say(line: Line, cx: &mut App) {
+    cx.set_global(State { line: Some(line), ..State::default() });
+    cx.refresh_windows();
+}
+
+/// Whether `signature` (ECDSA P-256 over SHA-256, X9.62 DER) is of `line`'s bytes by one of the
+/// feed's keys: what `core::updates::read` asks before it reads anything.
+pub fn verifies(line: &[u8], signature: &[u8]) -> bool {
+    verifies_with(FEED_KEYS, line, signature)
+}
+
+/// As `verifies`, with `keys` (uncompressed P-256 points, base64) in place of the app's own.
+fn verifies_with(keys: &[&str], line: &[u8], signature: &[u8]) -> bool {
+    let (line, signature) = (CFData::from_bytes(line), CFData::from_bytes(signature));
+    keys.iter().filter_map(|key| public_key(key)).any(|key| {
+        // SAFETY: the algorithm is the system's own constant, and a null error pointer asks for
+        // no error object: a signature that does not verify is only `false`.
+        unsafe {
+            key.verify_signature(kSecKeyAlgorithmECDSASignatureMessageX962SHA256, &line, &signature, ptr::null_mut())
+        }
+    })
+}
+
+/// A feed key as the system holds it; `None` when it is not one.
+fn public_key(key: &str) -> Option<CFRetained<SecKey>> {
+    let point = oyez_core::base64::decode(key.as_bytes())?;
+    // SAFETY: the attribute keys and values are the system's own `CFString` constants, as
+    // `SecKeyCreateWithData` asks, and a null error pointer asks for no error object.
+    unsafe {
+        let attributes = CFDictionary::<CFString, CFString>::from_slices(
+            &[kSecAttrKeyType, kSecAttrKeyClass],
+            &[kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClassPublic],
+        );
+        SecKey::with_data(&CFData::from_bytes(&point), attributes.as_opaque(), ptr::null_mut())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Two keys made for these tests alone, their private halves thrown away once they had signed
+    // `LINE`: never the feed's.
+    const A: &str = "BOFNd4EzgJLsY/Jl2K8K1XwmYOuOhoNjae4WaYMPi8h7U2IlvJOooQmj1Rmv/FOUH3THKACTnji9bXYCySkj5jc=";
+    const B: &str = "BOWW5SHf/dGg69+JyUHxz4uC+uBG5ajKmnXvHV1tM2/P/f8ncyWoMlo7//w2AgQjmjAWvvIy+5Eu1efJJU0HvRs=";
+    const LINE: &str =
+        r#"{"version":"0.4.0","headline":"Reorder kanban boards","notes":"https://oyez.sh/releases/0.4.0"}"#;
+    const SIGNED_BY_A: &str =
+        "MEQCIET50JyNwZobzOYX46mNRIgW1t5sk7jlp9Zk2+LFmqKuAiBhWDy/Hm5ok35bS/dv/MZn/H1Q2JOniMo2u3zLrJt4dw==";
+    const SIGNED_BY_B: &str =
+        "MEUCIBqEn8MCdz260ms5TN9Mc52umFjagpS2A8dJEc6IAYDGAiEA5fTiEqQnFZ63Qx6NMEtNTv3QTRm2QQOjs3cugKSZwDk=";
+
+    fn bytes(base64: &str) -> Vec<u8> {
+        oyez_core::base64::decode(base64.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_line_signed_by_a_key_of_the_app_verifies_the_main_or_the_spare() {
+        assert!(verifies_with(&[A, B], LINE.as_bytes(), &bytes(SIGNED_BY_A)));
+        assert!(verifies_with(&[A, B], LINE.as_bytes(), &bytes(SIGNED_BY_B)), "the spare");
+    }
+
+    #[test]
+    fn a_line_changed_or_signed_by_another_key_does_not() {
+        let changed = LINE.replace("0.4.0", "9.9.9");
+        assert!(!verifies_with(&[A, B], changed.as_bytes(), &bytes(SIGNED_BY_A)), "one change");
+        assert!(!verifies_with(&[A], LINE.as_bytes(), &bytes(SIGNED_BY_B)), "a key the app does not hold");
+        assert!(!verifies_with(&[], LINE.as_bytes(), &bytes(SIGNED_BY_A)), "no key");
+    }
+
+    #[test]
+    fn what_is_not_a_signature_or_a_key_does_not_and_never_panics() {
+        assert!(!verifies_with(&[A], LINE.as_bytes(), b""));
+        assert!(!verifies_with(&[A], LINE.as_bytes(), b"not a signature"));
+        assert!(!verifies_with(&["not*base64", "AAAA"], LINE.as_bytes(), &bytes(SIGNED_BY_A)));
+    }
+
+    #[test]
+    fn the_feeds_own_keys_are_ones_the_system_takes() {
+        // Not a signature of theirs (their private halves are not here): the system reads each
+        // as a P-256 public key, so a feed they signed can verify.
+        for key in FEED_KEYS {
+            assert!(public_key(key).is_some(), "{key}");
+        }
+    }
+
+    fn release(version: &str) -> Release {
+        Release {
+            version: Version::parse(version).unwrap(),
+            headline: "Reorder kanban boards".into(),
+            notes: "https://oyez.sh/releases/0.4.0".into(),
+        }
+    }
+
+    #[test]
+    fn a_check_says_what_it_found() {
+        let idle = State::default();
+        let out = after_check(&idle, Checked::Out(release("0.4.0")), false);
+        assert_eq!(out, Some(Line::Out(release("0.4.0"))));
+        let refused = after_check(&idle, Checked::Refused(core::Refused::NotVerified), false);
+        assert!(matches!(refused, Some(Line::Failed(said)) if said.contains("did not verify")));
+        let asked = after_check(&idle, Checked::UpToDate, true);
+        assert_eq!(asked, Some(Line::Answer("oyez is up to date".into())), "an answer, which fades");
+        let offline = after_check(&idle, Checked::Unreachable("Could not resolve host: oyez.sh".into()), true);
+        assert_eq!(offline, Some(Line::Answer("could not check for updates: Could not resolve host: oyez.sh".into())));
+    }
+
+    #[test]
+    fn a_check_of_its_own_with_nothing_to_say_leaves_the_line() {
+        let shown = State { line: Some(Line::Out(release("0.4.0"))), ..State::default() };
+        assert_eq!(after_check(&shown, Checked::Unreachable("offline".into()), false), shown.line, "tried again later");
+        assert_eq!(after_check(&shown, Checked::UpToDate, false), None, "a release taken back goes");
+    }
+
+    #[test]
+    fn a_check_asked_while_one_runs_joins_it() {
+        let mut state = State::default();
+        assert!(state.begin_check(false), "the daily check starts");
+        assert!(!state.begin_check(true), "asked meanwhile: no second fetch");
+        assert!(state.end_check(false), "the one running answers as asked");
+        assert!(state.begin_check(false), "and the next starts");
+        assert!(!state.end_check(false));
+    }
+
+    #[test]
+    fn a_check_never_undoes_an_update_running_or_done() {
+        let updating =
+            State { line: Some(Line::Quiet("updating oyez to 0.4".into())), updating: true, ..State::default() };
+        assert_eq!(after_check(&updating, Checked::Out(release("0.4.0")), true), updating.line);
+        let installed = State {
+            line: Some(Line::Quiet("oyez 0.4 installed, from your next launch".into())),
+            installed: Version::parse("0.4.0"),
+            ..State::default()
+        };
+        assert_eq!(after_check(&installed, Checked::Out(release("0.4.0")), false), installed.line);
+        assert_eq!(after_check(&installed, Checked::UpToDate, true), installed.line);
+        let newer = after_check(&installed, Checked::Out(release("0.5.0")), false);
+        assert_eq!(newer, Some(Line::Out(release("0.5.0"))), "a newer one still is");
+    }
+}

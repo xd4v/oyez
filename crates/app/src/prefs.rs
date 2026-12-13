@@ -5,12 +5,13 @@
 use std::path::PathBuf;
 
 use gpui::App;
-use oyez_core::settings::{Agents, Boards};
+use oyez_core::settings::{Agents, Boards, General};
 
 #[derive(Default)]
 struct Prefs {
     boards: Boards,
     agents: Agents,
+    general: General,
     /// Settings › Shortcuts: the keys you chose, by name, as the file keeps them.
     keys: Vec<(String, String)>,
     /// Where they are kept; `None`: not kept (no home folder).
@@ -47,6 +48,22 @@ pub fn observe<V: 'static>(cx: &mut gpui::Context<V>) -> gpui::Subscription {
 /// Settings › Agents as they stand: the defaults before any are known.
 pub fn agents(cx: &App) -> Agents {
     cx.try_global::<Prefs>().map(|prefs| prefs.agents).unwrap_or_default()
+}
+
+/// Settings › General as it stands: the defaults before it is known.
+pub fn general(cx: &App) -> General {
+    cx.try_global::<Prefs>().map(|prefs| prefs.general).unwrap_or_default()
+}
+
+/// What this Mac's settings say of Settings › General, at launch.
+pub fn know_general(general: General, cx: &mut App) {
+    cx.default_global::<Prefs>().general = general;
+}
+
+/// Sets Settings › General: here at once (the next daily check heeds it), then written.
+pub fn set_general(general: General, cx: &mut App) {
+    cx.default_global::<Prefs>().general = general;
+    write(cx);
 }
 
 /// What this Mac's settings say of agents, at launch.
@@ -86,15 +103,16 @@ fn write(cx: &mut App) {
     }
     let Some(file) = prefs.file.clone() else { return };
     prefs.writing = true;
-    let mut mine = (prefs.boards, prefs.agents, prefs.keys.clone());
+    let mut mine = (prefs.boards, prefs.agents, prefs.general, prefs.keys.clone());
     cx.spawn(async move |cx| {
         loop {
-            let (file, (boards, agents, keys)) = (file.clone(), mine.clone());
+            let (file, (boards, agents, general, keys)) = (file.clone(), mine.clone());
             let written = cx
                 .background_executor()
                 .spawn(async move {
                     oyez_core::settings::set_boards(&file, boards)?;
                     oyez_core::settings::set_agents(&file, agents)?;
+                    oyez_core::settings::set_general(&file, general)?;
                     oyez_core::settings::set_keys(&file, &keys)
                 })
                 .await;
@@ -102,7 +120,7 @@ fn write(cx: &mut App) {
                 let prefs = cx.global_mut::<Prefs>();
                 prefs.trouble = written.err().map(|why| format!("Settings could not be saved: {why}"));
                 prefs.writing = std::mem::take(&mut prefs.again);
-                prefs.writing.then(|| (prefs.boards, prefs.agents, prefs.keys.clone()))
+                prefs.writing.then(|| (prefs.boards, prefs.agents, prefs.general, prefs.keys.clone()))
             });
             match next {
                 Some(newer) => mine = newer,

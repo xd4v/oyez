@@ -1418,7 +1418,7 @@ mod tests {
         ]);
         let support = TempDir::new();
         // A 40 x 20 PNG, as GitHub would send one; no network in a test.
-        let png = oyez_terminal::graphics::base64(
+        let png = oyez_core::base64::decode(
             b"iVBORw0KGgoAAAANSUhEUgAAACgAAAAUCAYAAAD/Rn+7AAAAM0lEQVR4nO3OMQ0AAAjAMOQgEYm4AhVkHDv6N7pyPgs6YNAgHTBokA4YNEgHDBqkAwavLRbbgkpofaoYAAAAAElFTkSuQmCC",
         )
         .unwrap();

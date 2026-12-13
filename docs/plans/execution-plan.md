@@ -572,7 +572,8 @@ Each matches its mockup by screenshot.
 ## Phase 6: Ship
 
 - [ ] **M6.1 Signing, notarization, DMG, Homebrew cask** · PLAN FIRST · §14
-- [ ] **M6.2 Auto-update** · PLAN FIRST (open in §14)
+- [ ] **M6.2 Update notice and what's new** · `docs/plans/app-updates.md` · §14: a signed feed
+  tells you, Homebrew or the DMG installs; no updater inside oyez
 - [ ] **M6.3 Domain, landing page, brand assets** · §2 Open
 
 ---

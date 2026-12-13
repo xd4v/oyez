@@ -4671,7 +4671,7 @@ mod tests {
     const TALL: &str = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAoCAYAAAD+MdrbAAAAKUlEQVR4nO3MMQEAAAQAMHFEFFErQnDu2LvI6vkUQqFQKBQKhUKhUHizRdiCSsPcRSUAAAAASUVORK5CYII=";
 
     fn png(base64: &str) -> Vec<u8> {
-        oyez_terminal::graphics::base64(base64.as_bytes()).unwrap()
+        oyez_core::base64::decode(base64.as_bytes()).unwrap()
     }
 
     #[gpui::test]

@@ -328,8 +328,7 @@ on you, and it keeps the French roots the old name had.
 - **Why it replaced Atelier:** Atelier clashed with tools in the same category under the same
   metaphor (`atelier.so`, `atelier.dev`, `bipa-app/atelier`), and every plain atelier domain was
   taken (`landing-page/name-and-domain`).
-- **Where it lives:** `oyez.sh`, free when checked on 11 December 2026 and not yet bought (L0 call
-  1). `oyez.com` is oyez.org's, the US Supreme Court's audio archive since 1998: a namesake outside
+- **Where it lives:** `oyez.sh`, bought by David on 12 December 2026 (L0 call 1). `oyez.com` is oyez.org's, the US Supreme Court's audio archive since 1998: a namesake outside
   software. `getoyez.com` is "Oyez AI", a news tool. No developer tool, Homebrew cask, crate or
   macOS command of the name was found; the trademark search (classes 9 and 42) is a lawyer's, and
   comes before anything public.
@@ -544,8 +543,7 @@ surface, it is a bug.
 
 - [x] **The close line**: "Your agents work. You decide." (David, 11 December 2026; §7 here).
 - [x] **The name**: oyez (David, 11 December 2026; §8 here).
-- [ ] **The domain**: buy `oyez.sh` (David; L0 call 1). Check at Porkbun that it is not
-      premium-priced: about USD 31 the first year, 47 after.
+- [x] **The domain**: `oyez.sh`, bought (David, 12 December 2026; L0 call 1).
 - [ ] **The trademark search** on OYEZ, classes 9 and 42, US and EU: a lawyer's, before anything
       public and before the studio is paid.
 - [ ] **The studio**: the finished box, the outside's design system, the icon and the banner

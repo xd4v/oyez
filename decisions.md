@@ -535,10 +535,11 @@ Zed's terminal view and markdown preview are **GPL**. Reference only; write our 
 - Apple Developer ID signing + notarization with **Apple's own tools** (`codesign`, `notarytool`, `stapler`, `hdiutil`, in the Command Line Tools; still no Xcode), hardened runtime, one universal binary for Apple silicon and Intel (David, 12 December 2026; `docs/plans/signing-and-release.md`). ~~`rcodesign`~~ waits for Linux, not for now.
 - Packaged `.app`/`.dmg` by our own `cargo xtask` (~~`cargo-packager`~~); shipped as a direct download (GitHub Releases) and a Homebrew cask.
 
+- **oyez tells you of an update, and Homebrew installs it; there is no updater inside oyez** (David, 12 December 2026: "much safer", `docs/plans/app-updates.md`). The app reads a signed `https://oyez.sh/releases/latest.txt` (the release on one line, its ECDSA signature on the next, checked against keys compiled into the app) a minute after launch, daily, and from Check for updates, and says `oyez 0.4 is out · update` in the status bar; *update* runs `brew upgrade --cask oyez` for a Homebrew install, else opens the download page. A newer oyez on disk says `oyez 0.4 installed · restart`, and only your click restarts, asking first while an agent works. The app never downloads or runs code: what installs is checked by notarization, Gatekeeper and Homebrew's checksum. The first launch of a new version shows its headline once, a link to its notes on the site. ~~Sparkle 2, or cargo-packager's updater~~: weighed and not taken, more code in the one place a bug cannot be updated away.
 - **A panic leaves a report** (6 December 2026, before the first trial): the message, where, the version and a backtrace, in `crashes/` in oyez's folder, the newest 10 kept. The next launch says `oyez hit a bug last time · show report` in the status bar, in coral, once; the click shows the report in Finder. Only Rust panics: a crash of the system's own (a GPU driver) leaves macOS's own report. Nothing is sent anywhere.
 
 ### Open
-- [ ] Auto-update for a Rust app (cargo-packager's updater vs. Sparkle via FFI)
+- [x] ~~Auto-update for a Rust app (cargo-packager's updater vs. Sparkle via FFI)~~: neither; a signed feed tells you, Homebrew or the DMG installs (above).
 
 ---
 
@@ -658,7 +659,7 @@ Refined into one-conversation TDD milestones in `docs/plans/execution-plan.md`, 
 - [ ] Lifecycle hooks from `board.yml`
 
 **Phase 5: Ship**
-- [ ] Signing/notarization with `rcodesign`, DMG, Homebrew cask, auto-update
+- [ ] Signing/notarization with `rcodesign`, DMG, Homebrew cask, the update notice
 - [ ] Domain, landing page, brand assets
 
 ---
@@ -675,7 +676,8 @@ Still to draw:
 5. **The diff** (a pane of a task's space, ⇧⌘G; revamp item 5). The brief (David, 4 December 2026; M5.8): a view of its own, read only (no staging, reverting or committing: not a git panel, §6), side by side against where the task's branch left the default branch, committed, uncommitted and untracked work alike. Two scopes: every file the task changed, their list beside, or one file. Like the file reader it lives two ways: a tab in a space, following the worktree live as an agent works, and a place from sign-off (`board / task title / changes`, ⌘[ back to it), where `open diff` opens every file, a file's row that file, and a key opens it (not ⌘D, split right). To draw: the two sides and how a removal lines up with what replaced it, the change inside a line, the file list, a window too narrow for two sides (one column then), a long line, a large or generated file (a lockfile) folded, a binary or renamed file, and the tones of added and removed lines (§16 keeps lime for agents and coral for failure).
 6. ~~**Empty board**, and **no agents connected**~~: drawn and built, 6 December 2026 (`oyez-empty-first-run`, `oyez-empty-board`; the status bar).
 7. ~~**Away from the window:** the macOS notification and Dock badge when an agent starts waiting.~~ Drawn: `oyez-notifications` (§7).
-8. **Settings → General.** ~~With a row for your GitHub username~~: your username is set at `oyez welcome` (§3, David, 12 December 2026: simple, one place); General has nothing else yet, so it is not drawn.
+8. **Settings → General.** ~~With a row for your GitHub username~~: your username is set at `oyez welcome` (§3, David, 12 December 2026: simple, one place); General has nothing else yet, so it is not drawn. Now it has its updates: drawn and built (`oyez-settings-general`, kept by David, 13 December 2026): `Check for updates automatically` (on) and what is sent, then the version with `check now` and how this copy updates (`docs/plans/app-updates.md`).
+16. **What's new: the banner** after an update (`docs/plans/app-updates.md`): where it sits, how it closes, its type. The app window's one loud moment, so §2's "silent in the app window" gets its exception in the drawing's commit.
 9. ~~**Light theme.**~~ Not for now (David, 6 December 2026): dark only.
 10. **Settings → Shortcuts, the full list.** The mockup draws 21 of the defaults (revamp item 12d); §6 has more, in the same four groups.
 11. ~~**Find in a terminal pane**~~: drawn and built (`oyez-find`, 6 December 2026).

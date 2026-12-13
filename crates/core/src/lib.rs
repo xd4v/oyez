@@ -6,6 +6,7 @@ pub mod agents;
 pub mod autocommit;
 pub mod avatars;
 pub mod banner;
+pub mod base64;
 pub mod blocks;
 pub mod board;
 pub mod board_view;
@@ -68,6 +69,7 @@ pub mod task_folder;
 pub mod task_names;
 pub mod template;
 pub mod timeline;
+pub mod updates;
 pub mod vault;
 #[cfg(feature = "watch")]
 pub mod watch;

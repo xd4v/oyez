@@ -173,16 +173,18 @@ pub struct SettingsView {
 /// A tab of Settings, of those that work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
+    General,
     Agents,
     Boards,
     Shortcuts,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::Agents, Page::Boards, Page::Shortcuts];
+    const ALL: [Page; 4] = [Page::General, Page::Agents, Page::Boards, Page::Shortcuts];
 
     fn title(self) -> &'static str {
         match self {
+            Page::General => "General",
             Page::Agents => "Agents",
             Page::Boards => "Boards",
             Page::Shortcuts => "Shortcuts",
@@ -670,6 +672,11 @@ fn switch(on: bool) -> Div {
 /// A setting: its title and its control on one line, what it does below in a quiet tone. A click
 /// anywhere on the line works the control.
 fn setting(id: &'static str, title: &'static str, note: Option<&'static str>, control: Div) -> Stateful<Div> {
+    setting_with(id, title, note.map(|note| note.into_any_element()), control)
+}
+
+/// `setting`, its note any text: one with a command in it shows the command as one.
+fn setting_with(id: &'static str, title: &'static str, note: Option<gpui::AnyElement>, control: Div) -> Stateful<Div> {
     let line = div()
         .flex()
         .items_center()
@@ -906,6 +913,36 @@ fn chips(row: &crate::keymap::Row) -> Vec<String> {
 }
 
 impl SettingsView {
+    /// Settings › General (`oyez-settings-general`): whether a release checks for updates on its
+    /// own, and the version, checked now with a click, with how this copy updates.
+    fn general_page(&self, cx: &mut Context<Self>) -> Div {
+        let on = crate::prefs::general(cx).check_updates;
+        let note = "Once a day, oyez asks oyez.sh for the latest version. Nothing else is sent. Off: only Check for \
+                    updates asks.";
+        let check = setting("check-updates", "Check for updates automatically", Some(note), switch(on)).on_click(
+            cx.listener(|_, _, _, cx| {
+                let mut general = crate::prefs::general(cx);
+                general.check_updates = !general.check_updates;
+                crate::prefs::set_general(general, cx);
+            }),
+        );
+        let version = div()
+            .flex()
+            .gap(px(space::S8))
+            .child(div().text_color(colour::TEXT_SECONDARY).child(crate::updates::running()))
+            .child(div().text_color(colour::QUIET).child("\u{b7}"))
+            .child(div().text_color(colour::YOU).hover(|link| link.text_color(colour::YOU_HOVER)).child("check now"));
+        let how = crate::updates::came(cx).map(|came| {
+            let (said, command) = came.how_it_updates();
+            let command =
+                command.map(|at| (at, gpui::HighlightStyle { color: Some(colour::TEXT.into()), ..Default::default() }));
+            gpui::StyledText::new(said).with_highlights(command).into_any_element()
+        });
+        let version = setting_with("version", "Version", how, version)
+            .on_click(cx.listener(|_, _, _, cx| crate::updates::check_now(cx)));
+        div().flex().flex_col().child(heading("updates")).child(check).child(version)
+    }
+
     /// Settings › Boards: each switch changes its setting at once, for the next move or agent.
     fn boards_page(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let boards = crate::prefs::boards(cx);
@@ -1023,6 +1060,7 @@ impl Render for SettingsView {
                 sections
             }
             Page::Agents => vec![self.agents_page(cx), self.panes_section(cx)],
+            Page::General => vec![self.general_page(cx)],
             Page::Boards => self.boards_page(cx),
             Page::Shortcuts => vec![self.shortcuts_page(cx)],
         };
@@ -1143,6 +1181,27 @@ esac
         assert!(kept(&file, false, cx), "kept");
         click(cx, "setting-confirm-hooks");
         assert!(kept(&file, true, cx), "and back");
+        assert_eq!(oyez_core::settings::load(&file).unwrap().vaults.len(), 1, "the vaults kept too");
+    }
+
+    #[gpui::test]
+    fn checking_for_updates_is_switched_on_the_general_page_and_kept(cx: &mut TestAppContext) {
+        let home = TempDir::new();
+        let file = home.0.join("support/settings.json");
+        oyez_core::settings::remember(&file, std::path::Path::new("/a/vault"), None).unwrap();
+        cx.update(|cx| crate::prefs::know(Default::default(), Some(file.clone()), cx));
+        let setup = setup(&home);
+        let (_view, cx) = cx.add_window_view(|window, cx| SettingsView::new(setup, window, cx));
+        click(cx, "settings-page-general");
+        assert!(cx.debug_bounds("setting-version").is_some(), "the version, and how this copy updates");
+        assert!(cx.update(|_, cx| crate::prefs::general(cx).check_updates), "on");
+        click(cx, "setting-check-updates");
+        assert!(!cx.update(|_, cx| crate::prefs::general(cx).check_updates), "at once");
+        let kept = crate::test_support::until(|| {
+            cx.run_until_parked();
+            oyez_core::settings::load(&file).is_ok_and(|settings| !settings.general.check_updates)
+        });
+        assert!(kept, "kept");
         assert_eq!(oyez_core::settings::load(&file).unwrap().vaults.len(), 1, "the vaults kept too");
     }
 

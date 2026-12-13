@@ -49,6 +49,7 @@ mod test_support;
 mod theme;
 mod timeline;
 mod trash;
+mod updates;
 mod vault_git;
 mod vault_model;
 mod vaults;
@@ -174,6 +175,7 @@ fn command_action(command: keymap::Command) -> Box<dyn gpui::Action> {
         ShowCommands => Box::new(workspace::ShowCommands),
         SearchVault => Box::new(workspace::SearchVault),
         SyncNow => Box::new(vault_git::SyncNow),
+        CheckForUpdates => Box::new(updates::CheckForUpdates),
         DoneTimeline => Box::new(workspace::DoneTimeline),
         EditReposFile => Box::new(workspace::EditReposFile),
         EditBoardFile => Box::new(workspace::EditBoardYml),
@@ -189,8 +191,11 @@ fn command_action(command: keymap::Command) -> Box<dyn gpui::Action> {
 /// The app's menu. macOS writes each item's keys as the keymap has them when it is set: set again
 /// when your keys change, or ⌘Q would still quit from a menu that says so.
 pub fn set_menus(cx: &mut App) {
-    cx.set_menus([Menu::new("oyez")
-        .items([MenuItem::action("Settings\u{2026}", settings_view::OpenSettings), MenuItem::action("Quit", Quit)])]);
+    cx.set_menus([Menu::new("oyez").items([
+        MenuItem::action("Settings\u{2026}", settings_view::OpenSettings),
+        MenuItem::action("Check for updates", updates::CheckForUpdates),
+        MenuItem::action("Quit", Quit),
+    ])]);
 }
 
 fn main() {
@@ -236,6 +241,8 @@ fn main() {
         keymap::remember_base(cx);
         keymap::apply(command_action, cx);
         cx.on_action(|_: &settings_view::OpenSettings, cx| settings_view::open(cx));
+        // Whether a newer oyez is out: a release checks on its own, any build when asked.
+        updates::start(cx);
         set_menus(cx);
 
         // Before the first pane starts a shell.
@@ -295,21 +302,23 @@ fn main() {
             // never makes one behind your back: with none there, the first run asks.
             let mut notes: Vec<String> =
                 limit_note.into_iter().chain(carried_note).chain(shell_note).chain(socket_note).collect();
-            let (remembered, known, boards, agents) = match loaded {
+            let (remembered, known, boards, agents, general) = match loaded {
                 Some(Ok(settings)) => (
                     settings.current().map(std::path::PathBuf::from),
                     settings.vaults,
                     settings.boards,
                     settings.agents,
+                    settings.general,
                 ),
                 Some(Err(e)) => {
                     notes.push(format!("this Mac's oyez settings are unreadable: {e}"));
-                    (None, Vec::new(), Default::default(), Default::default())
+                    (None, Vec::new(), Default::default(), Default::default(), Default::default())
                 }
-                None => (None, Vec::new(), Default::default(), Default::default()),
+                None => (None, Vec::new(), Default::default(), Default::default(), Default::default()),
             };
             prefs::know(boards, settings_file.clone(), cx);
             prefs::know_agents(agents, cx);
+            prefs::know_general(general, cx);
             let overridden = std::env::var("OYEZ_VAULT").ok().filter(|vault| !vault.is_empty());
             let vault = settings::locate_vault(overridden.as_deref(), remembered.as_deref(), home.as_deref());
             // Each vault's `.atelier/`, brought over before its spaces and windows are read.
