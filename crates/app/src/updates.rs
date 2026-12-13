@@ -149,6 +149,10 @@ fn after_check(state: &State, checked: Checked, asked: bool) -> Option<Line> {
 pub fn start(cx: &mut App) {
     cx.set_global(State::default());
     cx.on_action(|_: &CheckForUpdates, cx| check(true, cx));
+    if let (true, Some(how)) = (cfg!(debug_assertions), std::env::var("OYEZ_SHOW_UPDATE").ok()) {
+        let running = Version::parse(RUNNING).unwrap_or(Version { major: 0, minor: 0, patch: 0 });
+        set_line(Some(Line::Out(pretend(running, &how))), cx);
+    }
     let looking = cx.background_executor().spawn(async { core::installed(|path| path.exists()) });
     cx.spawn(async move |cx| {
         let came = looking.await;
@@ -172,6 +176,34 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// A release out, for a development build run with `OYEZ_SHOW_UPDATE` (David, 13 December 2026:
+/// the card seen before any feed is newer): `1`, the two releases `oyez-update-hover` draws;
+/// `many`, the feed's twenty earlier ones and older beyond.
+fn pretend(running: Version, how: &str) -> Release {
+    let minor = |ahead: u32| Version { minor: running.minor + ahead, patch: 0, ..running };
+    let (latest, earlier) = match how {
+        "many" => {
+            let earlier = (1..=core::EARLIER as u32).rev().map(|ahead| core::Earlier {
+                version: minor(ahead),
+                headline: format!("What {} brings", minor(ahead)),
+            });
+            (minor(core::EARLIER as u32 + 1), earlier.collect())
+        }
+        _ => {
+            let earlier = vec![core::Earlier { version: minor(1), headline: "Reorder your boards".into() }];
+            (minor(2), earlier)
+        }
+    };
+    Release {
+        version: latest,
+        headline: "Agents keep working when the app quits, a clearer Agents settings page, and every board opens \
+                   where you left it, its card still selected"
+            .into(),
+        notes: format!("{}{latest}", core::NOTES),
+        earlier,
+    }
 }
 
 /// Checks now, as Check for updates does: Settings › General's *check now*.
@@ -561,6 +593,21 @@ mod tests {
         state.say(Some(Line::Quiet("updating oyez to 0.4".into())));
         state.say(Some(Line::Out(release("0.5.0"))));
         assert_eq!(state.card(ONE()), None, "not shown until the pointer comes to it");
+    }
+
+    #[test]
+    fn a_development_build_can_show_a_release_out_as_the_mockup_draws_it() {
+        let running = Version::parse("0.1.0").unwrap();
+        let versions =
+            |brings: &core::Brings| brings.rows.iter().map(|row| row.version.to_string()).collect::<Vec<_>>();
+        let drawn = core::brings(running, &pretend(running, "1"));
+        assert_eq!(versions(&drawn), ["0.3.0", "0.2.0"]);
+        assert!(drawn.rows[0].headline.starts_with("Agents keep working when the app quits"));
+        assert_eq!(drawn.rows[1].headline, "Reorder your boards");
+        assert!(!drawn.more);
+        let many = core::brings(running, &pretend(running, "many"));
+        assert_eq!(many.rows.len(), core::EARLIER + 1);
+        assert!(many.more, "ends with the earlier releases");
     }
 
     #[test]
