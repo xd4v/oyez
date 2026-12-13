@@ -54,7 +54,8 @@ pub fn classify(bytes: Vec<u8>) -> Content {
     String::from_utf8(bytes).map_or(Content::NotText, Content::Text)
 }
 
-/// Reads a file for the reader: bounded, then classified. Disk work: off the UI thread.
+/// Reads a file for the reader: a regular one, bounded, then classified. Disk work: off the UI
+/// thread.
 pub fn read(path: &Path) -> Content {
     let unreadable = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::NotFound => Content::Gone,
@@ -63,6 +64,8 @@ pub fn read(path: &Path) -> Content {
     match std::fs::metadata(path) {
         Err(e) => return unreadable(e),
         Ok(metadata) if metadata.is_dir() => return Content::Unreadable("it is a folder".into()),
+        // A pipe or a device (`/dev/zero`) says it is empty and never ends.
+        Ok(metadata) if !metadata.is_file() => return Content::Unreadable("it is not a file".into()),
         Ok(metadata) if metadata.len() > MAX_BYTES => return Content::TooLarge(metadata.len()),
         Ok(_) => {}
     }
@@ -1726,6 +1729,20 @@ mod tests {
         std::fs::File::create(&large).unwrap().set_len(MAX_BYTES + 1).unwrap();
         assert_eq!(read(&large), Content::TooLarge(MAX_BYTES + 1));
         assert!(matches!(read(&dir.0), Content::Unreadable(_)), "a folder is not read");
+    }
+
+    #[test]
+    fn only_a_file_is_read_never_a_pipe_or_a_device_that_has_no_end() {
+        let dir = TempDir::new();
+        let pipe = dir.0.join("pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let (said, heard) = std::sync::mpsc::channel();
+        // A pipe nobody writes to never ends: read on a thread, so the test cannot hang on it.
+        std::thread::spawn(move || said.send(read(&pipe)));
+        let content = heard.recv_timeout(std::time::Duration::from_secs(2)).expect("a pipe is never waited on");
+        assert!(matches!(content, Content::Unreadable(ref why) if why == "it is not a file"), "{content:?}");
+        let zero = read(Path::new("/dev/zero"));
+        assert!(matches!(zero, Content::Unreadable(ref why) if why == "it is not a file"), "{zero:?}");
     }
 
     #[test]
