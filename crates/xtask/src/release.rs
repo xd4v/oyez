@@ -449,6 +449,48 @@ fn openssl_verifies(pem: &str, line: &[u8], signature: &[u8], scratch: &Path) ->
     verified
 }
 
+/// Who a release commits as: `repo`'s own identity, set in its config (`--local`), never the
+/// Mac's global one, which may be another account's (a work address was published this way, 13
+/// December 2026). None set is said, never filled in.
+pub fn identity(repo: &Path) -> Result<(String, String), String> {
+    let local = |key: &str| {
+        said(Command::new("git").current_dir(repo).args(["config", "--local", key]))
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "{} has no {key} of its own: set its user.name and user.email there (git config user.email ...) to publish as them",
+                    repo.display()
+                )
+            })
+    };
+    Ok((local("user.name")?, local("user.email")?))
+}
+
+/// `git commit` in `folder`, as `who` (name, email), author and committer both.
+pub fn commit_as(folder: &Path, who: &(String, String), message: &str) -> Result<(), String> {
+    let (name, email) = who;
+    run(Command::new("git")
+        .current_dir(folder)
+        .args(["commit", "--quiet", "-m", message])
+        .envs([("GIT_AUTHOR_NAME", name), ("GIT_COMMITTER_NAME", name)])
+        .envs([("GIT_AUTHOR_EMAIL", email), ("GIT_COMMITTER_EMAIL", email)]))
+}
+
+/// `git push` in `folder`, never waiting on a dead connection or a prompt: ssh gives up after 15 s
+/// unanswered (a push the Mac slept through hung for hours, 13 December 2026).
+pub fn push(folder: &Path) -> Result<(), String> {
+    let ssh = std::env::var("GIT_SSH_COMMAND").unwrap_or_else(|_| {
+        "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=1".into()
+    });
+    run(Command::new("git")
+        .current_dir(folder)
+        .args(["push", "--quiet"])
+        .env("GIT_SSH_COMMAND", ssh)
+        .env("GIT_TERMINAL_PROMPT", "0"))
+}
+
 /// Runs `command` to its end: what it printed when it failed, said with its program.
 fn run(command: &mut Command) -> Result<(), String> {
     said(command).map(|_| ())

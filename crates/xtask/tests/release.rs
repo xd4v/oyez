@@ -122,3 +122,31 @@ fn folder(path: PathBuf) -> PathBuf {
     std::fs::create_dir_all(&path).unwrap();
     path
 }
+
+/// A new repo in `dir`, with `email` as its own identity when given.
+fn repo(dir: &Path, email: Option<&str>) -> PathBuf {
+    said("git", &["init", "-q", path(dir)]);
+    if let Some(email) = email {
+        said("git", &["-C", path(dir), "config", "user.name", "oyez test"]);
+        said("git", &["-C", path(dir), "config", "user.email", email]);
+    }
+    dir.to_path_buf()
+}
+
+#[test]
+fn a_release_commits_as_the_repo_s_own_identity_never_the_global_one() {
+    let dir = TempDir::new("identity");
+    let oyez = repo(&folder(dir.0.join("oyez")), Some("own@example.com"));
+    let who = release::identity(&oyez).unwrap();
+    assert_eq!(who, ("oyez test".to_string(), "own@example.com".to_string()));
+    let bare = repo(&folder(dir.0.join("bare")), None);
+    let why = release::identity(&bare).unwrap_err();
+    assert!(why.contains("user.email"), "says what to set, never takes the global one: {why}");
+    // A fresh clone has no identity: the commit carries the one given, author and committer.
+    let clone = repo(&folder(dir.0.join("clone")), None);
+    std::fs::write(clone.join("file"), "a cask").unwrap();
+    said("git", &["-C", path(&clone), "add", "file"]);
+    release::commit_as(&clone, &who, "oyez 0.1.0").unwrap();
+    let made = said("git", &["-C", path(&clone), "log", "-1", "--format=%an <%ae> | %cn <%ce> | %s"]);
+    assert_eq!(made.trim(), "oyez test <own@example.com> | oyez test <own@example.com> | oyez 0.1.0");
+}

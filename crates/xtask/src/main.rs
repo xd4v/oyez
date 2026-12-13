@@ -95,6 +95,7 @@ fn make_release(publish: bool) -> Result<(), String> {
     let commit = git(&root, &["rev-parse", "HEAD"])?.trim().to_string();
     if publish {
         main_as_pushed(&root, &commit)?;
+        release::identity(&root)?;
         let tag = format!("v{version}");
         if Command::new("gh")
             .args(["release", "view", &tag, "--repo", release::REPO])
@@ -232,8 +233,8 @@ fn make_release(publish: bool) -> Result<(), String> {
         std::fs::create_dir_all(&casks).map_err(|e| format!("{}: {e}", casks.display()))?;
         std::fs::write(casks.join("oyez.rb"), release::cask(version, &sha256)).map_err(|e| format!("oyez.rb: {e}"))?;
         git(&tap, &["add", "Casks/oyez.rb"])?;
-        commit_as_repo(&tap, &format!("oyez {version}"))?;
-        push(&tap)
+        release::commit_as(&tap, &release::identity(&root)?, &format!("oyez {version}"))?;
+        release::push(&tap)
     });
     // The release is out by now: a cask that failed is said with what is left to do by hand.
     cask.map_err(|why| {
@@ -250,6 +251,7 @@ fn make_release(publish: bool) -> Result<(), String> {
 fn feed_only() -> Result<(), String> {
     let (root, version, entry) = release_entry()?;
     main_as_pushed(&root, git(&root, &["rev-parse", "HEAD"])?.trim())?;
+    release::identity(&root)?;
     let out = target(&root).join("universal/release");
     publish_feed(version, &entry, &out)?;
     println!("published: {}{version} and https://oyez.sh/releases/latest.txt", release::NOTES);
@@ -297,8 +299,12 @@ fn publish_feed(version: &str, entry: &release::Entry, out: &Path) -> Result<(),
         println!("release: the site has {tag}'s notes and feed already");
         return Ok(());
     }
-    commit_as_repo(&site, &format!("release: oyez {version}, its notes and the update feed"))?;
-    push(&site)
+    release::commit_as(
+        &site,
+        &release::identity(&root()?)?,
+        &format!("release: oyez {version}, its notes and the update feed"),
+    )?;
+    release::push(&site)
 }
 
 /// The workspace, the version it ships and that version's `CHANGELOG.md` entry, or why it cannot.
@@ -317,46 +323,6 @@ fn main_as_pushed(root: &Path, commit: &str) -> Result<(), String> {
     git(root, &["fetch", "--quiet", "origin", "main"])?;
     let pushed = git(root, &["rev-parse", "origin/main"])?;
     release::publishable(&git(root, &["status", "--porcelain"])?, commit, pushed.trim())
-}
-
-/// `git commit` in a clone at `folder`, as the oyez repo's own identity, never the Mac's global
-/// one: a fresh clone has no identity of its own, and a work address on the tap and the site was
-/// public, and kept the site from deploying (13 December 2026).
-fn commit_as_repo(folder: &Path, message: &str) -> Result<(), String> {
-    let root = root()?;
-    let (name, email) = (git(&root, &["config", "user.name"])?, git(&root, &["config", "user.email"])?);
-    let out = Command::new("git")
-        .current_dir(folder)
-        .args(["commit", "--quiet", "-m", message])
-        .env("GIT_AUTHOR_NAME", name.trim())
-        .env("GIT_AUTHOR_EMAIL", email.trim())
-        .env("GIT_COMMITTER_NAME", name.trim())
-        .env("GIT_COMMITTER_EMAIL", email.trim())
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
-    match out.status.success() {
-        true => Ok(()),
-        false => Err(format!("git commit failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
-    }
-}
-
-/// `git push` in `folder`, never waiting on a dead connection or a prompt: ssh gives up after 15 s
-/// unanswered (a push the Mac slept through hung for hours, 13 December 2026).
-fn push(folder: &Path) -> Result<(), String> {
-    let ssh = std::env::var("GIT_SSH_COMMAND").unwrap_or_else(|_| {
-        "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=1".into()
-    });
-    let out = Command::new("git")
-        .current_dir(folder)
-        .args(["push", "--quiet"])
-        .env("GIT_SSH_COMMAND", ssh)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
-    match out.status.success() {
-        true => Ok(()),
-        false => Err(format!("git push failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
-    }
 }
 
 /// What `gh <args>` printed, or why it failed.
