@@ -23,6 +23,7 @@ use crate::space::{PaneId, Preset};
 use crate::space_file::{self, AgentSession, SavedPane, SavedSpace};
 use crate::task::{Task, TaskId, Value};
 use crate::task_folder::{self, Clones};
+use crate::updates::Version;
 use crate::vault::Vault;
 use crate::windows::{self, Location};
 use crate::{goto, state, you};
@@ -131,7 +132,7 @@ pub fn expected() -> Samples {
                 fold_tests: false,
                 fold_generated: false,
             },
-            agents: Agents { open_panes: false },
+            agents: Agents { open_panes: false, back_at_launch: true },
             general: General { check_updates: false },
             keys: vec![("SplitRight".into(), "cmd-shift-d".into())],
             username: Some("sample".into()),
@@ -195,8 +196,14 @@ pub fn expected() -> Samples {
 /// What the samples `version` wrote should read as today: `expected()`, less what was added
 /// after it. A value a later version adds to the samples goes here as the default it reads as
 /// in older ones, with the version that added it, so this is the history of what oyez writes.
-pub fn expected_from(_version: &str) -> Samples {
-    expected()
+pub fn expected_from(version: &str) -> Samples {
+    let mut samples = expected();
+    let before = |added: &str| Version::parse(version) < Version::parse(added);
+    // Settings › Agents' agents back at launch (agents-outlive-quit), after 0.1.0: off unsaid.
+    if before("0.1.1") {
+        samples.settings.agents.back_at_launch = false;
+    }
+    samples
 }
 
 /// The space of the sample task: an agent that can be resumed, the task file beside it, laid
