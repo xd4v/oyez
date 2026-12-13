@@ -19,15 +19,21 @@ pub fn ask(cx: &mut App) {
         return;
     };
     let shown = vaults.shown().and_then(|open| open.workspace.clone());
-    let all: Vec<(PathBuf, Entity<VaultModel>)> =
-        vaults.all().iter().map(|open| (open.root.clone(), open.model.clone())).collect();
-    let live = gather(all.iter().map(|(root, model)| (root.as_path(), model)), cx);
+    let live = everything(cx);
     let asked = shown.is_some_and(|(window, workspace)| {
         window.update(cx, |_, window, cx| workspace.update(cx, |w, cx| w.ask_to_quit(live, window, cx))).is_ok()
     });
     if !asked {
         leave(Leave::Quit, cx);
     }
+}
+
+/// What works and waits in every vault open.
+pub fn everything(cx: &App) -> Live {
+    let Some(vaults) = cx.try_global::<Vaults>() else { return Live::default() };
+    let all: Vec<(PathBuf, Entity<VaultModel>)> =
+        vaults.all().iter().map(|open| (open.root.clone(), open.model.clone())).collect();
+    gather(all.iter().map(|(root, model)| (root.as_path(), model)), cx)
 }
 
 /// What works and waits in `vaults`, each by its folder: their agents, and their tasks' hooks

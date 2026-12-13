@@ -519,6 +519,20 @@ pub mod layout {
     pub const DIALOG_WIDTH: f32 = 480.0;
     /// ⌘Q's dialog (`oyez-quit`): its three buttons on one line.
     pub const QUIT_DIALOG_WIDTH: f32 = 520.0;
+
+    /// The menu bar item while the window is closed (`oyez-menu-bar`), in points: its padding at
+    /// each end, from a dot to its count, between one count and the next dot.
+    pub const MENU_BAR_PAD: f32 = S8;
+    pub const MENU_BAR_DOT_GAP: f32 = S4;
+    pub const MENU_BAR_GROUP_GAP: f32 = S8;
+    /// A lime dot's dark ring, to be seen on a light menu bar: its width and its black's alpha.
+    pub const MENU_BAR_LIME_RING: (f32, f32) = (0.5, 0.35);
+    /// A row of its menu: its height, where its dot sits, from the dot to the task, from the task to
+    /// what it does, its right padding; its highlight's inset and corners, as macOS draws a menu's.
+    pub const MENU_ROW_HEIGHT: f32 = 22.0;
+    pub const MENU_ROW_INSET: f32 = 14.0;
+    pub const MENU_ROW_GAP: f32 = S8;
+    pub const MENU_ROW_HIGHLIGHT: (f32, f32) = (5.0, 4.0);
     pub const DIALOG_TOP: f32 = 200.0;
     pub const DIALOG_PAD: (f32, f32) = (20.0, S24);
     pub const DIALOG_LINES_PAD: f32 = 12.0;

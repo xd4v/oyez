@@ -25,6 +25,7 @@ mod hints;
 mod images;
 mod keymap;
 mod menu;
+mod menu_bar;
 mod move_flow;
 mod new_board;
 mod new_task;

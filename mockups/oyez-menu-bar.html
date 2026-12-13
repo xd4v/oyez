@@ -11,7 +11,7 @@ body{margin:0;background:var(--ground);-webkit-font-smoothing:antialiased}
 .mono{font-family:'JetBrains Mono',ui-monospace,monospace}
 .dot{width:6px;height:6px;border-radius:50%;flex:none;display:inline-block}
 .working{background:var(--agent);animation:breathe var(--breath) ease-in-out infinite}
-.automating{background:var(--automation);animation:breathe calc(var(--breath) * 2) ease-in-out infinite}
+.automating{background:var(--automation);animation:breathe var(--breath) ease-in-out infinite}
 @keyframes breathe{0%,100%{opacity:var(--breath-floor)}50%{opacity:1}}
 @media (prefers-reduced-motion:reduce){.working,.automating{animation:none}}
 .waiting{background:var(--you)}
