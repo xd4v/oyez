@@ -3,7 +3,8 @@
 //! `cargo xtask install`: the release bundle, copied into /Applications.
 //! `cargo xtask release [--publish]`: oyez for every Mac, a universal bundle signed with the
 //! Developer ID, notarized and stapled, in a DMG signed, notarized and stapled too
-//! (`xtask::release`); `--publish`, from main as pushed, asks, then a GitHub Release and the cask.
+//! (`xtask::release`); `--publish`, from main as pushed, asks, then a GitHub Release, the cask, and
+//! last the site's notes page and signed update feed; `--feed`, those two alone, for a release out.
 //! `cargo xtask check [--all | --since <ref>]`: before a commit, formatting, clippy and the tests
 //! of what changed; `--since <ref>`, what a branch changed since it left `<ref>` too (a task signed
 //! off, all committed); `--all`, before a push, every test and a build (`xtask::check`).
@@ -17,7 +18,7 @@ use std::time::Instant;
 
 use xtask::{bundle, check, mockups, release, shot};
 
-const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
+const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish | --feed] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
 
 /// The ports the mockups are served on, the first free one taken: one per checkout running it.
 const MOCKUP_PORTS: std::ops::Range<u16> = 4300..4320;
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
         ["install"] => return said(install()),
         ["release"] => return said(make_release(false)),
         ["release", "--publish"] => return said(make_release(true)),
+        ["release", "--feed"] => return said(feed_only()),
         ["mockups"] => return said(serve_mockups()),
         ["shot", name] => return said(make_shot(name)),
         _ => {
@@ -244,8 +246,71 @@ fn make_release(publish: bool) -> Result<(), String> {
         format!("{why}\nv{version} is published; the cask is not: put {} in {} by hand", "Casks/oyez.rb", release::TAP)
     })?;
     println!("published: https://github.com/{}/releases/tag/{tag}", release::REPO);
-    println!("the update feed (oyez.sh/releases/latest.txt) is not written yet: app-updates' step");
+    // Last: the feed never names a release before its download and its cask are there.
+    step("the notes page and the update feed, on the site", &mut || publish_feed(version, &entry, &out))
+        .map_err(|why| format!("{why}\nv{version} is published; its feed is not: cargo xtask release --feed"))
+}
+
+/// `cargo xtask release --feed`: the site's notes page and signed update feed for the version
+/// already out, from main as pushed (its `CHANGELOG.md` entry is the one published).
+fn feed_only() -> Result<(), String> {
+    let version = env!("CARGO_PKG_VERSION");
+    release::shippable(version)?;
+    let root = root()?;
+    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).map_err(|e| format!("CHANGELOG.md: {e}"))?;
+    let entry = release::changelog_entry(&changelog, version)?;
+    git(&root, &["fetch", "--quiet", "origin", "main"])?;
+    let (head, pushed) = (git(&root, &["rev-parse", "HEAD"])?, git(&root, &["rev-parse", "origin/main"])?);
+    release::publishable(&git(&root, &["status", "--porcelain"])?, head.trim(), pushed.trim())?;
+    let out = target(&root).join("universal/release");
+    publish_feed(version, &entry, &out)?;
+    println!("published: {}{version} and https://oyez.sh/releases/latest.txt", release::NOTES);
     Ok(())
+}
+
+/// The release's notes page and the signed feed, in one commit to the site, so one deploy serves
+/// both. Only for a release out with its DMG; the feed is checked as the app reads it first.
+fn publish_feed(version: &str, entry: &release::Entry, out: &Path) -> Result<(), String> {
+    let tag = format!("v{version}");
+    let seen = gh(&[
+        "release",
+        "view",
+        &tag,
+        "--repo",
+        release::REPO,
+        "--json",
+        "isDraft,assets",
+        "--jq",
+        ".isDraft, (.assets | map(.name) | join(\" \"))",
+    ])
+    .map_err(|why| format!("{tag} is not released: {why}"))?;
+    let mut seen = seen.lines();
+    if seen.next() != Some("false") || !seen.next().unwrap_or_default().split(' ').any(|name| name == release::DMG) {
+        return Err(format!("{tag} is not out with its {}: the feed never names a release before it is", release::DMG));
+    }
+    let page = release::release_page(version, entry)?;
+    let line = release::feed_line(version, &entry.headline);
+    let scratch = out.join("feed");
+    let feed = format!("{line}\n{}\n", release::sign_feed(&line, &scratch)?);
+    release::feed_verifies(&feed, &scratch)?;
+    let site = out.join("site");
+    let _ = std::fs::remove_dir_all(&site);
+    gh(&["repo", "clone", release::SITE_REPO, &site.to_string_lossy(), "--", "--quiet", "--depth", "1"])?;
+    let written = [("public/releases/latest.txt", feed), (&*format!("src/content/docs/releases/{version}.md"), page)];
+    for (file, text) in &written {
+        let path = site.join(file);
+        let folder = path.parent().unwrap_or(&site);
+        std::fs::create_dir_all(folder)
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|e| format!("{file}: {e}"))?;
+        git(&site, &["add", file])?;
+    }
+    if git(&site, &["diff", "--cached", "--name-only"])?.trim().is_empty() {
+        println!("release: the site has {tag}'s notes and feed already");
+        return Ok(());
+    }
+    git(&site, &["commit", "--quiet", "-m", &format!("release: oyez {version}, its notes and the update feed")])?;
+    git(&site, &["push", "--quiet"]).map(|_| ())
 }
 
 /// What `gh <args>` printed, or why it failed.

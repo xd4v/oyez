@@ -87,3 +87,38 @@ fn the_dmg_holds_the_app_and_a_way_to_applications_signed() {
     release::disk_image(&app, &dmg, Signing::AdHoc).unwrap();
     said("codesign", &["--verify", path(&dmg)]);
 }
+
+/// A key pair made for the test, as `openssl` makes them: its private half (DER) and its public
+/// point (base64), as the app holds one.
+fn test_key(dir: &Path) -> (Vec<u8>, String) {
+    let pem = dir.join("test.pem");
+    said("openssl", &["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", path(&pem)]);
+    let private = Command::new("openssl").args(["ec", "-in", path(&pem), "-outform", "DER"]).output().unwrap().stdout;
+    let public =
+        Command::new("openssl").args(["ec", "-in", path(&pem), "-pubout", "-outform", "DER"]).output().unwrap().stdout;
+    // The point is the last 65 bytes of the SubjectPublicKeyInfo.
+    (private, oyez_core::base64::encode(&public[public.len() - 65..]))
+}
+
+#[test]
+fn a_feed_signed_with_a_key_the_app_holds_verifies_and_nothing_else_does() {
+    let dir = TempDir::new("feed");
+    let (key, point) = test_key(&dir.0);
+    let (_, other) = test_key(&folder(dir.0.join("other")));
+    let scratch = dir.0.join("scratch");
+    let line = release::feed_line("0.1.0", "Never leave an agent waiting.");
+    let signature = release::sign_with(&key, &line, &scratch).unwrap();
+    let feed = format!("{line}\n{signature}\n");
+    release::feed_verifies_with(&[&point], &feed, &scratch).unwrap();
+    release::feed_verifies_with(&[&other, &point], &feed, &scratch).expect("either key, as the spare");
+    assert!(release::feed_verifies_with(&[&other], &feed, &scratch).is_err(), "another key's");
+    let tampered = feed.replace("0.1.0", "0.1.1");
+    assert!(release::feed_verifies_with(&[&point], &tampered, &scratch).is_err(), "a changed byte");
+    assert!(release::sign_with(b"not a key", &line, &scratch).is_err(), "a bad key is said");
+    assert!(!scratch.join("line").exists() && !scratch.join("signature").exists(), "nothing left on disk");
+}
+
+fn folder(path: PathBuf) -> PathBuf {
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}

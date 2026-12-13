@@ -102,6 +102,8 @@ pub fn accepted(said: &str) -> Result<String, Refused> {
 pub struct Entry {
     pub headline: String,
     pub body: String,
+    /// The date its heading gives, after its version (`## 0.4.0 · 2026-12-20`).
+    pub date: Option<String>,
 }
 
 /// The top entry of `changelog`, which must be `version`'s, with a headline.
@@ -122,7 +124,8 @@ pub fn changelog_entry(changelog: &str, version: &str) -> Result<Entry, String> 
         ));
     }
     let body: Vec<&str> = lines.take_while(|line| !line.starts_with("## ")).collect();
-    Ok(Entry { headline: headline.to_string(), body: body.join("\n").trim().to_string() })
+    let date = heading.split_once('·').map(|(_, date)| date.trim().to_string()).filter(|date| !date.is_empty());
+    Ok(Entry { headline: headline.to_string(), body: body.join("\n").trim().to_string(), date })
 }
 
 /// Whether this checkout can be published: nothing uncommitted (`git status --porcelain`), and
@@ -145,6 +148,94 @@ pub fn notes(entry: &Entry, commit: &str, sha256: &str) -> String {
     }
     notes.push_str(&format!("\n\nBuilt from {commit}. `{DMG}` SHA-256: `{sha256}`\n"));
     notes
+}
+
+/// Where each release's notes are on the site: a page of its docs (`oyez-site`,
+/// `src/content/docs/releases/`), under the only address the app follows a link to.
+pub const NOTES: &str = "https://oyez.sh/docs/releases/";
+/// The site's repository, which the feed and the notes go to, last.
+pub const SITE_REPO: &str = "xd4v/oyez-site";
+/// The feed's private key, in the login keychain (`docs/plans/app-updates.md`).
+pub const FEED_KEY: &str = "oyez feed key";
+
+/// The feed's first line, what its signature covers: the release as the app reads it.
+pub fn feed_line(version: &str, headline: &str) -> String {
+    let notes = format!("{NOTES}{version}");
+    Json::object([("version", Json::str(version)), ("headline", Json::str(headline)), ("notes", Json::str(notes))])
+        .to_string()
+}
+
+/// A feed key's public half (an uncompressed P-256 point, base64, as the app holds it) as the PEM
+/// `openssl` verifies with.
+pub fn public_key_pem(point: &str) -> Option<String> {
+    // SubjectPublicKeyInfo: id-ecPublicKey, prime256v1, then the point as a bit string.
+    const PREFIX: [u8; 26] = [
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48,
+        0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+    ];
+    let point = oyez_core::base64::decode(point.as_bytes()).filter(|point| point.len() == 65 && point[0] == 4)?;
+    let der = [PREFIX.as_slice(), &point].concat();
+    let body = oyez_core::base64::encode(&der);
+    let lines: Vec<&str> =
+        body.as_bytes().chunks(64).map(|line| std::str::from_utf8(line).unwrap_or_default()).collect();
+    Some(format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n", lines.join("\n")))
+}
+
+/// The release's notes page for the site's docs: its frontmatter, then the headline and the rest.
+pub fn release_page(version: &str, entry: &Entry) -> Result<String, String> {
+    let Some(release) = Version::parse(version) else {
+        return Err(format!("version {version} is not major.minor.patch"));
+    };
+    let date =
+        entry.date.as_deref().and_then(date_in_words).ok_or_else(|| {
+            format!("CHANGELOG.md's {version} has no date its page can say: `## {version} · YYYY-MM-DD`")
+        })?;
+    // The docs' bounds on a description (oyez-site, src/content.config.ts), checked here so the
+    // site's build never refuses what a release wrote.
+    let description = format!("What changed in oyez {version}, released {date}: {}", entry.headline);
+    if !(50..=170).contains(&description.chars().count()) {
+        return Err(format!("CHANGELOG.md's {version} headline is too long for its page: a few words"));
+    }
+    let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+    // Newest first in the docs' sidebar.
+    let order = -(i64::from(release.major) * 1_000_000 + i64::from(release.minor) * 1_000 + i64::from(release.patch));
+    let mut page = format!(
+        "---\ntitle: {}\ndescription: {}\nsection: releases\norder: {order}\n---\n\n**{}**\n",
+        quoted(version),
+        quoted(&description),
+        entry.headline
+    );
+    if !entry.body.is_empty() {
+        page.push_str(&format!("\n{}\n", entry.body));
+    }
+    page.push_str(&format!(
+        "\n[Download oyez {version}](https://github.com/{REPO}/releases/tag/v{version}), or `brew upgrade --cask oyez`.\n"
+    ));
+    Ok(page)
+}
+
+/// `2026-12-20` as `20 December 2026`; `None` for anything else.
+fn date_in_words(date: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let mut parts = date.split('-');
+    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+    let number = |part: &str, width: usize| (part.len() == width).then(|| part.parse::<usize>().ok()).flatten();
+    let (year, month, day) = (number(year, 4)?, number(month, 2)?, number(day, 2)?);
+    let month = MONTHS.get(month.checked_sub(1)?)?;
+    (parts.next().is_none() && (1..=31).contains(&day)).then(|| format!("{day} {month} {year}"))
 }
 
 /// The tap's `Casks/oyez.rb` for `version`.
@@ -282,6 +373,82 @@ pub fn sha256(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("shasum said nothing of {}", path.display()))
 }
 
+/// The feed's signature of `line`, base64, made with the key in the login keychain: read into
+/// memory and given to `openssl` on its standard input, never written to disk.
+pub fn sign_feed(line: &str, scratch: &Path) -> Result<String, String> {
+    let key = said(Command::new("security").args(["find-generic-password", "-s", FEED_KEY, "-w"])).map_err(|why| {
+        format!("the feed key `{FEED_KEY}` is not in the login keychain ({why}): docs/plans/app-updates.md")
+    })?;
+    let key = oyez_core::base64::decode(key.trim().as_bytes())
+        .ok_or_else(|| format!("the feed key `{FEED_KEY}` in the keychain is not base64"))?;
+    sign_with(&key, line, scratch)
+}
+
+/// `line` signed with `key` (an EC private key, DER): ECDSA over its SHA-256, as the app checks.
+pub fn sign_with(key: &[u8], line: &str, scratch: &Path) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    std::fs::create_dir_all(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+    let (text, signature) = (scratch.join("line"), scratch.join("signature"));
+    std::fs::write(&text, line).map_err(|e| format!("{}: {e}", text.display()))?;
+    let mut openssl = Command::new("openssl")
+        .args(["dgst", "-sha256", "-keyform", "DER", "-sign", "/dev/stdin", "-out"])
+        .arg(&signature)
+        .arg(&text)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("openssl: {e}"))?;
+    let given = openssl.stdin.take().map(|mut stdin| stdin.write_all(key));
+    let out = openssl.wait_with_output().map_err(|e| format!("openssl: {e}"))?;
+    let signed = std::fs::read(&signature);
+    let _ = std::fs::remove_file(&text);
+    let _ = std::fs::remove_file(&signature);
+    match (given, out.status.success(), signed) {
+        (Some(Ok(())), true, Ok(signed)) if !signed.is_empty() => Ok(oyez_core::base64::encode(&signed)),
+        _ => Err(format!("openssl could not sign the feed: {}", String::from_utf8_lossy(&out.stderr).trim())),
+    }
+}
+
+/// Whether `feed` reads as the app reads it, its signature checked against the app's own keys.
+pub fn feed_verifies(feed: &str, scratch: &Path) -> Result<(), String> {
+    feed_verifies_with(oyez_core::updates::FEED_KEYS, feed, scratch)
+}
+
+/// `feed_verifies`, against `keys`: the app's reader, `openssl` for the signature.
+pub fn feed_verifies_with(keys: &[&str], feed: &str, scratch: &Path) -> Result<(), String> {
+    let verifies = |line: &[u8], signature: &[u8]| {
+        keys.iter().filter_map(|key| public_key_pem(key)).any(|pem| openssl_verifies(&pem, line, signature, scratch))
+    };
+    match oyez_core::updates::read(feed, verifies) {
+        Ok(_) => Ok(()),
+        Err(refused) => Err(format!("the feed would be refused by the app: {refused:?}")),
+    }
+}
+
+/// Whether `signature` is `pem`'s over `line`, as `openssl` checks it.
+fn openssl_verifies(pem: &str, line: &[u8], signature: &[u8], scratch: &Path) -> bool {
+    let (key, text, signed) = (scratch.join("key.pem"), scratch.join("line"), scratch.join("signature"));
+    let written = std::fs::create_dir_all(scratch)
+        .and_then(|()| std::fs::write(&key, pem))
+        .and_then(|()| std::fs::write(&text, line))
+        .and_then(|()| std::fs::write(&signed, signature));
+    let verified = written.is_ok()
+        && Command::new("openssl")
+            .args(["dgst", "-sha256", "-verify"])
+            .arg(&key)
+            .arg("-signature")
+            .arg(&signed)
+            .arg(&text)
+            .output()
+            .is_ok_and(|out| out.status.success());
+    for file in [key, text, signed] {
+        let _ = std::fs::remove_file(file);
+    }
+    verified
+}
+
 /// Runs `command` to its end: what it printed when it failed, said with its program.
 fn run(command: &mut Command) -> Result<(), String> {
     said(command).map(|_| ())
@@ -361,10 +528,65 @@ mod tests {
     const CHANGELOG: &str = "# Changelog\n\n## 0.2.0 · 2026-12-20\nReorder kanban boards\n\n- Drag a board in the sidebar.\n\n## 0.1.0 · 2026-12-13\nThe first oyez\n";
 
     #[test]
-    fn the_top_entry_gives_the_headline_and_the_rest() {
+    fn the_top_entry_gives_the_headline_the_rest_and_its_date() {
         let entry = changelog_entry(CHANGELOG, "0.2.0").unwrap();
         assert_eq!(entry.headline, "Reorder kanban boards");
         assert_eq!(entry.body, "- Drag a board in the sidebar.");
+        assert_eq!(entry.date.as_deref(), Some("2026-12-20"));
+        assert_eq!(changelog_entry("## 0.1.0\nThe first\n", "0.1.0").unwrap().date, None);
+    }
+
+    #[test]
+    fn the_feed_line_is_what_the_app_reads_and_links_only_to_the_site() {
+        let line = feed_line("0.1.0", "Never leave an agent waiting.");
+        assert!(!line.contains('\n'), "one line: {line}");
+        let release = oyez_core::updates::read(&format!("{line}\nAAAA\n"), |_, _| true).unwrap();
+        assert_eq!(release.version.to_string(), "0.1.0");
+        assert_eq!(release.headline, "Never leave an agent waiting.");
+        assert_eq!(release.notes, "https://oyez.sh/docs/releases/0.1.0");
+        assert!(NOTES.starts_with(oyez_core::updates::SITE));
+        let quoted = feed_line("0.1.0", "Say \"done\"");
+        assert_eq!(
+            oyez_core::updates::read(&format!("{quoted}\nAAAA\n"), |_, _| true).unwrap().headline,
+            "Say \"done\""
+        );
+    }
+
+    #[test]
+    fn a_public_key_is_given_to_openssl_as_its_pem() {
+        let point = oyez_core::updates::FEED_KEYS[0];
+        let pem = public_key_pem(point).unwrap();
+        assert!(
+            pem.starts_with("-----BEGIN PUBLIC KEY-----\n") && pem.ends_with("-----END PUBLIC KEY-----\n"),
+            "{pem}"
+        );
+        // SubjectPublicKeyInfo for P-256 is a fixed 26-byte prefix, then the point: 91 bytes.
+        let body: String = pem.lines().filter(|line| !line.starts_with("-----")).collect();
+        assert_eq!(oyez_core::base64::decode(body.as_bytes()).unwrap().len(), 91);
+        assert!(public_key_pem("not a key").is_none());
+        assert!(public_key_pem("AAAA").is_none(), "not a 65-byte point");
+    }
+
+    #[test]
+    fn the_notes_page_holds_the_headline_and_the_rest_with_what_the_docs_ask() {
+        let entry = changelog_entry(CHANGELOG, "0.2.0").unwrap();
+        let page = release_page("0.2.0", &entry).unwrap();
+        assert!(page.starts_with("---\ntitle: \"0.2.0\"\n"), "{page}");
+        assert!(page.contains("\nsection: releases\n"), "{page}");
+        assert!(page.contains("\norder: -2000\n"), "newest first: {page}");
+        let description = page.lines().find_map(|line| line.strip_prefix("description: ")).unwrap();
+        let description = description.trim_matches('"');
+        assert!((50..=170).contains(&description.chars().count()), "the docs' bounds: {description}");
+        assert!(
+            description.contains("Reorder kanban boards") && description.contains("20 December 2026"),
+            "{description}"
+        );
+        assert!(page.contains("\n---\n\n**Reorder kanban boards**\n\n- Drag a board in the sidebar.\n"), "{page}");
+        assert!(page.contains("https://github.com/xd4v/oyez/releases/tag/v0.2.0"), "{page}");
+        let undated = Entry { date: None, ..entry.clone() };
+        assert!(release_page("0.2.0", &undated).unwrap_err().contains("date"));
+        let long = Entry { headline: "word ".repeat(40), ..entry };
+        assert!(release_page("0.2.0", &long).unwrap_err().contains("headline"));
     }
 
     #[test]
@@ -389,7 +611,7 @@ mod tests {
 
     #[test]
     fn the_notes_say_what_changed_and_where_it_was_built_from() {
-        let entry = Entry { headline: "Reorder kanban boards".into(), body: "- Drag a board.".into() };
+        let entry = Entry { headline: "Reorder kanban boards".into(), body: "- Drag a board.".into(), date: None };
         let notes = notes(&entry, "0123abcd", "c25c2f1a");
         assert!(notes.starts_with("Reorder kanban boards\n\n- Drag a board.\n"), "{notes}");
         assert!(notes.contains("Built from 0123abcd"), "{notes}");
