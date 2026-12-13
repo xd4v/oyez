@@ -113,6 +113,8 @@ bar (§7): idle (a hollow ring), working (lime, breathing), waiting on you (blue
 - Away from the window, a macOS banner only when something waits on you: a permission, a
   question, a finished turn. Never for working. The Dock badge counts what waits.
 - A waiting agent in a background tab still shows blue on its tab.
+- Close the window and your agents keep working: oyez stays in the menu bar with the same line,
+  its dots breathing, a click away from the one waiting. ⌘Q asks first while one works.
 
 **Worth:** no agent sits idle because you did not notice. It should feel like relief, not a
 feature list.

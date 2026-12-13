@@ -517,6 +517,8 @@ pub mod layout {
     /// A dialog that asks first (`oyez-task-delete`): its width, how far down, its padding
     /// (vertical, horizontal), and its lines' padding and label column (`14ch` at the meta size).
     pub const DIALOG_WIDTH: f32 = 480.0;
+    /// ⌘Q's dialog (`oyez-quit`): its three buttons on one line.
+    pub const QUIT_DIALOG_WIDTH: f32 = 520.0;
     pub const DIALOG_TOP: f32 = 200.0;
     pub const DIALOG_PAD: (f32, f32) = (20.0, S24);
     pub const DIALOG_LINES_PAD: f32 = 12.0;

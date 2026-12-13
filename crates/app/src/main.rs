@@ -4,6 +4,7 @@ mod add_vault;
 mod agents_model;
 mod assets;
 mod avatars;
+mod away;
 mod board;
 mod board_menu;
 mod check_pane;
@@ -34,6 +35,8 @@ mod pane;
 mod paste;
 mod prefs;
 mod preview;
+mod quit_sheet;
+mod quitting;
 mod reader;
 mod remove_vault;
 mod settings_view;
@@ -220,7 +223,10 @@ fn main() {
     if let Some(crashes) = crashes.clone() {
         crashes::record_panics(crashes);
     }
-    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+    let app = gpui_platform::application().with_assets(Assets);
+    // Launched again (its Dock icon, Finder, Spotlight) while its window is closed: the window back.
+    app.on_reopen(|cx| away::leave(away::Leave::ComeBack, cx));
+    app.run(move |cx: &mut App| {
         gpui_base::init(cx);
         *gpui_base::Theme::global_mut(cx) = theme::base_theme();
         dock_icon::set();
@@ -229,7 +235,8 @@ fn main() {
             eprintln!("oyez: could not load the bundled JetBrains Mono: {e}");
         }
 
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        // ⌘Q asks first while something works (`oyez-quit`).
+        cx.on_action(|_: &Quit, cx| quitting::ask(cx));
         // This Mac's settings, read once: the keys you chose bind with the defaults now, the rest
         // waits for the window.
         let home = std::env::home_dir();
@@ -295,6 +302,11 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
+            // Its close button keeps the agents working: a closed window is oyez in the menu bar.
+            window.on_window_should_close(cx, |_, cx| {
+                away::leave(away::Leave::KeepWorking, cx);
+                false
+            });
             if show_gallery {
                 return cx.new(|_| Chrome { main: Some(gallery::slot()), ..Chrome::default() });
             }

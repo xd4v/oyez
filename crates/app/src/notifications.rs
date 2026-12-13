@@ -131,6 +131,8 @@ pub fn respond(response: SystemNotificationResponse, cx: &mut App) {
     else {
         return;
     };
+    // From the menu bar too: the window back first.
+    crate::away::leave(crate::away::Leave::ComeBack, cx);
     cx.activate(true);
     let _ = handle.update(cx, |_, window, cx| {
         window.activate_window();
