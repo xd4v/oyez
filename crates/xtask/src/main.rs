@@ -91,16 +91,10 @@ fn install() -> Result<(), String> {
 /// then each step said with its time, the first to fail ending it. The DMG is left in
 /// `target/universal/release/`; only `publish` sends it anywhere, and asks first.
 fn make_release(publish: bool) -> Result<(), String> {
-    let version = env!("CARGO_PKG_VERSION");
-    release::shippable(version)?;
-    let root = root()?;
-    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).map_err(|e| format!("CHANGELOG.md: {e}"))?;
-    let entry = release::changelog_entry(&changelog, version)?;
+    let (root, version, entry) = release_entry()?;
     let commit = git(&root, &["rev-parse", "HEAD"])?.trim().to_string();
     if publish {
-        git(&root, &["fetch", "--quiet", "origin", "main"])?;
-        let pushed = git(&root, &["rev-parse", "origin/main"])?;
-        release::publishable(&git(&root, &["status", "--porcelain"])?, &commit, pushed.trim())?;
+        main_as_pushed(&root, &commit)?;
         let tag = format!("v{version}");
         if Command::new("gh")
             .args(["release", "view", &tag, "--repo", release::REPO])
@@ -239,7 +233,7 @@ fn make_release(publish: bool) -> Result<(), String> {
         std::fs::write(casks.join("oyez.rb"), release::cask(version, &sha256)).map_err(|e| format!("oyez.rb: {e}"))?;
         git(&tap, &["add", "Casks/oyez.rb"])?;
         git(&tap, &["commit", "--quiet", "-m", &format!("oyez {version}")])?;
-        git(&tap, &["push", "--quiet"]).map(|_| ())
+        push(&tap)
     });
     // The release is out by now: a cask that failed is said with what is left to do by hand.
     cask.map_err(|why| {
@@ -254,14 +248,8 @@ fn make_release(publish: bool) -> Result<(), String> {
 /// `cargo xtask release --feed`: the site's notes page and signed update feed for the version
 /// already out, from main as pushed (its `CHANGELOG.md` entry is the one published).
 fn feed_only() -> Result<(), String> {
-    let version = env!("CARGO_PKG_VERSION");
-    release::shippable(version)?;
-    let root = root()?;
-    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).map_err(|e| format!("CHANGELOG.md: {e}"))?;
-    let entry = release::changelog_entry(&changelog, version)?;
-    git(&root, &["fetch", "--quiet", "origin", "main"])?;
-    let (head, pushed) = (git(&root, &["rev-parse", "HEAD"])?, git(&root, &["rev-parse", "origin/main"])?);
-    release::publishable(&git(&root, &["status", "--porcelain"])?, head.trim(), pushed.trim())?;
+    let (root, version, entry) = release_entry()?;
+    main_as_pushed(&root, git(&root, &["rev-parse", "HEAD"])?.trim())?;
     let out = target(&root).join("universal/release");
     publish_feed(version, &entry, &out)?;
     println!("published: {}{version} and https://oyez.sh/releases/latest.txt", release::NOTES);
@@ -310,7 +298,44 @@ fn publish_feed(version: &str, entry: &release::Entry, out: &Path) -> Result<(),
         return Ok(());
     }
     git(&site, &["commit", "--quiet", "-m", &format!("release: oyez {version}, its notes and the update feed")])?;
-    git(&site, &["push", "--quiet"]).map(|_| ())
+    push(&site)
+}
+
+/// The workspace, the version it ships and that version's `CHANGELOG.md` entry, or why it cannot.
+fn release_entry() -> Result<(PathBuf, &'static str, release::Entry), String> {
+    let version = env!("CARGO_PKG_VERSION");
+    release::shippable(version)?;
+    let root = root()?;
+    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).map_err(|e| format!("CHANGELOG.md: {e}"))?;
+    let entry = release::changelog_entry(&changelog, version)?;
+    Ok((root, version, entry))
+}
+
+/// Whether `commit` is main as GitHub has it, nothing uncommitted beside it: what is published
+/// traces to its source.
+fn main_as_pushed(root: &Path, commit: &str) -> Result<(), String> {
+    git(root, &["fetch", "--quiet", "origin", "main"])?;
+    let pushed = git(root, &["rev-parse", "origin/main"])?;
+    release::publishable(&git(root, &["status", "--porcelain"])?, commit, pushed.trim())
+}
+
+/// `git push` in `folder`, never waiting on a dead connection or a prompt: ssh gives up after 15 s
+/// unanswered (a push the Mac slept through hung for hours, 13 December 2026).
+fn push(folder: &Path) -> Result<(), String> {
+    let ssh = std::env::var("GIT_SSH_COMMAND").unwrap_or_else(|_| {
+        "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=1".into()
+    });
+    let out = Command::new("git")
+        .current_dir(folder)
+        .args(["push", "--quiet"])
+        .env("GIT_SSH_COMMAND", ssh)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(format!("git push failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
+    }
 }
 
 /// What `gh <args>` printed, or why it failed.
