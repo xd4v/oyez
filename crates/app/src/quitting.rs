@@ -69,7 +69,7 @@ pub fn gather<'a>(vaults: impl IntoIterator<Item = (&'a Path, &'a Entity<VaultMo
         let model = model.read(cx);
         live.add_agents(root, model.agents().read(cx).agents(), now);
         for (task, column, hook, since) in model.hooks_running() {
-            live.add_hooks(root, task.clone(), column, &hook, since, now);
+            live.add_hooks(root, task.clone(), column, hook, since, now);
         }
     }
     live

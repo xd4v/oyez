@@ -235,10 +235,10 @@ impl VaultModel {
     }
 
     /// Each task whose column's hooks are running now: the column, the hook running, since when.
-    pub fn hooks_running(&self) -> impl Iterator<Item = (&TaskId, &str, String, std::time::SystemTime)> {
-        self.checks.iter().filter_map(|(task, checks)| match checks.card(&checks.column)? {
-            oyez_core::checks::Card::Running { hook, since } => Some((task, checks.column.as_str(), hook, since)),
-            _ => None,
+    pub fn hooks_running(&self) -> impl Iterator<Item = (&TaskId, &str, &str, std::time::SystemTime)> {
+        self.checks.iter().filter_map(|(task, checks)| {
+            let (hook, since) = checks.hook_running()?;
+            Some((task, checks.column.as_str(), hook, since))
         })
     }
 
