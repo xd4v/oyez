@@ -197,7 +197,9 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                 .into_any_element()
         })
     };
-    let status: Slot = Box::new(move |_, cx| {
+    // Where a link under ⌘ goes, said in place of the branch.
+    crate::pointed::redraws(cx);
+    let status: Slot = Box::new(move |window, cx| {
         let space = match workspace.read(cx).current() {
             Location::Space(task) => workspace.read(cx).space(task).cloned(),
             Location::Board(_) | Location::BoardFile(_) | Location::Done(_) | Location::ReposFile(_) => None,
@@ -226,8 +228,10 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
         let synced = committer.read(cx).said().map(|said| sync_element(said, &workspace));
         // In a space: its worktrees' branches, and how they stand (`task/x · 2 ahead · 1 behind main`).
         let here = workspace.read(cx).current().task().cloned();
+        let link = crate::pointed::said(window, cx);
         let code_lines = here
             .as_ref()
+            .filter(|_| link.is_none())
             .map(|task| code_state::status_words(code.read(cx).of(task)))
             .unwrap_or_default()
             .into_iter()
@@ -258,13 +262,16 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                     .children(crash_notice(cx))
                     .children(crate::updates::failed_element(cx)),
             )
-            // At its right, together: the space's code, the sync, what was just done.
+            // At its right, together: the space's code, the sync, what was just done. A link's
+            // place takes what room the line has left and no more, so the bar stays one line.
             .child(
                 div()
                     .ml_auto()
                     .flex()
                     .items_center()
                     .gap(px(layout::STATUS_BAR_GAP))
+                    .when(link.is_some(), |right| right.flex_1().flex_basis(px(0.)).min_w_0().justify_end())
+                    .children(link)
                     .children(code_lines)
                     .children(synced)
                     .children(unassigned)
@@ -774,6 +781,7 @@ mod tests {
     use crate::test_support::{Run, TempDir};
     use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
     use oyez_core::windows::{self, Location};
+    use oyez_terminal::links::Opens;
 
     const FILES: &[(&str, &str)] = &[
         ("boards/alpha/one.md", "---\nstatus: todo\n---\n# One\n"),
@@ -1000,6 +1008,43 @@ mod tests {
         workspace.update_in(cx, |w, window, cx| w.open_task(&task, window, cx));
         redraw(cx);
         assert!(bounds(cx, "move-on").is_none(), "no move to done");
+    }
+
+    #[gpui::test]
+    fn the_status_bar_says_where_a_link_goes_while_command_is_held_over_it(cx: &mut TestAppContext) {
+        // `oyez-link-address`.
+        let vault = TempDir::vault(&[("boards/alpha/old.md", "---\nstatus: review\n---\n# Old\n")]);
+        let cx = open(cx, &vault);
+        let workspace = shown_workspace(cx);
+        let task = TaskId::parse("old").unwrap();
+        workspace.update_in(cx, |w, window, cx| w.open_task(&task, window, cx));
+        redraw(cx);
+        let bar = bounds(cx, "status-bar").unwrap();
+        let window = cx.update(|window, _| window.window_handle().window_id());
+        let view = cx.update(|_, cx| cx.new(|_| ()));
+        let point = |url: String, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| crate::pointed::point(window, view.entity_id(), Some(Opens::Url(url)), cx));
+            redraw(cx);
+        };
+        let long = format!("https://wiki.example.org/{}", "very-long-page-".repeat(40));
+        cx.simulate_modifiers_change(Modifiers::command());
+        point(long.clone(), cx);
+        let said = bounds(cx, "link-said").expect("said while \u{2318} is held");
+        assert!(said.right() <= bar.right(), "cut, never past the window: {said:?} in {bar:?}");
+        assert_eq!(bounds(cx, "status-bar").unwrap().size.height, bar.size.height, "one line still");
+        assert!(bounds(cx, "link-lock").is_none(), "https: no lock");
+        point(long.replacen("https", "http", 1), cx);
+        assert!(bounds(cx, "link-lock").is_some(), "http elsewhere: the open lock");
+        point("http://localhost:3000/".into(), cx);
+        assert!(bounds(cx, "link-lock").is_none(), "a dev server on this Mac");
+        // ⌘ let go: whatever a view still says (one without the keyboard does not hear it), a
+        // click would open nothing. The status bar hears it, and draws again on its own.
+        cx.simulate_modifiers_change(Modifiers::default());
+        cx.run_until_parked();
+        assert!(bounds(cx, "link-said").is_none());
+        cx.simulate_modifiers_change(Modifiers::command());
+        cx.run_until_parked();
+        assert!(bounds(cx, "link-said").is_some(), "and back with the key, the pointer still");
     }
 
     #[gpui::test]

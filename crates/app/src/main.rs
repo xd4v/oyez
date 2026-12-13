@@ -32,6 +32,7 @@ mod own_thread;
 mod palette;
 mod pane;
 mod paste;
+mod pointed;
 mod prefs;
 mod preview;
 mod reader;

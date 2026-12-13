@@ -16,9 +16,9 @@ use gpui::{
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, RenderImage, ScrollDelta, ScrollEvent,
-    ShapedLine, SharedString, StrikethroughStyle, Style, Styled, Subscription, Task, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, div, fill, font, outline, point, prelude::FluentBuilder, px,
-    relative, size as gpui_size,
+    ShapedLine, SharedString, StatefulInteractiveElement, StrikethroughStyle, Style, Styled, Subscription, Task,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, font, outline, point,
+    prelude::FluentBuilder, px, relative, size as gpui_size,
 };
 use oyez_terminal::keys::{self, Key, Modes, Mods, MouseAction, MouseButton as TermButton, MouseEvent, MouseMode};
 use oyez_terminal::links::{self, Opens};
@@ -123,6 +123,8 @@ pub struct TerminalView {
     pointer: CellTracker,
     /// ⌘-click: the link under the pointer while ⌘ is held.
     link: LinkHover,
+    /// Its window, whose status bar says where that link goes.
+    window: gpui::WindowId,
     /// Where a task named on screen is found, once its space says.
     tasks: Option<crate::file_links::TaskScope>,
     /// What the pane's agent last said (decisions.md §7), shown in the header.
@@ -363,6 +365,11 @@ impl TerminalView {
                     cx.drop_image(image, None);
                 }
             }),
+            // And the link it said its window's pointer is on (closed with ⌘ held, ⌘W).
+            cx.on_release({
+                let view = cx.entity_id();
+                move |_: &mut TerminalView, cx| crate::pointed::forget(view, cx)
+            }),
             cx.on_focus(&focus, window, Self::refresh_blink),
             cx.on_blur(&focus, window, Self::refresh_blink),
             cx.observe_window_activation(window, Self::refresh_blink),
@@ -390,6 +397,7 @@ impl TerminalView {
             scroll_lines: ScrollLines::default(),
             pointer: CellTracker::default(),
             link: LinkHover::default(),
+            window: window.window_handle().window_id(),
             tasks: None,
             agent: None,
             _agent_tick: None,
@@ -943,9 +951,21 @@ impl TerminalView {
         self.link.command = held;
         if held {
             self.look_for_link(false, cx);
-        } else if self.link.found.take().is_some() {
-            cx.notify();
+        } else {
+            self.show_link(None, cx);
         }
+    }
+
+    /// The link under the pointer is `found`, or none: underlined, and its window told where it
+    /// goes (`oyez-link-address`).
+    fn show_link(&mut self, found: Option<(Spans, Opens)>, cx: &mut Context<Self>) {
+        if self.link.found == found {
+            return;
+        }
+        let opens = found.as_ref().map(|(_, opens)| opens.clone());
+        self.link.found = found;
+        crate::pointed::point(self.window, cx.entity_id(), opens, cx);
+        cx.notify();
     }
 
     /// Asks what the pointer is over, unless the link shown already covers it (or `again`, when
@@ -957,9 +977,7 @@ impl TerminalView {
         }
         let text = session.text_line(at.line);
         let Some(index) = text.index_at(at.line as i32, at.column) else {
-            if self.link.found.take().is_some() {
-                cx.notify();
-            }
+            self.show_link(None, cx);
             return;
         };
         let (folder, home) = (session.folder(), std::env::home_dir());
@@ -974,9 +992,8 @@ impl TerminalView {
         self.link._finding = Some(cx.spawn(async move |this, cx| {
             let found = finding.await;
             let _ = this.update(cx, |view, cx| {
-                if view.link.asked == asked && view.link.command && view.link.found != found {
-                    view.link.found = found;
-                    cx.notify();
+                if view.link.asked == asked && view.link.command {
+                    view.show_link(found, cx);
                 }
             });
         }));
@@ -1377,6 +1394,17 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            // Left, with ⌘ held or not: no link is under the pointer here any more.
+            .id("terminal-body")
+            .on_hover(cx.listener(|view, inside: &bool, _, cx| {
+                if !inside {
+                    (view.link.at, view.pointer.last) = (None, None);
+                    // A look still under way is of where the pointer was.
+                    view.link.asked += 1;
+                    view.link._finding = None;
+                    view.show_link(None, cx);
+                }
+            }))
             .when(self.link.found.is_some(), |body| body.cursor_pointer())
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
@@ -2371,6 +2399,43 @@ mod tests {
         cx.simulate_click(over, Modifiers::command());
         assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/x"));
         assert_eq!(view.read_with(cx, |view, _| view.session.as_ref().ok().and_then(Session::selected_text)), None);
+    }
+
+    #[gpui::test]
+    fn the_link_under_command_is_told_to_its_window_and_untold_with_the_key(cx: &mut TestAppContext) {
+        let (view, cx) = pane("printf 'go https://example.com/x now'; exec cat", "now", cx);
+        let window = cx.update(|window, _| window.window_handle().window_id());
+        let pointed = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::pointed::pointed(window, cx));
+        let over = cell_position(&view, cx, 0, 8);
+        cx.simulate_modifiers_change(Modifiers::command());
+        cx.simulate_mouse_move(over, None, Modifiers::command());
+        assert!(wait_for(&view, cx, |view, cx| !link_spans(view, cx).is_empty()));
+        assert_eq!(pointed(cx), Some(Opens::Url("https://example.com/x".into())));
+        cx.simulate_modifiers_change(Modifiers::default());
+        assert!(wait_for(&view, cx, |view, cx| link_spans(view, cx).is_empty()));
+        assert_eq!(pointed(cx), None, "gone with the key");
+        // Off the link, ⌘ held: nothing.
+        cx.simulate_modifiers_change(Modifiers::command());
+        cx.simulate_mouse_move(over, None, Modifiers::command());
+        assert!(wait_for(&view, cx, |view, cx| !link_spans(view, cx).is_empty()));
+        let off = cell_position(&view, cx, 0, 25);
+        cx.simulate_mouse_move(off, None, Modifiers::command());
+        assert!(wait_for(&view, cx, |view, cx| link_spans(view, cx).is_empty()));
+        assert_eq!(pointed(cx), None, "gone off the link");
+        // Out of the pane, onto its header: the link is no longer under the pointer.
+        cx.simulate_mouse_move(over, None, Modifiers::command());
+        assert!(wait_for(&view, cx, |view, cx| !link_spans(view, cx).is_empty()));
+        cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::command());
+        assert!(wait_for(&view, cx, |view, cx| link_spans(view, cx).is_empty()), "no underline left behind");
+        assert_eq!(pointed(cx), None, "gone out of the pane");
+        // A pane closed with ⌘ held over a link (⌘W) takes it with it.
+        cx.simulate_mouse_move(over, None, Modifiers::command());
+        assert!(wait_for(&view, cx, |view, cx| !link_spans(view, cx).is_empty()));
+        cx.update(|window, cx| window.replace_root(cx, |_, _| gpui::Empty));
+        drop(view);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(pointed(cx), None, "gone with its pane");
     }
 
     #[gpui::test]

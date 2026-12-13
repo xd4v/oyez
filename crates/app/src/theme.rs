@@ -171,6 +171,10 @@ pub mod layout {
     /// Between the parts of a note at the status bar's right (a failed delete: its dot, what
     /// happened, retry; `gap: 12px`).
     pub const STATUS_NOTE_GAP: f32 = 12.0;
+    /// Between `open`, the lock and where a link goes, in the status bar (`oyez-link-address`,
+    /// `gap: 8px`); and the lock's size.
+    pub const STATUS_LINK_GAP: f32 = S8;
+    pub const LINK_LOCK: f32 = 12.0;
     /// Between dots side by side (a board's agents in the sidebar, `gap: 4px`).
     pub const DOT_GAP: f32 = S4;
     /// Between a sidebar entry's name and its dots.
