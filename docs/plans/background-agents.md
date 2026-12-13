@@ -1,10 +1,10 @@
 # Agents that keep working after ⌘Q: plan
 
-- **Status:** building (David, 13 December 2026: "go implement this"), on `agents-outlive-quit`.
+- **Status:** built (David, 13 December 2026: "go implement this"; tried in a debug app the same day), on `agents-outlive-quit`. C is off by default (David); D is not planned (David: no).
 - **Spec:** `mockups/oyez-quit.html`, `mockups/oyez-menu-bar.html`, and the task's file
   (`boards/oyez/agents-outlive-quit.md`), whose investigation this plan settles.
 - **Changes:** decisions.md §6 ("Quitting oyez ends every pane's process", "never all at launch"),
-  §7 (the menu bar), §18 item 16; positioning.md §4 (pillar 1, the menu bar), in the commits that
+  §7 (the menu bar), §18 item 18; positioning.md §4 (pillar 1, the menu bar), in the commits that
   build each.
 
 ## The calls (David, 13 December 2026)

@@ -95,6 +95,13 @@ impl Render for Chrome {
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), |_, window, cx| {
                 window.dispatch_action(Box::new(crate::workspace::GoForward), cx)
             })
+            // ⌘ pressed or let go over a link: the status bar says where it goes, or no longer
+            // (`oyez-link-address`), even when the pane under the pointer does not hear the key.
+            .on_modifiers_changed(cx.listener(|_, _, window, cx| {
+                if crate::pointed::pointed(window.window_handle().window_id(), cx).is_some() {
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|chrome, _: &ToggleSidebar, _, cx| {
                 chrome.sidebar_visible = !chrome.sidebar_visible;
                 cx.notify();
