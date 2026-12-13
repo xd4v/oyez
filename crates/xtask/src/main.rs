@@ -232,7 +232,7 @@ fn make_release(publish: bool) -> Result<(), String> {
         std::fs::create_dir_all(&casks).map_err(|e| format!("{}: {e}", casks.display()))?;
         std::fs::write(casks.join("oyez.rb"), release::cask(version, &sha256)).map_err(|e| format!("oyez.rb: {e}"))?;
         git(&tap, &["add", "Casks/oyez.rb"])?;
-        git(&tap, &["commit", "--quiet", "-m", &format!("oyez {version}")])?;
+        commit_as_repo(&tap, &format!("oyez {version}"))?;
         push(&tap)
     });
     // The release is out by now: a cask that failed is said with what is left to do by hand.
@@ -297,7 +297,7 @@ fn publish_feed(version: &str, entry: &release::Entry, out: &Path) -> Result<(),
         println!("release: the site has {tag}'s notes and feed already");
         return Ok(());
     }
-    git(&site, &["commit", "--quiet", "-m", &format!("release: oyez {version}, its notes and the update feed")])?;
+    commit_as_repo(&site, &format!("release: oyez {version}, its notes and the update feed"))?;
     push(&site)
 }
 
@@ -317,6 +317,27 @@ fn main_as_pushed(root: &Path, commit: &str) -> Result<(), String> {
     git(root, &["fetch", "--quiet", "origin", "main"])?;
     let pushed = git(root, &["rev-parse", "origin/main"])?;
     release::publishable(&git(root, &["status", "--porcelain"])?, commit, pushed.trim())
+}
+
+/// `git commit` in a clone at `folder`, as the oyez repo's own identity, never the Mac's global
+/// one: a fresh clone has no identity of its own, and a work address on the tap and the site was
+/// public, and kept the site from deploying (13 December 2026).
+fn commit_as_repo(folder: &Path, message: &str) -> Result<(), String> {
+    let root = root()?;
+    let (name, email) = (git(&root, &["config", "user.name"])?, git(&root, &["config", "user.email"])?);
+    let out = Command::new("git")
+        .current_dir(folder)
+        .args(["commit", "--quiet", "-m", message])
+        .env("GIT_AUTHOR_NAME", name.trim())
+        .env("GIT_AUTHOR_EMAIL", email.trim())
+        .env("GIT_COMMITTER_NAME", name.trim())
+        .env("GIT_COMMITTER_EMAIL", email.trim())
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(format!("git commit failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
+    }
 }
 
 /// `git push` in `folder`, never waiting on a dead connection or a prompt: ssh gives up after 15 s
