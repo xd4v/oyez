@@ -39,10 +39,15 @@ first line, what the what's-new banner says):
    back** and its SHA-256, staple and Gatekeeper's verdict checked on that copy; only then is the
    release published as the latest, so `releases/latest` never points at a broken DMG. A draft
    whose upload or check failed is deleted, so the next run is not told it is released. Then the
-   cask's version and checksum in the tap (call 5). With M6.2, last, one commit to `oyez-site`:
-   the release's notes page and `releases/latest.txt`, signed with the key in the login
-   Keychain, `oyez feed key` (backup on David's Drive, `docs/plans/app-updates.md`), so the feed
-   never names a release before its download and cask exist. The DMG is the only artifact.
+   cask's version and checksum in the tap (call 5). Last, one commit to `oyez-site`: the
+   release's notes page (`src/content/docs/releases/<version>.md`, the docs' Releases section,
+   `oyez.sh/docs/releases/<version>`) and `public/releases/latest.txt`, so one deploy serves both.
+   The feed is signed with the key in the login Keychain, `oyez feed key` (backup on David's
+   Drive, `docs/plans/app-updates.md`), given to `openssl` on its stdin, never written to disk,
+   and checked before it goes up as the app reads it (`core::updates::read`, the app's own
+   `FEED_KEYS`). Only for a release out with its DMG: the feed never names one before its
+   download and cask exist. `cargo xtask release --feed` does this step alone, for a release
+   already out. The DMG is the only artifact.
 
 A failed step stops the release and says which and why (notarytool's log for a rejection).
 Nothing is uploaded until every check has passed.
