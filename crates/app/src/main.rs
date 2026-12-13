@@ -237,7 +237,7 @@ fn main() {
         }
 
         // ⌘Q asks first while something works (`oyez-quit`).
-        cx.on_action(|_: &Quit, cx| quitting::ask(cx));
+        quitting::init(cx);
         // This Mac's settings, read once: the keys you chose bind with the defaults now, the rest
         // waits for the window.
         let home = std::env::home_dir();

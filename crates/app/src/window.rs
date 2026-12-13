@@ -1892,6 +1892,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn command_q_with_an_agent_working_asks_in_the_window_rather_than_quitting(cx: &mut TestAppContext) {
+        use oyez_core::agents::{Detail, Report};
+        use oyez_core::space::PaneId;
+        let vault = TempDir::vault(FILES);
+        let left = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            let bindings = crate::keymap::key_bindings(crate::command_action, cx);
+            cx.bind_keys(bindings);
+            // As at launch: ⌘Q heard app-wide.
+            crate::quitting::init(cx);
+            let record = left.clone();
+            let call: crate::away::Call = std::rc::Rc::new(move |leave, _| record.borrow_mut().push(leave));
+            cx.set_global(crate::away::Leaving(call));
+        });
+        let cx = open(cx, &vault);
+        let (agents, workspace) = cx.update(|_, cx| {
+            let open = &cx.global::<crate::vaults::Vaults>().all()[0];
+            (open.model.read(cx).agents().clone(), open.workspace.clone().unwrap().1)
+        });
+        let one = TaskId::parse("one").unwrap();
+        agents.update(cx, |agents, cx| {
+            agents.opened(&one, PaneId(0));
+            let pi = Detail { harness: Some("pi".into()), ..Detail::default() };
+            agents.report_with(&one, PaneId(0), Report::Working, pi, std::time::SystemTime::now(), cx).unwrap();
+        });
+        cx.simulate_keystrokes("cmd-q");
+        redraw(cx);
+        assert!(left.borrow().is_empty(), "it did not quit: {:?}", left.borrow());
+        assert!(workspace.read_with(cx, |w, _| w.is_asking_to_quit()), "it asks, naming the agent");
+    }
+
+    #[gpui::test]
     fn agents_back_at_launch_start_in_every_vault_behind_the_window(cx: &mut TestAppContext) {
         use oyez_core::settings::KnownVault;
         use oyez_core::space::{Layout, PaneId};

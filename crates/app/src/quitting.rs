@@ -11,6 +11,13 @@ use crate::away::{Leave, leave};
 use crate::vault_model::VaultModel;
 use crate::vaults::Vaults;
 
+/// ⌘Q heard app-wide, from its keys or the app menu: at launch.
+pub fn init(cx: &mut App) {
+    // Deferred: from its keys, the window is busy with the keystroke until it is done, and asking
+    // in it meanwhile is refused (which quit at once, agents working or not).
+    cx.on_action(|_: &crate::Quit, cx| cx.defer(ask));
+}
+
 /// ⌘Q, from its keys or the app menu: the window shown asks first, over every vault open; with no
 /// window to ask in, oyez quits.
 pub fn ask(cx: &mut App) {

@@ -1598,6 +1598,12 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether ⌘Q's sheet is open.
+    #[cfg(test)]
+    pub fn is_asking_to_quit(&self) -> bool {
+        self.quit_sheet.is_some()
+    }
+
     /// ⌘Q (`oyez-quit`): quits at once unless something in `live` works that quitting would stop;
     /// then asks, over whatever else is open.
     pub fn ask_to_quit(&mut self, live: oyez_core::live::Live, window: &mut Window, cx: &mut Context<Self>) {
