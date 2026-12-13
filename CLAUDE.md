@@ -111,6 +111,11 @@ curl -s -X POST 127.0.0.1:<port>/__feedback/reply -H 'content-type: application/
   -d '{"id":"<note id>","by":"agent","text":"<answer>"}'
 ```
 
+**After drawing or changing mockups, list the pages** (David, 13 December 2026): end the message
+with each one's address on the running server, one per line
+(`http://127.0.0.1:<port>/oyez-quit.html`), starting the server in a pane if it is not running, so
+he opens the right one without looking for it.
+
 Never resolve a note: resolving is his, from the page. A proposal drawn for him to judge in place
 carries `class="draft" data-draft="<what it is>"` (outlined by the tool) until he keeps it.
 
