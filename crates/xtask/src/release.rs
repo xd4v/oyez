@@ -75,6 +75,25 @@ pub fn shippable(version: &str) -> Result<(), String> {
     }
 }
 
+/// Writes `version`'s samples into `crates/core/tests/from/<version>/` under `root`, with this
+/// version's own code (`docs/RELEASING.md`, Upgrades): once, never over a release's that is
+/// there; made beside it first, so a failure leaves nothing half written.
+pub fn write_samples(root: &Path, version: &str) -> Result<PathBuf, String> {
+    let from = root.join("crates/core/tests/from");
+    let folder = from.join(version);
+    if folder.exists() {
+        return Err(format!("{version}'s samples are there already: a release's are never written over"));
+    }
+    let making = from.join(format!(".{version}-making"));
+    let _ = std::fs::remove_dir_all(&making);
+    let made = oyez_core::samples::write(&making)
+        .and_then(|()| std::fs::rename(&making, &folder).map_err(|e| format!("{}: {e}", folder.display())));
+    if made.is_err() {
+        let _ = std::fs::remove_dir_all(&making);
+    }
+    made.map(|()| folder)
+}
+
 /// What notarization said of a submission it did not accept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {

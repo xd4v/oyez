@@ -150,3 +150,15 @@ fn a_release_commits_as_the_repo_s_own_identity_never_the_global_one() {
     let made = said("git", &["-C", path(&clone), "log", "-1", "--format=%an <%ae> | %cn <%ce> | %s"]);
     assert_eq!(made.trim(), "oyez test <own@example.com> | oyez test <own@example.com> | oyez 0.1.0");
 }
+
+#[test]
+fn a_version_writes_its_samples_once() {
+    let root = TempDir::new("samples");
+    let folder = release::write_samples(&root.0, "0.2.0").unwrap();
+    assert_eq!(folder, root.0.join("crates/core/tests/from/0.2.0"));
+    assert!(folder.join("app/settings.json").is_file() && folder.join("vault/boards").is_dir());
+    let again = release::write_samples(&root.0, "0.2.0").unwrap_err();
+    assert!(again.contains("0.2.0") && again.contains("never written over"), "{again}");
+    let entries = std::fs::read_dir(folder.parent().unwrap()).unwrap().count();
+    assert_eq!(entries, 1, "nothing left beside it");
+}

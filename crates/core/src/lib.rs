@@ -55,6 +55,7 @@ pub mod repos_file;
 pub mod results;
 pub mod review;
 pub mod runs;
+pub mod samples;
 pub mod search;
 pub mod selection;
 pub mod settings;

@@ -232,13 +232,13 @@ fn remote_of(dir: &Path) -> Option<String> {
 }
 
 /// What `destination` greeted you by when last asked, kept in the vault at `root`.
-fn kept(root: &Path, destination: &str) -> Option<String> {
+pub(crate) fn kept(root: &Path, destination: &str) -> Option<String> {
     let text = std::fs::read_to_string(root.join(crate::state::STATE_DIR).join(KEPT)).ok()?;
     Json::parse(&text).ok()?.get(destination)?.as_str().map(String::from)
 }
 
 /// Keeps what `destination` greeted you by, beside what others did.
-fn keep(root: &Path, destination: &str, name: &str) -> std::io::Result<()> {
+pub(crate) fn keep(root: &Path, destination: &str, name: &str) -> std::io::Result<()> {
     let path = crate::state::prepare(root, Path::new(KEPT))?;
     let mut hosts = match std::fs::read_to_string(&path).ok().and_then(|text| Json::parse(&text).ok()) {
         Some(Json::Object(hosts)) => hosts,

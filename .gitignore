@@ -1,5 +1,7 @@
 /target/
 .oyez/
+# What each release wrote, its .oyez/ too: every later version is tested against it.
+!/crates/core/tests/from/*/vault/.oyez/
 .DS_Store
 .claude/settings.local.json
 /mockups/.comments.json

@@ -4,7 +4,8 @@
 //! `cargo xtask release [--publish]`: oyez for every Mac, a universal bundle signed with the
 //! Developer ID, notarized and stapled, in a DMG signed, notarized and stapled too
 //! (`xtask::release`); `--publish`, from main as pushed, asks, then a GitHub Release, the cask, and
-//! last the site's notes page and signed update feed; `--feed`, those two alone, for a release out.
+//! last the site's notes page and signed update feed; `--feed`, those two alone, for a release out;
+//! `--samples`, one of each file this version writes, kept for every later one to read.
 //! `cargo xtask check [--all | --since <ref>]`: before a commit, formatting, clippy and the tests
 //! of what changed; `--since <ref>`, what a branch changed since it left `<ref>` too (a task signed
 //! off, all committed); `--all`, before a push, every test and a build (`xtask::check`).
@@ -18,7 +19,7 @@ use std::time::Instant;
 
 use xtask::{bundle, check, mockups, release, shot};
 
-const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish | --feed] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
+const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish | --feed | --samples] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
 
 /// The ports the mockups are served on, the first free one taken: one per checkout running it.
 const MOCKUP_PORTS: std::ops::Range<u16> = 4300..4320;
@@ -35,6 +36,7 @@ fn main() -> ExitCode {
         ["release"] => return said(make_release(false)),
         ["release", "--publish"] => return said(make_release(true)),
         ["release", "--feed"] => return said(feed_only()),
+        ["release", "--samples"] => return said(write_samples()),
         ["mockups"] => return said(serve_mockups()),
         ["shot", name] => return said(make_shot(name)),
         _ => {
@@ -244,6 +246,15 @@ fn make_release(publish: bool) -> Result<(), String> {
     // Last: the feed never names a release before its download and its cask are there.
     step("the notes page and the update feed, on the site", &mut || publish_feed(version, &entry, &out))
         .map_err(|why| format!("{why}\nv{version} is published; its feed is not: cargo xtask release --feed"))
+}
+
+/// `cargo xtask release --samples`: this version's samples, in `crates/core/tests/from/<version>/`.
+fn write_samples() -> Result<(), String> {
+    let version = env!("CARGO_PKG_VERSION");
+    release::shippable(version)?;
+    let folder = release::write_samples(&root()?, version)?;
+    println!("wrote {}: commit it with the release", folder.display());
+    Ok(())
 }
 
 /// `cargo xtask release --feed`: the site's notes page and signed update feed for the version

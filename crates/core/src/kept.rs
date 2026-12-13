@@ -183,7 +183,7 @@ pub fn load(vault: &Path, task: &TaskId) -> Result<Vec<Range>, StateFileError> {
 }
 
 /// Keeps a task's ranges, atomically.
-fn save(vault: &Path, task: &TaskId, ranges: &[Range]) -> Result<(), String> {
+pub(crate) fn save(vault: &Path, task: &TaskId, ranges: &[Range]) -> Result<(), String> {
     let path = state::prepare(vault, &relative(task)).map_err(|e| e.to_string())?;
     crate::fs::write_atomic(&path, format!("{}\n", to_json(ranges)).as_bytes()).map_err(|e| e.to_string())
 }
