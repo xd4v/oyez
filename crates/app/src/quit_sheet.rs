@@ -25,11 +25,16 @@ pub enum QuitChoice {
 
 impl EventEmitter<QuitChoice> for QuitSheet {}
 
+/// The most rows it names: past them, `and 2 more`, so it fits the window however many work.
+const MAX_ROWS: usize = 8;
+
 pub struct QuitSheet {
     sentence: String,
     /// Each agent working and each task's hooks running: who, then where and what (`Claude Code`,
     /// `drag-cards · thinking`), and whether it is hooks (violet) rather than an agent (lime).
     rows: Vec<(String, String, bool)>,
+    /// `and 2 more`, past the rows it names.
+    more: Option<String>,
     /// `4 waiting`, when any wait on you.
     waiting: Option<String>,
     focus: FocusHandle,
@@ -38,7 +43,7 @@ pub struct QuitSheet {
 impl QuitSheet {
     pub fn new(live: &Live, cx: &mut Context<Self>) -> QuitSheet {
         let counts = live.counts();
-        let rows = live
+        let mut rows: Vec<(String, String, bool)> = live
             .rows()
             .into_iter()
             .filter(|row| row.kind != Kind::Waiting)
@@ -47,7 +52,15 @@ impl QuitSheet {
                 (who, what, row.kind == Kind::Hooks)
             })
             .collect();
-        QuitSheet { sentence: counts.quit_sentence(), rows, waiting: counts.waiting_words(), focus: cx.focus_handle() }
+        let past = rows.len().saturating_sub(MAX_ROWS);
+        rows.truncate(MAX_ROWS);
+        QuitSheet {
+            sentence: counts.quit_sentence(),
+            rows,
+            more: (past > 0).then(|| format!("and {past} more")),
+            waiting: counts.waiting_words(),
+            focus: cx.focus_handle(),
+        }
     }
 
     /// What it says: its sentence, its rows, what waits.
@@ -78,6 +91,7 @@ impl Render for QuitSheet {
                 .child(who.clone())
                 .child(div().text_color(colour::TEXT_SECONDARY).child(what.clone()))
         });
+        let more = self.more.clone().map(|more| div().text_color(colour::TEXT_SECONDARY).child(more));
         let waiting = self.waiting.clone().map(|waiting| {
             div()
                 .mt(px(layout::ROW_GAP))
@@ -88,7 +102,8 @@ impl Render for QuitSheet {
                 .child(dot(DotState::Waiting, "quit-waiting-dot", reduce_motion))
                 .child(waiting)
         });
-        let lines = form::dialog_lines().debug_selector(|| "quit-rows".into()).children(rows).children(waiting);
+        let lines =
+            form::dialog_lines().debug_selector(|| "quit-rows".into()).children(rows).children(more).children(waiting);
         let cancel =
             form::cancel_button("quit-cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(QuitChoice::Cancel)));
         let stop =
@@ -131,12 +146,28 @@ impl Render for QuitSheet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, size};
+    use gpui::{AppContext as _, TestAppContext, size};
     use oyez_core::agents::{Agents, Detail, Report};
     use oyez_core::space::PaneId;
     use oyez_core::task::TaskId;
     use std::path::Path;
     use std::time::SystemTime;
+
+    #[gpui::test]
+    fn many_working_are_named_up_to_a_bound_then_counted(cx: &mut TestAppContext) {
+        let mut agents = Agents::default();
+        let now = SystemTime::now();
+        for at in 0..10 {
+            agents.report(&TaskId::parse(&format!("task-{at}")).unwrap(), PaneId(at), Report::Working, now);
+        }
+        let mut live = Live::default();
+        live.add_agents(Path::new("/v"), &agents, now);
+        let sheet = cx.update(|cx| cx.new(|cx| QuitSheet::new(&live, cx)));
+        let (sentence, rows, _) = sheet.read_with(cx, |sheet, _| sheet.words());
+        assert!(sentence.starts_with("10 agents are working"), "{sentence}");
+        assert_eq!(rows.len(), 8, "the sheet fits the window");
+        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.more.clone()).as_deref(), Some("and 2 more"));
+    }
 
     #[gpui::test]
     fn the_dialog_is_drawn_to_the_mockup_s_measures(cx: &mut TestAppContext) {
