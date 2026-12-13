@@ -125,6 +125,9 @@ pub struct Entry {
     pub date: Option<String>,
 }
 
+/// The longest headline, in characters (decisions.md §14, `oyez-update-hover`).
+pub const MAX_HEADLINE: usize = 140;
+
 /// The top entry of `changelog`, which must be `version`'s, with a headline.
 pub fn changelog_entry(changelog: &str, version: &str) -> Result<Entry, String> {
     // `## <version> · <date>`, its headline on the next line, then the rest up to the next entry.
@@ -140,6 +143,12 @@ pub fn changelog_entry(changelog: &str, version: &str) -> Result<Entry, String> 
     if headline.is_empty() || headline.starts_with(['-', '*', '#']) {
         return Err(format!(
             "CHANGELOG.md's {version} has no headline: one line under its heading, a change a user would feel"
+        ));
+    }
+    let length = headline.chars().count();
+    if length > MAX_HEADLINE {
+        return Err(format!(
+            "CHANGELOG.md's {version} headline is {length} characters: at most {MAX_HEADLINE}, what the update card shows"
         ));
     }
     let body: Vec<&str> = lines.take_while(|line| !line.starts_with("## ")).collect();
@@ -200,6 +209,24 @@ pub fn public_key_pem(point: &str) -> Option<String> {
     Some(format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n", lines.join("\n")))
 }
 
+/// The docs' bounds on a page's description, in characters (oyez-site, src/content.config.ts).
+const DESCRIPTION: std::ops::RangeInclusive<usize> = 50..=170;
+
+/// `text` in at most `most` characters: whole when it fits, else cut after its last whole word
+/// that leaves room for `…`.
+fn cut_at_word(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let room: String = text.chars().take(most.saturating_sub(1)).collect();
+    let next = text.chars().nth(room.chars().count());
+    let kept = match next {
+        Some(' ') => room.as_str(),
+        _ => room.rsplit_once(' ').map_or(room.as_str(), |(words, _)| words),
+    };
+    format!("{}\u{2026}", kept.trim_end_matches([' ', ',', ';', ':']))
+}
+
 /// The release's notes page for the site's docs: its frontmatter, then the headline and the rest.
 pub fn release_page(version: &str, entry: &Entry) -> Result<String, String> {
     let Some(release) = Version::parse(version) else {
@@ -209,11 +236,14 @@ pub fn release_page(version: &str, entry: &Entry) -> Result<String, String> {
         entry.date.as_deref().and_then(date_in_words).ok_or_else(|| {
             format!("CHANGELOG.md's {version} has no date its page can say: `## {version} · YYYY-MM-DD`")
         })?;
-    // The docs' bounds on a description (oyez-site, src/content.config.ts), checked here so the
-    // site's build never refuses what a release wrote.
-    let description = format!("What changed in oyez {version}, released {date}: {}", entry.headline);
-    if !(50..=170).contains(&description.chars().count()) {
-        return Err(format!("CHANGELOG.md's {version} headline is too long for its page: a few words"));
+    // Kept within the docs' bounds here, so the site's build never refuses what a release wrote:
+    // a long headline is cut there at a word, and is whole on the page.
+    let said = format!("What changed in oyez {version}, released {date}: ");
+    let description = format!("{said}{}", cut_at_word(&entry.headline, DESCRIPTION.end() - said.chars().count()));
+    if !DESCRIPTION.contains(&description.chars().count()) {
+        return Err(format!(
+            "CHANGELOG.md's {version} headline is too short for its page's description: {description}"
+        ));
     }
     let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
     // Newest first in the docs' sidebar.
@@ -646,8 +676,24 @@ mod tests {
         assert!(page.contains("https://github.com/xd4v/oyez/releases/tag/v0.2.0"), "{page}");
         let undated = Entry { date: None, ..entry.clone() };
         assert!(release_page("0.2.0", &undated).unwrap_err().contains("date"));
-        let long = Entry { headline: "word ".repeat(40), ..entry };
-        assert!(release_page("0.2.0", &long).unwrap_err().contains("headline"));
+        // The longest headline a changelog takes: the description cuts it at a word, the page
+        // keeps it whole.
+        let longest = format!("{}words", "word ".repeat(27));
+        assert_eq!(longest.chars().count(), 140);
+        let long = Entry { headline: longest.clone(), ..entry };
+        let page = release_page("0.2.0", &long).unwrap();
+        let description = page.lines().find_map(|line| line.strip_prefix("description: ")).unwrap().trim_matches('"');
+        assert!((50..=170).contains(&description.chars().count()), "the docs' bounds: {description}");
+        assert!(description.ends_with("word\u{2026}"), "cut at a word: {description}");
+        assert!(page.contains(&format!("**{longest}**")), "{page}");
+    }
+
+    #[test]
+    fn a_headline_is_at_most_140_characters() {
+        let entry = |headline: &str| changelog_entry(&format!("## 0.2.0 · 2026-12-20\n{headline}\n"), "0.2.0");
+        assert!(entry(&"a".repeat(140)).is_ok());
+        let why = entry(&"a".repeat(141)).unwrap_err();
+        assert!(why.contains("141") && why.contains("140"), "{why}");
     }
 
     #[test]
