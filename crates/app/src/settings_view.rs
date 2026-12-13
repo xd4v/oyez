@@ -981,7 +981,17 @@ impl SettingsView {
                 crate::prefs::set_agents(agents, cx);
             },
         ));
-        div().flex().flex_col().child(heading("panes")).child(row)
+        let back = crate::prefs::agents(cx).back_at_launch;
+        let note = "Each agent in a pane when oyez quit starts again in it, waiting on you. Off: each comes back when \
+                    you open its task.";
+        let back = setting("agents-back-at-launch", "Bring agents back at launch", Some(note), switch(back)).on_click(
+            cx.listener(|_, _, _, cx| {
+                let mut agents = crate::prefs::agents(cx);
+                agents.back_at_launch = !agents.back_at_launch;
+                crate::prefs::set_agents(agents, cx);
+            }),
+        );
+        div().flex().flex_col().child(heading("panes")).child(row).child(back)
     }
 
     fn agents_page(&self, cx: &mut Context<Self>) -> Div {
@@ -1223,6 +1233,24 @@ esac
         });
         assert!(kept, "kept for the next agent's oyez mcp");
         assert_eq!(oyez_core::settings::load(&file).unwrap().vaults.len(), 1, "the vaults kept too");
+    }
+
+    #[gpui::test]
+    fn agents_back_at_launch_is_off_and_kept_when_turned_on(cx: &mut TestAppContext) {
+        let home = TempDir::new();
+        let file = home.0.join("settings.json");
+        oyez_core::settings::remember(&file, std::path::Path::new("/a/vault"), None).unwrap();
+        cx.update(|cx| crate::prefs::know(Default::default(), Some(file.clone()), cx));
+        let setup = setup(&home);
+        let (_view, cx) = cx.add_window_view(|window, cx| SettingsView::new(setup, window, cx));
+        click(cx, "settings-page-agents");
+        assert!(!cx.update(|_, cx| crate::prefs::agents(cx).back_at_launch), "off");
+        click(cx, "setting-agents-back-at-launch");
+        let kept = crate::test_support::until(|| {
+            cx.run_until_parked();
+            oyez_core::settings::load(&file).is_ok_and(|settings| settings.agents.back_at_launch)
+        });
+        assert!(kept, "kept for the next launch");
     }
 
     #[gpui::test]

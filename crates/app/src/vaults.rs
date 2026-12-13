@@ -9,6 +9,7 @@ use gpui::{AnyWindowHandle, App, AppContext, Entity, Global, SharedString, Windo
 use oyez_core::agents::Lit;
 use oyez_core::protocol::Refusal;
 use oyez_core::settings::KnownVault;
+use oyez_core::task::TaskId;
 use oyez_core::vault::Vault;
 
 use crate::code_model::CodeModel;
@@ -32,6 +33,8 @@ pub struct Open {
     pub notes: Vec<SharedString>,
     /// Tasks landed while its workspace is being made behind the window, handed to it once it is.
     pub arriving: Option<Vec<Entered>>,
+    /// Tasks whose agents come back at launch, waiting for that workspace too.
+    pub resuming: Vec<TaskId>,
 }
 
 /// Every vault the app has open, in the order opened; the vaults this Mac knows, in the
@@ -124,7 +127,17 @@ fn opened(root: PathBuf, loaded: std::io::Result<Vault>, cx: &mut App) -> usize 
     let code = cx.new(|cx| CodeModel::new(machine.work.clone(), machine.clones.clone(), root.clone(), done, cx));
     // Mutable through GPUI, which tells what follows the list (the switcher).
     let vaults = cx.default_global::<Vaults>();
-    vaults.open.push(Open { root, model, git, code, machine, workspace: None, notes, arriving: None });
+    vaults.open.push(Open {
+        root,
+        model,
+        git,
+        code,
+        machine,
+        workspace: None,
+        notes,
+        arriving: None,
+        resuming: Vec::new(),
+    });
     vaults.open.len() - 1
 }
 
@@ -160,7 +173,14 @@ fn arrived_behind(model: &Entity<VaultModel>, entered: &Entered, cx: &mut App) {
         return arriving.push(entered.clone());
     }
     open.arriving = Some(vec![entered.clone()]);
-    let (model, machine) = (model.clone(), open.machine.clone());
+    make_behind(root, handle, cx);
+}
+
+/// Makes the workspace of the vault at `root`, being made (its `arriving` set), behind the window
+/// `handle`, on the place it last had; then hands it what waited: tasks landed, agents to resume.
+fn make_behind(root: PathBuf, handle: AnyWindowHandle, cx: &mut App) {
+    let Some(open) = cx.try_global::<Vaults>().and_then(|vaults| vaults.get(vaults.find(&root)?)) else { return };
+    let (model, machine) = (open.model.clone(), open.machine.clone());
     let reading = cx.background_executor().spawn({
         let root = root.clone();
         async move { oyez_core::windows::load(&root).ok().and_then(|saved| saved.into_iter().next()) }
@@ -173,10 +193,12 @@ fn arrived_behind(model: &Entity<VaultModel>, entered: &Entered, cx: &mut App) {
             let Some(open) = vaults.find(&root).and_then(|at| vaults.get_mut(at)) else { return };
             open.workspace = Some((handle, workspace.clone()));
             let arrived = open.arriving.take().unwrap_or_default();
+            let resuming = std::mem::take(&mut open.resuming);
             workspace.update(cx, |workspace, cx| {
                 for entered in &arrived {
                     workspace.entered(entered, window, cx);
                 }
+                workspace.resume_behind(resuming, window, cx);
             });
         });
         // The window gone meanwhile: what waited goes with it, and the next landing tries again
@@ -186,6 +208,7 @@ fn arrived_behind(model: &Entity<VaultModel>, entered: &Entered, cx: &mut App) {
                 let vaults = cx.global_mut::<Vaults>();
                 if let Some(open) = vaults.find(&root).and_then(|at| vaults.get_mut(at)) {
                     open.arriving = None;
+                    open.resuming.clear();
                 }
             });
         }
@@ -513,6 +536,11 @@ fn show(index: usize, path: &Path, window: &mut Window, cx: &mut App) {
 /// Opens this Mac's other vaults, each read off the UI thread, so a vault not shown follows its
 /// files, commits, syncs and hears its agents from launch.
 pub fn open_others(cx: &mut App) {
+    // Agents back at launch (Settings › Agents): the shown vault's now, each other's as it opens.
+    let back = crate::prefs::agents(cx).back_at_launch;
+    if back && let Some(root) = cx.try_global::<Vaults>().and_then(Vaults::shown).map(|open| open.root.clone()) {
+        bring_agents_back(root, cx);
+    }
     let others: Vec<PathBuf> = known(cx).iter().map(|vault| vault.path.clone()).collect();
     for path in others {
         let reading = cx.background_executor().spawn(async move {
@@ -523,10 +551,52 @@ pub fn open_others(cx: &mut App) {
         });
         cx.spawn(async move |cx| {
             if let Some((root, loaded)) = reading.await {
-                cx.update(|cx| opened(root, loaded, cx));
+                cx.update(|cx| {
+                    let fresh = cx.try_global::<Vaults>().is_none_or(|vaults| vaults.find(&root).is_none());
+                    opened(root.clone(), loaded, cx);
+                    if back && fresh {
+                        bring_agents_back(root, cx);
+                    }
+                });
             }
         })
         .detach();
+    }
+}
+
+/// Agents back at launch: the vault at `root`'s spaces saved with an agent, read off the UI thread,
+/// started behind the window in its workspace, made behind when it has none.
+fn bring_agents_back(root: PathBuf, cx: &mut App) {
+    let reading = cx.background_executor().spawn({
+        let root = root.clone();
+        async move { oyez_core::space_file::with_agents(&root) }
+    });
+    cx.spawn(async move |cx| {
+        let tasks = reading.await;
+        if !tasks.is_empty() {
+            cx.update(|cx| resume_in(&root, tasks, cx));
+        }
+    })
+    .detach();
+}
+
+/// `tasks`' agents resumed in the vault at `root`'s workspace, or once it is made behind.
+fn resume_in(root: &Path, tasks: Vec<TaskId>, cx: &mut App) {
+    let Some(vaults) = cx.try_global::<Vaults>() else { return };
+    let Some(at) = vaults.find(root) else { return };
+    if let Some((handle, workspace)) = vaults.get(at).and_then(|open| open.workspace.clone()) {
+        let _ = handle.update(cx, |_, window, cx| workspace.update(cx, |w, cx| w.resume_behind(tasks, window, cx)));
+        return;
+    }
+    let Some(handle) = vaults.all().iter().find_map(|open| open.workspace.as_ref().map(|(handle, _)| *handle)) else {
+        return;
+    };
+    let Some(open) = cx.global_mut::<Vaults>().get_mut(at) else { return };
+    open.resuming.extend(tasks);
+    // Being made already (a task landed): it takes these too.
+    if open.arriving.is_none() {
+        open.arriving = Some(Vec::new());
+        make_behind(root.to_path_buf(), handle, cx);
     }
 }
 

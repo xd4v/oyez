@@ -2230,6 +2230,17 @@ impl Workspace {
         Some(crate::space_view::DiffSource { load, code, vault, task })
     }
 
+    /// Agents back at launch (Settings › Agents): each of `tasks`' spaces started behind the
+    /// window, its agents resuming in their panes; a task no longer in the vault, or open, is left.
+    pub fn resume_behind(&mut self, tasks: Vec<TaskId>, window: &mut Window, cx: &mut Context<Self>) {
+        for task in tasks {
+            let there = self.model.read(cx).vault().find(&task).is_ok();
+            if there && !self.spaces.contains_key(&task) {
+                self.start_space(task, window, cx);
+            }
+        }
+    }
+
     /// Starts a task's space: its saved layout read off the UI thread, then its panes.
     fn start_space(&mut self, task: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.starting.insert(task.clone()) {
@@ -3964,7 +3975,9 @@ mod tests {
         let missing = ask_live(&workspace, Request::OpenSpace { task: task("nope") }, cx);
         assert!(missing.borrow().clone().unwrap().is_err());
         // Agents' panes turned off in Settings › Agents: an agent started before is told so.
-        cx.update(|_, cx| crate::prefs::know_agents(oyez_core::settings::Agents { open_panes: false }, cx));
+        cx.update(|_, cx| {
+            crate::prefs::know_agents(oyez_core::settings::Agents { open_panes: false, ..Default::default() }, cx)
+        });
         let run = Request::Run {
             task: task("drag-cards"),
             caller: Some(PaneId(0)),
@@ -5940,6 +5953,27 @@ mod tests {
         assert!(sentence.starts_with("1 hook is running, and quitting stops it."), "{sentence}");
         assert_eq!(rows, [("export-md".to_string(), "moving to done \u{b7} push 0s".to_string())]);
         assert!(left.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn agents_brought_back_at_launch_start_behind_where_you_are(cx: &mut TestAppContext) {
+        use oyez_core::space::Layout;
+        use oyez_core::space_file::{AgentSession, SavedPane, SavedSpace};
+        let vault = TempDir::vault(FILES);
+        // Typed into its pane's shell, as an agent's own resume command is: harmless here.
+        let agent = AgentSession { harness: Some("claude".into()), resume: "true".into(), seen: false };
+        let pane = SavedPane { agent: Some(agent), ..SavedPane::default() };
+        let saved = SavedSpace { layout: Layout::default(), panes: [(PaneId(0), pane)].into(), arrange: None };
+        oyez_core::space_file::save(&vault.0, &task("drag-cards"), &saved).unwrap();
+        let (workspace, cx) = workspace(cx, &vault, Some(Location::Board("b".into())));
+        let tasks = vec![task("drag-cards"), task("gone")];
+        workspace.update_in(cx, |w, window, cx| w.resume_behind(tasks, window, cx));
+        until_started(&workspace, cx, "drag-cards");
+        assert_eq!(here(&workspace, cx), Location::Board("b".into()), "behind: you stay where you are");
+        let agents = workspace.read_with(cx, |w, cx| w.model.read(cx).agents().clone());
+        let back = agents.read_with(cx, |agents, _| agents.agents().of_pane(&task("drag-cards"), PaneId(0)).cloned());
+        assert_eq!(back.and_then(|agent| agent.lit()), Some(oyez_core::agents::Lit::Waiting), "back, waiting on you");
+        assert!(workspace.read_with(cx, |w, _| w.space(&task("gone")).is_none()), "a task no longer there: nothing");
     }
 
     #[gpui::test]

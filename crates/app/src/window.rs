@@ -1892,6 +1892,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn agents_back_at_launch_start_in_every_vault_behind_the_window(cx: &mut TestAppContext) {
+        use oyez_core::settings::KnownVault;
+        use oyez_core::space::{Layout, PaneId};
+        use oyez_core::space_file::{AgentSession, SavedPane, SavedSpace};
+        let (personal, work) = (TempDir::vault(FILES), TempDir::vault(FILES));
+        for vault in [&personal, &work] {
+            // Typed into its pane's shell, as an agent's own resume command is: harmless here.
+            let agent = AgentSession { harness: Some("pi".into()), resume: "true".into(), seen: false };
+            let pane = SavedPane { agent: Some(agent), ..SavedPane::default() };
+            let saved = SavedSpace { layout: Layout::default(), panes: [(PaneId(0), pane)].into(), arrange: None };
+            oyez_core::space_file::save(&vault.0, &TaskId::parse("two").unwrap(), &saved).unwrap();
+        }
+        cx.update(|cx| {
+            let known = [&personal, &work].map(|vault| KnownVault { name: "v".into(), path: vault.0.clone() });
+            crate::vaults::know(known.to_vec(), None, cx);
+            let agents = oyez_core::settings::Agents { back_at_launch: true, ..Default::default() };
+            crate::prefs::know_agents(agents, cx);
+        });
+        let cx = open(cx, &personal);
+        cx.update(|_, cx| crate::vaults::open_others(cx));
+        let two = TaskId::parse("two").unwrap();
+        let started = |at: usize, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let vaults = cx.global::<crate::vaults::Vaults>();
+                let workspace = vaults.all().get(at).and_then(|open| open.workspace.clone());
+                workspace.is_some_and(|(_, workspace)| workspace.read(cx).space(&two).is_some())
+            })
+        };
+        let back = crate::test_support::until(|| {
+            redraw(cx);
+            started(0, cx) && started(1, cx)
+        });
+        assert!(back, "each vault's agent back in its space, the vault not shown's made behind");
+        let shown = cx.update(|_, cx| cx.global::<crate::vaults::Vaults>().shown().map(|open| open.root.clone()));
+        assert_eq!(shown, Some(personal.0.canonicalize().unwrap()), "the window still shows where it was");
+    }
+
+    #[gpui::test]
     fn a_task_file_s_preview_is_selected_and_copied_with_command_c(cx: &mut TestAppContext) {
         use gpui::{Modifiers, MouseButton, point, px};
         let vault = TempDir::vault(&[("boards/alpha/one.md", "---\nstatus: todo\n---\n# One\n\nCopy this line.\n")]);
