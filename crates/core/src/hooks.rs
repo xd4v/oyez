@@ -149,6 +149,10 @@ pub fn run_one(step: Step, runner: &Runner) -> Ran {
         .args(&runner.shell_args)
         .arg(&step.command)
         .current_dir(dir)
+        // A pane's identity, inherited by what runs the hook (`oyez task move` from a pane), is
+        // never the hook's: it gets the secret its run is handed, or none (decisions.md §10).
+        .env_remove(crate::callers::SECRET_ENV)
+        .env_remove(crate::socket::PANE_ENV)
         .envs(runner.env.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
