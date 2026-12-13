@@ -111,9 +111,47 @@ pub fn title_of(page: &str) -> Option<String> {
     (!words.is_empty()).then_some(words)
 }
 
+/// The index's search: the rows holding every word typed, in their title or file. The words stay in
+/// the address (`?q=`), so the index reloading on a change keeps them; Enter opens the first row
+/// shown, Escape clears them.
+const SEARCH: &str = r#"<script>
+const field = document.querySelector("input[type=search]");
+const rows = [...document.querySelectorAll("li[data-words]")];
+const count = document.querySelector("h1 span");
+const none = document.querySelector(".none");
+const filter = () => {
+  const words = field.value.toLowerCase().split(/\s+/).filter(Boolean);
+  let shown = 0;
+  for (const row of rows) {
+    row.hidden = !words.every((word) => row.dataset.words.toLowerCase().includes(word));
+    if (!row.hidden) shown++;
+  }
+  count.textContent = words.length ? `${shown} of ${rows.length}` : String(rows.length);
+  none.hidden = shown > 0 || rows.length === 0;
+  const address = new URL(location.href);
+  if (field.value) address.searchParams.set("q", field.value);
+  else address.searchParams.delete("q");
+  history.replaceState(null, "", address);
+};
+field.value = new URL(location.href).searchParams.get("q") ?? "";
+field.addEventListener("input", filter);
+field.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    const first = rows.find((row) => !row.hidden);
+    if (first) location.href = first.querySelector("a").href;
+  }
+  if (event.key === "Escape" && field.value) {
+    field.value = "";
+    filter();
+  }
+});
+filter();
+</script>
+"#;
+
 /// The page at `/`: each mockup by its title (its file, without one), in the order of their files,
-/// with its open notes counted, and each of `problems` (what could not be read) said above them.
-/// It follows the changes as the mockups do.
+/// with its open notes counted, and each of `problems` (what could not be read) said above them;
+/// a search over their titles and files at the top. It follows the changes as the mockups do.
 pub fn index(mockups: &[Mockup], problems: &[String]) -> String {
     let mut mockups: Vec<&Mockup> = mockups.iter().collect();
     mockups.sort_by(|a, b| a.file.cmp(&b.file));
@@ -126,7 +164,16 @@ pub fn index(mockups: &[Mockup], problems: &[String]) -> String {
                 n => format!("<span>{n} notes</span>"),
             };
             let title = mockup.title.as_deref().unwrap_or(&mockup.file);
-            format!("<li><a href=\"/{}\">{}</a>{notes}</li>\n", escape_path(&mockup.file), escape_html(title))
+            let words = match &mockup.title {
+                Some(title) => format!("{title} {}", mockup.file),
+                None => mockup.file.clone(),
+            };
+            format!(
+                "<li data-words=\"{}\"><a href=\"/{}\">{}</a>{notes}</li>\n",
+                escape_html(&words),
+                escape_path(&mockup.file),
+                escape_html(title)
+            )
         })
         .collect();
     let problems: String =
@@ -146,16 +193,23 @@ ul{{margin:0;padding:0;list-style:none}}
 li{{display:flex;gap:var(--s16);padding:var(--s8) 0;border-bottom:1px solid var(--hairline)}}
 a{{color:var(--text);text-decoration:none}}a:hover{{color:var(--you)}}
 li span{{margin-left:auto;font-size:var(--meta);color:var(--text-secondary)}}
+li[hidden],p[hidden]{{display:none}}
+input{{all:unset;box-sizing:border-box;width:100%;margin-bottom:var(--s24);padding:var(--s8) 0;border-bottom:1px solid var(--border);font:inherit;color:var(--text);caret-color:var(--you)}}
+input:focus{{border-bottom-color:var(--you)}}
+input::placeholder{{color:var(--text-secondary)}}
+.none{{margin:var(--s16) 0 0;font-size:var(--meta);color:var(--text-secondary)}}
 .failed{{margin:0 0 var(--s16);font-size:var(--meta);color:var(--failed)}}
 </style>
 </head>
 <body data-mockups="index">
 <main>
-{problems}<h1>mockups<span>{}</span></h1>
+{problems}<input type="search" placeholder="search mockups" aria-label="Search mockups" autofocus spellcheck="false" autocomplete="off">
+<h1>mockups<span>{}</span></h1>
 <ul>
 {rows}</ul>
+<p class="none" hidden>no mockup has these words</p>
 </main>
-{TOOL_TAGS}</body>
+{SEARCH}{TOOL_TAGS}</body>
 </html>
 "#,
         mockups.len()
@@ -377,9 +431,19 @@ mod tests {
     }
 
     #[test]
+    fn the_index_has_a_search_over_each_mockup_s_title_and_file() {
+        let page = index(&[mockup("oyez-tabs.html", Some("oyez · tabs"), 0), mockup("oyez-board.html", None, 0)], &[]);
+        assert!(page.contains(r#"<input type="search""#), "{page}");
+        assert!(page.contains("autofocus"), "typed into at once: {page}");
+        assert!(page.contains(r#"<li data-words="oyez · tabs oyez-tabs.html">"#), "{page}");
+        assert!(page.contains(r#"<li data-words="oyez-board.html">"#), "its file once, without a title: {page}");
+    }
+
+    #[test]
     fn the_index_escapes_what_it_writes() {
         let page = index(&[mockup("a b&.html", Some("<b>&"), 0)], &[]);
         assert!(page.contains(r#"<a href="/a%20b%26.html">&lt;b&gt;&amp;</a>"#), "{page}");
+        assert!(page.contains(r#"<li data-words="&lt;b&gt;&amp; a b&amp;.html">"#), "{page}");
     }
 
     #[test]

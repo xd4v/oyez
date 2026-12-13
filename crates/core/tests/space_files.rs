@@ -156,3 +156,19 @@ fn a_space_saved_follows_its_task_s_folder_to_another_board() {
     space_file::folder_moved(&vault.0, &other, from, to).unwrap();
     assert!(space_file::load(&vault.0, &other).unwrap().is_none());
 }
+
+#[test]
+fn the_spaces_saved_with_an_agent_are_found_and_the_rest_left() {
+    let vault = TempDir::new();
+    let agent =
+        space_file::AgentSession { harness: Some("claude".into()), resume: "claude --resume 5f1c".into(), seen: false };
+    let mut with_agent = sample();
+    let pane = *with_agent.layout.tabs().last().unwrap();
+    with_agent.panes.entry(pane).or_default().agent = Some(agent);
+    space_file::save(&vault.0, &TaskId::parse("drag-cards").unwrap(), &with_agent).unwrap();
+    space_file::save(&vault.0, &task(), &sample()).unwrap();
+    vault.file(".oyez/spaces/not a task.json", "{}");
+    vault.file(".oyez/spaces/broken.json", "{");
+    assert_eq!(space_file::with_agents(&vault.0), [TaskId::parse("drag-cards").unwrap()]);
+    assert!(space_file::with_agents(Path::new("/no/such/vault")).is_empty(), "none saved: none");
+}

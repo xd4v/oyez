@@ -234,6 +234,14 @@ impl VaultModel {
         self.checks.get(task)
     }
 
+    /// Each task whose column's hooks are running now: the column, the hook running, since when.
+    pub fn hooks_running(&self) -> impl Iterator<Item = (&TaskId, &str, &str, std::time::SystemTime)> {
+        self.checks.iter().filter_map(|(task, checks)| {
+            let (hook, since) = checks.hook_running()?;
+            Some((task, checks.column.as_str(), hook, since))
+        })
+    }
+
     /// A task's checks as they stand now: shown at once, told to its agents' next turns, kept
     /// off the UI thread; checks that cannot be kept are said.
     pub fn set_checks(&mut self, task: &TaskId, checks: Checks, cx: &mut Context<Self>) {

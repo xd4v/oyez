@@ -125,6 +125,16 @@ impl Checks {
         self.back_in.take().is_some()
     }
 
+    /// The hook running now, and since when: what the card says while its run goes on, unless one
+    /// failed. Nothing formatted, so the menu bar counts it on every change.
+    pub fn hook_running(&self) -> Option<(&str, SystemTime)> {
+        if self.checks.iter().any(|check| check.state == State::Failed) {
+            return None;
+        }
+        let running = self.checks.iter().find(|check| check.state == State::Running)?;
+        Some((running.title.as_str(), self.since.unwrap_or(self.at)))
+    }
+
     /// What a card in `column` says of them: `✓ 2 checks`, `× cargo test failed`, the hook
     /// running; nothing for a run of another column (but the one a failure took the task back
     /// to), or of none, or while none runs yet (one waiting on its confirmation).
@@ -136,9 +146,8 @@ impl Checks {
         if let Some(failed) = self.checks.iter().find(|check| check.state == State::Failed) {
             return Some(Card::Failed(format!("\u{d7} {} failed", failed.title)));
         }
-        if let Some(running) = self.checks.iter().find(|check| check.state == State::Running) {
-            let since = self.since.unwrap_or(self.at);
-            return Some(Card::Running { hook: running.title.clone(), since });
+        if let Some((hook, since)) = self.hook_running() {
+            return Some(Card::Running { hook: hook.to_string(), since });
         }
         if self.checks.iter().any(|check| check.state == State::Waiting) {
             return None;
@@ -297,6 +306,24 @@ mod tests {
     const PASSED: &str =
         "running 41 tests\ntest result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
     const FAILED: &str = "test result: FAILED. 40 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n";
+
+    #[test]
+    fn the_hook_running_is_said_until_one_fails_and_never_formats_the_rest() {
+        let mut checks = Checks::started("done", at(1), &titles(&["test", "push"]));
+        assert_eq!(checks.hook_running(), None, "waiting its turn");
+        checks.running(0, at(2));
+        assert_eq!(checks.hook_running(), Some(("test", at(2))));
+        checks.ran(0, &[ran(Outcome::Ok, PASSED)]);
+        checks.running(1, at(5));
+        assert_eq!(checks.hook_running(), Some(("push", at(5))), "the next, since it started");
+        checks.ran(1, &[ran(Outcome::Ok, "")]);
+        assert_eq!(checks.hook_running(), None, "all ran");
+        let mut failed = Checks::started("done", at(1), &titles(&["test", "push"]));
+        failed.running(0, at(2));
+        failed.ran(0, &[ran(Outcome::Failed(Some(1)), FAILED)]);
+        failed.running(1, at(3));
+        assert_eq!(failed.hook_running(), None, "a failure is what its card says");
+    }
 
     #[test]
     fn a_run_goes_hook_by_hook_and_says_each() {

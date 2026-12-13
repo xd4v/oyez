@@ -197,7 +197,9 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                 .into_any_element()
         })
     };
-    let status: Slot = Box::new(move |_, cx| {
+    // Where a link under ⌘ goes, said in place of the branch.
+    crate::pointed::redraws(cx);
+    let status: Slot = Box::new(move |window, cx| {
         let space = match workspace.read(cx).current() {
             Location::Space(task) => workspace.read(cx).space(task).cloned(),
             Location::Board(_) | Location::BoardFile(_) | Location::Done(_) | Location::ReposFile(_) => None,
@@ -226,8 +228,10 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
         let synced = committer.read(cx).said().map(|said| sync_element(said, &workspace));
         // In a space: its worktrees' branches, and how they stand (`task/x · 2 ahead · 1 behind main`).
         let here = workspace.read(cx).current().task().cloned();
+        let link = crate::pointed::said(window, cx);
         let code_lines = here
             .as_ref()
+            .filter(|_| link.is_none())
             .map(|task| code_state::status_words(code.read(cx).of(task)))
             .unwrap_or_default()
             .into_iter()
@@ -258,13 +262,16 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                     .children(crash_notice(cx))
                     .children(crate::updates::failed_element(cx)),
             )
-            // At its right, together: the space's code, the sync, what was just done.
+            // At its right, together: the space's code, the sync, what was just done. A link's
+            // place takes what room the line has left and no more, so the bar stays one line.
             .child(
                 div()
                     .ml_auto()
                     .flex()
                     .items_center()
                     .gap(px(layout::STATUS_BAR_GAP))
+                    .when(link.is_some(), |right| right.flex_1().flex_basis(px(0.)).min_w_0().justify_end())
+                    .children(link)
                     .children(code_lines)
                     .children(synced)
                     .children(unassigned)
@@ -774,6 +781,7 @@ mod tests {
     use crate::test_support::{Run, TempDir};
     use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
     use oyez_core::windows::{self, Location};
+    use oyez_terminal::links::Opens;
 
     const FILES: &[(&str, &str)] = &[
         ("boards/alpha/one.md", "---\nstatus: todo\n---\n# One\n"),
@@ -1000,6 +1008,43 @@ mod tests {
         workspace.update_in(cx, |w, window, cx| w.open_task(&task, window, cx));
         redraw(cx);
         assert!(bounds(cx, "move-on").is_none(), "no move to done");
+    }
+
+    #[gpui::test]
+    fn the_status_bar_says_where_a_link_goes_while_command_is_held_over_it(cx: &mut TestAppContext) {
+        // `oyez-link-address`.
+        let vault = TempDir::vault(&[("boards/alpha/old.md", "---\nstatus: review\n---\n# Old\n")]);
+        let cx = open(cx, &vault);
+        let workspace = shown_workspace(cx);
+        let task = TaskId::parse("old").unwrap();
+        workspace.update_in(cx, |w, window, cx| w.open_task(&task, window, cx));
+        redraw(cx);
+        let bar = bounds(cx, "status-bar").unwrap();
+        let window = cx.update(|window, _| window.window_handle().window_id());
+        let view = cx.update(|_, cx| cx.new(|_| ()));
+        let point = |url: String, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| crate::pointed::point(window, view.entity_id(), Some(Opens::Url(url)), cx));
+            redraw(cx);
+        };
+        let long = format!("https://wiki.example.org/{}", "very-long-page-".repeat(40));
+        cx.simulate_modifiers_change(Modifiers::command());
+        point(long.clone(), cx);
+        let said = bounds(cx, "link-said").expect("said while \u{2318} is held");
+        assert!(said.right() <= bar.right(), "cut, never past the window: {said:?} in {bar:?}");
+        assert_eq!(bounds(cx, "status-bar").unwrap().size.height, bar.size.height, "one line still");
+        assert!(bounds(cx, "link-lock").is_none(), "https: no lock");
+        point(long.replacen("https", "http", 1), cx);
+        assert!(bounds(cx, "link-lock").is_some(), "http elsewhere: the open lock");
+        point("http://localhost:3000/".into(), cx);
+        assert!(bounds(cx, "link-lock").is_none(), "a dev server on this Mac");
+        // ⌘ let go: whatever a view still says (one without the keyboard does not hear it), a
+        // click would open nothing. The status bar hears it, and draws again on its own.
+        cx.simulate_modifiers_change(Modifiers::default());
+        cx.run_until_parked();
+        assert!(bounds(cx, "link-said").is_none());
+        cx.simulate_modifiers_change(Modifiers::command());
+        cx.run_until_parked();
+        assert!(bounds(cx, "link-said").is_some(), "and back with the key, the pointer still");
     }
 
     #[gpui::test]
@@ -1889,6 +1934,77 @@ mod tests {
         let boards =
             cx.update(|_, cx| cx.global::<crate::vaults::Vaults>().all()[1].model.read(cx).vault().boards().count());
         assert_eq!(boards, 2, "its files read");
+    }
+
+    #[gpui::test]
+    fn command_q_with_an_agent_working_asks_in_the_window_rather_than_quitting(cx: &mut TestAppContext) {
+        use oyez_core::agents::{Detail, Report};
+        use oyez_core::space::PaneId;
+        let vault = TempDir::vault(FILES);
+        let left = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            let bindings = crate::keymap::key_bindings(crate::command_action, cx);
+            cx.bind_keys(bindings);
+            // As at launch: ⌘Q heard app-wide.
+            crate::quitting::init(cx);
+            let record = left.clone();
+            let call: crate::away::Call = std::rc::Rc::new(move |leave, _| record.borrow_mut().push(leave));
+            cx.set_global(crate::away::Leaving(call));
+        });
+        let cx = open(cx, &vault);
+        let (agents, workspace) = cx.update(|_, cx| {
+            let open = &cx.global::<crate::vaults::Vaults>().all()[0];
+            (open.model.read(cx).agents().clone(), open.workspace.clone().unwrap().1)
+        });
+        let one = TaskId::parse("one").unwrap();
+        agents.update(cx, |agents, cx| {
+            agents.opened(&one, PaneId(0));
+            let pi = Detail { harness: Some("pi".into()), ..Detail::default() };
+            agents.report_with(&one, PaneId(0), Report::Working, pi, std::time::SystemTime::now(), cx).unwrap();
+        });
+        cx.simulate_keystrokes("cmd-q");
+        redraw(cx);
+        assert!(left.borrow().is_empty(), "it did not quit: {:?}", left.borrow());
+        assert!(workspace.read_with(cx, |w, _| w.is_asking_to_quit()), "it asks, naming the agent");
+    }
+
+    #[gpui::test]
+    fn agents_back_at_launch_start_in_every_vault_behind_the_window(cx: &mut TestAppContext) {
+        use oyez_core::settings::KnownVault;
+        use oyez_core::space::{Layout, PaneId};
+        use oyez_core::space_file::{AgentSession, SavedPane, SavedSpace};
+        let (personal, work) = (TempDir::vault(FILES), TempDir::vault(FILES));
+        for vault in [&personal, &work] {
+            // Typed into its pane's shell, as an agent's own resume command is: harmless here.
+            let agent = AgentSession { harness: Some("pi".into()), resume: "true".into(), seen: false };
+            let pane = SavedPane { agent: Some(agent), ..SavedPane::default() };
+            let saved = SavedSpace { layout: Layout::default(), panes: [(PaneId(0), pane)].into(), arrange: None };
+            oyez_core::space_file::save(&vault.0, &TaskId::parse("two").unwrap(), &saved).unwrap();
+        }
+        cx.update(|cx| {
+            let known = [&personal, &work].map(|vault| KnownVault { name: "v".into(), path: vault.0.clone() });
+            crate::vaults::know(known.to_vec(), None, cx);
+            let agents = oyez_core::settings::Agents { back_at_launch: true, ..Default::default() };
+            crate::prefs::know_agents(agents, cx);
+        });
+        let cx = open(cx, &personal);
+        cx.update(|_, cx| crate::vaults::open_others(cx));
+        let two = TaskId::parse("two").unwrap();
+        let started = |at: usize, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let vaults = cx.global::<crate::vaults::Vaults>();
+                let workspace = vaults.all().get(at).and_then(|open| open.workspace.clone());
+                workspace.is_some_and(|(_, workspace)| workspace.read(cx).space(&two).is_some())
+            })
+        };
+        let back = crate::test_support::until(|| {
+            redraw(cx);
+            started(0, cx) && started(1, cx)
+        });
+        assert!(back, "each vault's agent back in its space, the vault not shown's made behind");
+        let shown = cx.update(|_, cx| cx.global::<crate::vaults::Vaults>().shown().map(|open| open.root.clone()));
+        assert_eq!(shown, Some(personal.0.canonicalize().unwrap()), "the window still shows where it was");
     }
 
     #[gpui::test]
