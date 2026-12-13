@@ -78,8 +78,7 @@ pub fn held(branches: &str, vault: &Vault) -> Vec<Held> {
         .lines()
         .filter_map(|branch| TaskId::parse(branch.trim().strip_prefix("task/")?).ok())
         .filter_map(|id| {
-            let board = vault.boards().find(|board| board.task(&id).is_some())?;
-            let task = board.task(&id)?;
+            let (board, task) = vault.boards().find_map(|board| Some((board, board.task(&id)?)))?;
             (task.status.is_some() && task.status.as_deref() == board.config().done()).then(|| Held {
                 id: id.to_string(),
                 board: board.name().to_string(),
