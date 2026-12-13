@@ -182,7 +182,7 @@ fn make_release(publish: bool) -> Result<(), String> {
     let notes = out.join("notes.md");
     std::fs::write(&notes, release::notes(&entry, &commit, &sha256))
         .map_err(|e| format!("{}: {e}", notes.display()))?;
-    step("a draft GitHub Release with the DMG", &mut || {
+    let drafted = step("a draft GitHub Release with the DMG", &mut || {
         let (dmg, notes) = (dmg.to_string_lossy(), notes.to_string_lossy());
         let title = format!("oyez {version}");
         gh(&[
@@ -201,24 +201,34 @@ fn make_release(publish: bool) -> Result<(), String> {
             &notes,
         ])
         .map(|_| ())
-    })?;
-    step("the DMG downloaded back and checked", &mut || {
-        let back = out.join("downloaded");
-        let _ = std::fs::remove_dir_all(&back);
-        let folder = back.to_string_lossy();
-        gh(&["release", "download", &tag, "--repo", release::REPO, "--pattern", release::DMG, "--dir", &folder])?;
-        let copy = back.join(release::DMG);
-        let downloaded = release::sha256(&copy)?;
-        if downloaded != sha256 {
-            return Err(format!("the copy on GitHub is not the DMG made: {downloaded}, not {sha256}"));
-        }
-        release::staple_holds(&copy)?;
-        release::assess_dmg(&copy)
-    })?;
+    });
+    let checked = drafted.and_then(|()| {
+        step("the DMG downloaded back and checked", &mut || {
+            let back = out.join("downloaded");
+            let _ = std::fs::remove_dir_all(&back);
+            let folder = back.to_string_lossy();
+            gh(&["release", "download", &tag, "--repo", release::REPO, "--pattern", release::DMG, "--dir", &folder])?;
+            let copy = back.join(release::DMG);
+            let downloaded = release::sha256(&copy)?;
+            if downloaded != sha256 {
+                return Err(format!("the copy on GitHub is not the DMG made: {downloaded}, not {sha256}"));
+            }
+            release::staple_holds(&copy)?;
+            release::assess_dmg(&copy)
+        })
+    });
+    if let Err(why) = checked {
+        // Never left as a draft that makes the next run say it is released: it goes (a draft's
+        // tag is only made when it is published, so there is none to remove).
+        return Err(match gh(&["release", "delete", &tag, "--repo", release::REPO, "--yes"]) {
+            Ok(_) => format!("{why}; the draft was deleted, nothing was published"),
+            Err(left) => format!("{why}; nothing was published, and a draft, if one was made, is left ({left})"),
+        });
+    }
     step("the release published, the latest", &mut || {
         gh(&["release", "edit", &tag, "--repo", release::REPO, "--draft=false", "--latest"]).map(|_| ())
     })?;
-    step("the cask, in the tap", &mut || {
+    let cask = step("the cask, in the tap", &mut || {
         let tap = out.join("tap");
         let _ = std::fs::remove_dir_all(&tap);
         gh(&["repo", "clone", release::TAP, &tap.to_string_lossy(), "--", "--quiet", "--depth", "1"])?;
@@ -228,6 +238,10 @@ fn make_release(publish: bool) -> Result<(), String> {
         git(&tap, &["add", "Casks/oyez.rb"])?;
         git(&tap, &["commit", "--quiet", "-m", &format!("oyez {version}")])?;
         git(&tap, &["push", "--quiet"]).map(|_| ())
+    });
+    // The release is out by now: a cask that failed is said with what is left to do by hand.
+    cask.map_err(|why| {
+        format!("{why}\nv{version} is published; the cask is not: put {} in {} by hand", "Casks/oyez.rb", release::TAP)
     })?;
     println!("published: https://github.com/{}/releases/tag/{tag}", release::REPO);
     println!("the update feed (oyez.sh/releases/latest.txt) is not written yet: app-updates' step");

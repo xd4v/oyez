@@ -24,7 +24,7 @@ first line, what the what's-new banner says):
    runtime on (`codesign --options runtime --timestamp`): `Contents/MacOS/oyez` first, then
    the app. No entitlements: oyez is not sandboxed, loads no one else's library and needs no
    JIT (GPUI's runtime shaders are Metal's, not ours). Verified with
-   `codesign --verify --strict --deep` and `spctl --assess`.
+   `codesign --verify --strict`; Gatekeeper's verdict (`spctl --assess`) once it is notarized.
 4. **Notarize the app** (`xcrun notarytool submit --wait`, a zip of it), then **staple** it
    (`xcrun stapler staple`), so the app itself carries its ticket: a copy dragged out of the DMG
    opens offline.
@@ -37,7 +37,8 @@ first line, what the what's-new banner says):
    and asks. Then a **draft** GitHub Release `v<version>` on `xd4v/oyez`, tagged on the commit
    built, its notes the changelog entry, the commit and the SHA-256; the DMG is **downloaded
    back** and its SHA-256, staple and Gatekeeper's verdict checked on that copy; only then is the
-   release published as the latest, so `releases/latest` never points at a broken DMG. Then the
+   release published as the latest, so `releases/latest` never points at a broken DMG. A draft
+   whose upload or check failed is deleted, so the next run is not told it is released. Then the
    cask's version and checksum in the tap (call 5). With M6.2, last, one commit to `oyez-site`:
    the release's notes page and `releases/latest.txt`, signed with the key in the login
    Keychain, `oyez feed key` (backup on David's Drive, `docs/plans/app-updates.md`), so the feed
