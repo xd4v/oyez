@@ -5,7 +5,8 @@
 //! Developer ID, notarized and stapled, in a DMG signed, notarized and stapled too
 //! (`xtask::release`); `--publish`, from main as pushed, asks, then a GitHub Release, the cask, and
 //! last the site's notes page and signed update feed; `--feed`, those two alone, for a release out;
-//! `--samples`, one of each file this version writes, kept for every later one to read.
+//! `--samples`, one of each file this version writes, kept for every later one to read; `--new
+//! [minor|patch]`, the next release's card on the `releases` board (`docs/RELEASING.md`).
 //! `cargo xtask check [--all | --since <ref>]`: before a commit, formatting, clippy and the tests
 //! of what changed; `--since <ref>`, what a branch changed since it left `<ref>` too (a task signed
 //! off, all committed); `--all`, before a push, every test and a build (`xtask::check`).
@@ -17,9 +18,9 @@ use std::process::{Command, ExitCode};
 
 use std::time::Instant;
 
-use xtask::{bundle, check, mockups, release, shot};
+use xtask::{bundle, check, mockups, next, release, shot};
 
-const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish | --feed | --samples] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
+const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish | --feed | --samples | --new [minor | patch]] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
 
 /// The ports the mockups are served on, the first free one taken: one per checkout running it.
 const MOCKUP_PORTS: std::ops::Range<u16> = 4300..4320;
@@ -37,6 +38,8 @@ fn main() -> ExitCode {
         ["release", "--publish"] => return said(make_release(true)),
         ["release", "--feed"] => return said(feed_only()),
         ["release", "--samples"] => return said(write_samples()),
+        ["release", "--new"] => return said(new_release(None)),
+        ["release", "--new", bump] => return said(new_release(Some(bump))),
         ["mockups"] => return said(serve_mockups()),
         ["shot", name] => return said(make_shot(name)),
         _ => {
@@ -254,6 +257,60 @@ fn write_samples() -> Result<(), String> {
     release::shippable(version)?;
     let folder = release::write_samples(&root()?, version)?;
     println!("wrote {}: commit it with the release", folder.display());
+    Ok(())
+}
+
+/// `cargo xtask release --new [minor|patch]`: the next release's card, its version from the last
+/// tag and the commits since (`bump` overrules), what it holds from git's task branches.
+fn new_release(bump: Option<&str>) -> Result<(), String> {
+    let chosen = bump
+        .map(|word| next::Bump::parse(word).ok_or_else(|| format!("`{word}` is no bump: minor or patch")))
+        .transpose()?;
+    let root = root()?;
+    let since = next::last_release(&git(&root, &["tag", "--list", "v*"])?)
+        .ok_or("no release is tagged yet (v0.1.0): the first is made by hand")?;
+    let tag = format!("v{since}");
+    let subjects = git(&root, &["log", "--format=%s", &format!("{tag}..main")])?;
+    let bump = chosen.unwrap_or_else(|| next::suggested(&subjects));
+    let version = next::bumped(since, bump);
+    let branches = git(
+        &root,
+        &["branch", "--list", "task/*", "--merged", "main", "--no-merged", &tag, "--format=%(refname:short)"],
+    )?;
+    let vault = oyez_core::settings::vault_root(None)?;
+    let loaded = oyez_core::vault::Vault::load(&vault).map_err(|e| format!("{}: {e}", vault.display()))?;
+    if loaded.board(next::BOARD).is_none() {
+        return Err(format!(
+            "{} has no {} board: make it as docs/RELEASING.md says, its columns and its hooks",
+            vault.display(),
+            next::BOARD
+        ));
+    }
+    let held = next::held(&branches, &loaded);
+    let new = oyez_core::actions::Action::TaskNew {
+        title: format!("oyez {version}"),
+        board: next::BOARD.to_string(),
+        status: Some("ongoing".into()),
+        id: Some(next::card_id(version)),
+        spec: Some(next::spec(version, bump, since, &held)),
+        repos: Some(vec![format!("github.com/{}", release::REPO)]),
+        from: None,
+    };
+    let done = oyez_core::actions::perform(&vault, new, false, &oyez_core::date::today())?;
+    let why = match (chosen, bump) {
+        (Some(_), _) => "as asked".to_string(),
+        (None, next::Bump::Minor) => format!("a feat landed since {tag}"),
+        (None, next::Bump::Patch) => format!("no feat since {tag}: `--new minor` to overrule"),
+    };
+    println!("{}", done.out.trim_end());
+    if let Some(problems) = done.problems {
+        eprintln!("{}", problems.trim_end());
+    }
+    println!(
+        "release: oyez {version}, a {} ({why}), holding {} tasks: open it in oyez, its agent drafts the notes",
+        bump.name(),
+        held.len()
+    );
     Ok(())
 }
 

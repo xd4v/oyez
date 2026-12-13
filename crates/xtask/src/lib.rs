@@ -7,5 +7,6 @@ pub mod check;
 #[path = "../../core/src/limits.rs"]
 pub mod limits;
 pub mod mockups;
+pub mod next;
 pub mod release;
 pub mod shot;
