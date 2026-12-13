@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use oyez_core::json::Json;
+use oyez_core::updates::Version;
 
 use crate::bundle::Signing;
 
@@ -18,6 +19,13 @@ pub const IDENTIFIER: &str = oyez_core::updates::RELEASE_IDENTIFIER;
 pub const TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 /// What `xcrun notarytool store-credentials` saved the notarization key as, once.
 pub const NOTARY_PROFILE: &str = "oyez";
+/// Where releases are published: the DMG on GitHub Releases, the cask in the tap.
+pub const REPO: &str = "xd4v/oyez";
+pub const TAP: &str = "oyez-sh/homebrew-tap";
+
+/// The DMG's file name, the same for every version (the version is in the release's tag), so
+/// `releases/latest/download/oyez.dmg` always serves the newest.
+pub const DMG: &str = "oyez.dmg";
 
 /// A Developer ID identity in the keychain: its certificate's SHA-1, which `codesign` is given so
 /// two certificates of the same name are never confused, and its name, to say.
@@ -57,16 +65,14 @@ pub fn developer_id(found: &str) -> Result<Identity, String> {
 
 /// Whether `version` can ship: `major.minor.patch`, and not the workspace's unreleased `0.0.0`.
 pub fn shippable(version: &str) -> Result<(), String> {
-    let parts: Vec<&str> = version.split('.').collect();
-    let numbers =
-        parts.len() == 3 && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
-    if !numbers {
-        return Err(format!("version {version} is not major.minor.patch"));
+    // The app's own reading of a version, so a release is never one its update check cannot read.
+    match Version::parse(version) {
+        None => Err(format!("version {version} is not major.minor.patch")),
+        Some(Version { major: 0, minor: 0, patch: 0 }) => {
+            Err("version 0.0.0 is the unreleased one: set the release's in the workspace's Cargo.toml".into())
+        }
+        Some(_) => Ok(()),
     }
-    if parts.iter().all(|part| part.bytes().all(|b| b == b'0')) {
-        return Err("version 0.0.0 is the unreleased one: set the release's in the workspace's Cargo.toml".into());
-    }
-    Ok(())
 }
 
 /// What notarization said of a submission it did not accept.
@@ -89,14 +95,6 @@ pub fn accepted(said: &str) -> Result<String, Refused> {
         (_, id) => Err(Refused { id, status }),
     }
 }
-
-/// Where releases are published: the DMG on GitHub Releases, the cask in the tap.
-pub const REPO: &str = "xd4v/oyez";
-pub const TAP: &str = "oyez-sh/homebrew-tap";
-
-/// The DMG's file name, the same for every version (the version is in the release's tag), so
-/// `releases/latest/download/oyez.dmg` always serves the newest.
-pub const DMG: &str = "oyez.dmg";
 
 /// A version's entry in `CHANGELOG.md`: its headline (the first line under its heading, what the
 /// what's-new banner says) and the rest.
