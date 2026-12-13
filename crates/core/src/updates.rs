@@ -60,7 +60,8 @@ pub struct Release {
     pub earlier: Vec<Earlier>,
 }
 
-/// A release before the latest, as the feed lists it: its notes are `notes_of` its version.
+/// A release before the latest, as the feed lists it: its notes are its version's page under
+/// `NOTES`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Earlier {
     pub version: Version,

@@ -166,6 +166,9 @@ pub mod layout {
     /// Padding of the status bar: vertical, horizontal.
     pub const STATUS_BAR_PAD: (f32, f32) = (S8, S48);
     pub const STATUS_BAR_GAP: f32 = S16;
+    /// The status bar's height: its hairline, its padding and one line of meta text, as tall when it
+    /// has nothing to say.
+    pub const STATUS_BAR_HEIGHT: f32 = HAIRLINE + STATUS_BAR_PAD.0 * 2.0 + super::text::META * super::text::LINE_HEIGHT;
     /// Between a dot and its words in the status bar (`gap: 8px`).
     pub const STATUS_DOT_GAP: f32 = S8;
     /// Between the parts of a note at the status bar's right (a failed delete: its dot, what

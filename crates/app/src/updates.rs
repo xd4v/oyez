@@ -385,8 +385,8 @@ fn brings_card(release: &Release, window: &Window) -> gpui::AnyElement {
         .text_color(colour::TEXT_SECONDARY)
         .child(core::since_said(running));
     // As tall as the window has room for above the status bar; the rest scrolls.
-    let status_bar = layout::STATUS_BAR_PAD.0 * 2.0 + text::META * text::LINE_HEIGHT + layout::HAIRLINE;
-    let room = window.viewport_size().height - px(layout::TITLE_BAR_HEIGHT + status_bar + layout::MENU_BELOW * 2.0);
+    let room = window.viewport_size().height
+        - px(layout::TITLE_BAR_HEIGHT + layout::STATUS_BAR_HEIGHT + layout::MENU_BELOW * 2.0);
     // A menu's panel, drawn without its shadow.
     let panel = crate::menu::surface(layout::UPDATE_CARD_WIDTH)
         .max_h(room)

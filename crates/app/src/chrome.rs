@@ -337,7 +337,7 @@ fn status_bar(said: Option<AnyElement>) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .gap(px(STATUS_BAR_GAP))
-        .min_h(px(HAIRLINE + STATUS_BAR_PAD.0 * 2.0 + text::META * text::LINE_HEIGHT))
+        .min_h(px(STATUS_BAR_HEIGHT))
         .py(px(STATUS_BAR_PAD.0))
         .px(px(STATUS_BAR_PAD.1))
         .border_t(px(HAIRLINE))

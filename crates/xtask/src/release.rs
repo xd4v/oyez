@@ -163,12 +163,11 @@ pub fn changelog_entry(changelog: &str, version: &str) -> Result<Entry, String> 
     if top != version {
         return Err(format!("CHANGELOG.md opens with {top}, not {version}: write {version}'s entry first"));
     }
-    let headline = lines.next().unwrap_or("").trim();
-    if headline.is_empty() || headline.starts_with(['-', '*', '#']) {
+    let Some(headline) = headline(lines.next().unwrap_or("")) else {
         return Err(format!(
             "CHANGELOG.md's {version} has no headline: one line under its heading, a change a user would feel"
         ));
-    }
+    };
     let length = headline.chars().count();
     if length > MAX_HEADLINE {
         return Err(format!(
@@ -178,6 +177,13 @@ pub fn changelog_entry(changelog: &str, version: &str) -> Result<Entry, String> 
     let body: Vec<&str> = lines.take_while(|line| !line.starts_with("## ")).collect();
     let date = heading.split_once('·').map(|(_, date)| date.trim().to_string()).filter(|date| !date.is_empty());
     Ok(Entry { headline: headline.to_string(), body: body.join("\n").trim().to_string(), date })
+}
+
+/// The headline an entry's first line under its heading gives: a line of words, not a list item
+/// or a heading.
+fn headline(line: &str) -> Option<&str> {
+    let line = line.trim();
+    (!line.is_empty() && !line.starts_with(['-', '*', '#'])).then_some(line)
 }
 
 /// Whether this checkout can be published: nothing uncommitted (`git status --porcelain`), and
@@ -217,10 +223,9 @@ pub fn changelog_earlier(changelog: &str) -> Vec<Earlier> {
     let mut entries = Vec::new();
     while let Some(line) = lines.next() {
         let Some(heading) = line.strip_prefix("## ") else { continue };
-        let headline = lines.peek().map_or("", |next| next.trim());
         let version = heading.split_whitespace().next().and_then(Version::parse);
-        let said = !headline.is_empty() && !headline.starts_with(['-', '*', '#']);
-        entries.push(version.filter(|_| said).map(|version| Earlier { version, headline: headline.to_string() }));
+        let said = lines.peek().copied().and_then(headline);
+        entries.push(version.zip(said).map(|(version, said)| Earlier { version, headline: said.to_string() }));
     }
     entries.into_iter().skip(1).flatten().take(oyez_core::updates::EARLIER).collect()
 }
