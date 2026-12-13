@@ -360,6 +360,21 @@ fn a_program_s_question_gets_an_answer() {
 }
 
 #[test]
+fn nothing_a_program_prints_comes_back_as_typing() {
+    // A title and a clipboard set to a command, then asked for back, then where the cursor is: the
+    // answers come back as input, which the PTY echoes, in the order asked. Only the last is
+    // answered, so the shell would read nothing it could run.
+    let hostile =
+        "printf '\\033]0;touch pwned\\007\\033[21t\\033]52;c;dG91Y2ggcHduZWQK\\007\\033]52;c;?\\007\\033[6n'; sleep 5";
+    let session = Session::spawn(options("/bin/sh", &["-c", hostile])).unwrap();
+    let mut screen = Screen::default();
+    assert!(wait_for(&session, &mut screen, |s| s.text().contains("[1;1R")), "{}", screen.text());
+    let echoed = screen.text();
+    assert!(!echoed.contains("pwned") && !echoed.contains("52;"), "{echoed}");
+    assert!(!echoed.contains("dG91"), "the clipboard is neither set nor read: {echoed}");
+}
+
+#[test]
 fn the_title_a_program_sets_is_kept() {
     let session = Session::spawn(options("/bin/sh", &["-c", "printf '\\033]0;building\\007'; sleep 5"])).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
