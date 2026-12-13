@@ -62,8 +62,12 @@ MEUCIQDf...base64...
 - **`earlier`** (David, 13 December 2026, `oyez-update-hover`): the releases before it, newest
   first, each `{"version":"0.2.0","headline":"..."}`, read from `CHANGELOG.md`, the 20 newest.
   Hovering the status bar's `is out · update` lists the latest and those of `earlier` above the
-  running version, each a link to `https://oyez.sh/releases/<version>`; a copy older than all 20
-  ends the list with `earlier releases ↗`, the site's releases page. Old copies ignore the key.
+  running version, each a link to its notes (`https://oyez.sh/docs/releases/<version>`, where
+  `xtask release` puts them); a copy older than all 20 ends the list with `earlier releases ↗`,
+  the site's list of releases (`https://oyez.sh/docs/releases/`). Old copies ignore the key; an
+  entry a copy cannot read is left out, and the rest read. Every headline at its longest, the
+  feed stays within the 16 KB every copy reads (a test in `xtask`). **Built (13 December 2026):**
+  `core::updates::brings` decides the rows, `app/src/updates.rs` draws the card.
 - **Line 2** is an ECDSA P-256 signature over line 1's exact bytes (SHA-256, X9.62 DER, base64):
   what `openssl dgst -sha256 -sign` writes and `SecKeyVerifySignature` checks. Signing the bytes
   as served means nothing is put in canonical form, and one file means the release and its

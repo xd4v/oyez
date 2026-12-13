@@ -605,7 +605,8 @@ fn publish_feed(version: &str, entry: &release::Entry, out: &Path) -> Result<(),
         return Err(format!("{tag} is not out with its {}: the feed never names a release before it is", release::DMG));
     }
     let page = release::release_page(version, entry)?;
-    let line = release::feed_line(version, &entry.headline);
+    let changelog = std::fs::read_to_string(root()?.join("CHANGELOG.md")).map_err(|e| format!("CHANGELOG.md: {e}"))?;
+    let line = release::feed_line(version, &entry.headline, &release::changelog_earlier(&changelog));
     let scratch = out.join("feed");
     let feed = format!("{line}\n{}\n", release::sign_feed(&line, &scratch)?);
     release::feed_verifies(&feed, &scratch)?;

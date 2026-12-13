@@ -50,11 +50,25 @@ impl fmt::Display for Version {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub version: Version,
-    /// One change a user would feel, a few words: the banner's line.
+    /// What a user would feel, at most 140 characters: the banner's line, and its title on the
+    /// card of what an update brings.
     pub headline: String,
     /// Its page on the site, always under `SITE`.
     pub notes: String,
+    /// The releases before it, newest first, as many as `EARLIER`: what an update brings to a
+    /// copy older than the one before (`oyez-update-hover`).
+    pub earlier: Vec<Earlier>,
 }
+
+/// A release before the latest, as the feed lists it: its notes are `notes_of` its version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earlier {
+    pub version: Version,
+    pub headline: String,
+}
+
+/// The most earlier releases the feed lists, and a copy reads.
+pub const EARLIER: usize = 20;
 
 /// The public halves of the feed's keys (ECDSA P-256, uncompressed points, base64), made on 13
 /// December 2026: the main one, whose private half signs every feed, then the spare, kept only in
@@ -236,6 +250,50 @@ pub fn out_said(version: Version) -> String {
     format!("oyez {} is out", version.said())
 }
 
+/// Where each release's notes are on the site: a page of its docs, and the list of them all.
+pub const NOTES: &str = "https://oyez.sh/docs/releases/";
+
+/// What an update brings to a copy (`oyez-update-hover`): each release above it, newest first,
+/// and whether there are more before them than the feed lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Brings {
+    pub rows: Vec<Brought>,
+    /// The copy is older than every release listed: the list ends with `earlier releases`.
+    pub more: bool,
+}
+
+/// A release an update brings: its version, its headline and its notes' page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Brought {
+    pub version: Version,
+    pub headline: String,
+    pub notes: String,
+}
+
+/// What `release`, out, brings to the `running` copy.
+pub fn brings(running: Version, release: &Release) -> Brings {
+    let mut earlier: Vec<&Earlier> =
+        release.earlier.iter().filter(|listed| listed.version > running && listed.version < release.version).collect();
+    earlier.sort_by_key(|listed| std::cmp::Reverse(listed.version));
+    earlier.dedup_by_key(|listed| listed.version);
+    let latest = Brought { version: release.version, headline: release.headline.clone(), notes: release.notes.clone() };
+    let rows = std::iter::once(latest).chain(earlier.into_iter().map(|listed| Brought {
+        version: listed.version,
+        headline: listed.headline.clone(),
+        notes: format!("{NOTES}{}", listed.version),
+    }));
+    // A full list that starts above this copy may have left out what it brings: one not full is
+    // every release there has been.
+    let oldest = release.earlier.iter().map(|listed| listed.version).min();
+    let more = release.earlier.len() >= EARLIER && oldest.is_some_and(|oldest| running < oldest);
+    Brings { rows: rows.collect(), more }
+}
+
+/// What the card says above what an update brings.
+pub fn since_said(running: Version) -> String {
+    format!("new since your {running}")
+}
+
 /// The status bar while Homebrew updates oyez.
 pub fn updating_said(to: Version) -> String {
     format!("updating oyez to {}", to.said())
@@ -287,7 +345,18 @@ pub fn read(feed: &str, verifies: impl Fn(&[u8], &[u8]) -> bool) -> Result<Relea
     if !notes.starts_with(SITE) {
         return Err(Refused::LinksAway);
     }
-    Ok(Release { version, headline: headline.to_string(), notes: notes.to_string() })
+    // Forgiving: an earlier release it cannot read is left out, and the latest still read.
+    let earlier = release.get("earlier").and_then(Json::as_array).unwrap_or_default();
+    let earlier = earlier.iter().filter_map(|listed| {
+        let text = |key: &str| listed.get(key).and_then(Json::as_str).map(str::trim).filter(|text| !text.is_empty());
+        Some(Earlier { version: text("version").and_then(Version::parse)?, headline: text("headline")?.to_string() })
+    });
+    Ok(Release {
+        version,
+        headline: headline.to_string(),
+        notes: notes.to_string(),
+        earlier: earlier.take(EARLIER).collect(),
+    })
 }
 
 #[cfg(test)]
@@ -340,6 +409,7 @@ mod tests {
                 version: version("0.4.0"),
                 headline: "Reorder kanban boards".into(),
                 notes: "https://oyez.sh/releases/0.4.0".into(),
+                earlier: vec![],
             })
         );
     }
@@ -399,6 +469,99 @@ mod tests {
         };
         assert_eq!(read(&feed(&long, "good"), verifies), Err(Refused::Unreadable));
         assert!(!asked.get(), "not even its signature checked");
+    }
+
+    fn earlier(listed: &[(&str, &str)]) -> Vec<Earlier> {
+        listed.iter().map(|&(at, headline)| Earlier { version: version(at), headline: headline.into() }).collect()
+    }
+
+    #[test]
+    fn the_releases_before_the_latest_are_read_beside_it() {
+        let line = r#"{"version":"0.4.0","headline":"Reorder","notes":"https://oyez.sh/r","earlier":[{"version":"0.3.0","headline":"Agents keep working"},{"version":"0.2.0","headline":"Reorder your boards"}]}"#;
+        let release = read(&feed(line, "good"), good).unwrap();
+        assert_eq!(release.earlier, earlier(&[("0.3.0", "Agents keep working"), ("0.2.0", "Reorder your boards")]));
+        assert_eq!(read(&feed(LINE, "good"), good).unwrap().earlier, [], "a feed from before them");
+    }
+
+    #[test]
+    fn an_earlier_release_oyez_cannot_read_is_left_out_and_the_rest_read() {
+        let line = r#"{"version":"0.4.0","headline":"Reorder","notes":"https://oyez.sh/r","earlier":[{"version":"v0.3.0","headline":"Bad version"},{"version":"0.2.1","headline":" "},{"headline":"No version"},"text",{"version":"0.2.0","headline":" Reorder your boards "}]}"#;
+        let release = read(&feed(line, "good"), good).unwrap();
+        assert_eq!(release.earlier, earlier(&[("0.2.0", "Reorder your boards")]));
+        let not_a_list = r#"{"version":"0.4.0","headline":"Reorder","notes":"https://oyez.sh/r","earlier":"0.3.0"}"#;
+        assert_eq!(read(&feed(not_a_list, "good"), good).map(|release| release.earlier), Ok(vec![]));
+    }
+
+    #[test]
+    fn at_most_twenty_earlier_releases_are_read() {
+        let listed: Vec<String> =
+            (0..30).rev().map(|patch| format!(r#"{{"version":"0.3.{patch}","headline":"Fix {patch}"}}"#)).collect();
+        let line = format!(
+            r#"{{"version":"0.4.0","headline":"Reorder","notes":"https://oyez.sh/r","earlier":[{}]}}"#,
+            listed.join(",")
+        );
+        let release = read(&feed(&line, "good"), good).unwrap();
+        assert_eq!(release.earlier.len(), EARLIER);
+        assert_eq!(release.earlier[0].version, version("0.3.29"), "the newest kept");
+    }
+
+    fn out(latest: &str, listed: &[&str]) -> Release {
+        Release {
+            version: version(latest),
+            headline: format!("What {latest} brings"),
+            notes: format!("https://oyez.sh/docs/releases/{latest}"),
+            earlier: listed
+                .iter()
+                .map(|&at| Earlier { version: version(at), headline: format!("What {at} brings") })
+                .collect(),
+        }
+    }
+
+    fn versions(brings: &Brings) -> Vec<String> {
+        brings.rows.iter().map(|row| row.version.to_string()).collect()
+    }
+
+    #[test]
+    fn an_update_brings_the_latest_and_each_release_above_yours_newest_first() {
+        let brings = brings(version("0.1.0"), &out("0.4.0", &["0.3.0", "0.2.0", "0.1.0"]));
+        assert_eq!(versions(&brings), ["0.4.0", "0.3.0", "0.2.0"]);
+        assert_eq!(brings.rows[0].headline, "What 0.4.0 brings");
+        assert_eq!(brings.rows[1].headline, "What 0.3.0 brings");
+        assert!(!brings.more, "0.1.0 is listed: nothing before it to bring");
+        assert_eq!(versions(&super::brings(version("0.3.0"), &out("0.4.0", &["0.3.0", "0.2.0"]))), ["0.4.0"]);
+    }
+
+    #[test]
+    fn each_row_opens_its_notes_the_latest_where_the_feed_says() {
+        let mut release = out("0.4.0", &["0.3.0"]);
+        release.notes = "https://oyez.sh/docs/releases/0.4.0#what".into();
+        let brings = brings(version("0.2.0"), &release);
+        assert_eq!(brings.rows[0].notes, "https://oyez.sh/docs/releases/0.4.0#what");
+        assert_eq!(brings.rows[1].notes, "https://oyez.sh/docs/releases/0.3.0");
+        assert!(NOTES.starts_with(SITE));
+    }
+
+    #[test]
+    fn earlier_releases_out_of_order_or_twice_are_listed_once_newest_first() {
+        let brings = brings(version("0.1.0"), &out("0.4.0", &["0.2.0", "0.3.1", "0.4.0", "0.5.0", "0.2.0", "0.3.0"]));
+        assert_eq!(versions(&brings), ["0.4.0", "0.3.1", "0.3.0", "0.2.0"], "none at or above the latest");
+    }
+
+    #[test]
+    fn a_copy_older_than_every_release_listed_ends_with_the_earlier_ones() {
+        let twenty: Vec<String> = (1..=EARLIER).rev().map(|patch| format!("0.3.{patch}")).collect();
+        let twenty: Vec<&str> = twenty.iter().map(String::as_str).collect();
+        let full = out("0.4.0", &twenty);
+        let brings = brings(version("0.2.0"), &full);
+        assert_eq!(brings.rows.len(), EARLIER + 1);
+        assert!(brings.more, "0.3.0 and any before it are not listed");
+        assert!(!super::brings(version("0.3.1"), &full).more, "the one after it is listed");
+        assert!(!super::brings(version("0.0.1"), &out("0.4.0", &twenty[..3])).more, "a list not full is every release");
+    }
+
+    #[test]
+    fn the_card_says_what_it_is_new_since() {
+        assert_eq!(since_said(version("0.1.0")), "new since your 0.1.0");
     }
 
     #[test]

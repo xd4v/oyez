@@ -106,7 +106,7 @@ fn a_feed_signed_with_a_key_the_app_holds_verifies_and_nothing_else_does() {
     let (key, point) = test_key(&dir.0);
     let (_, other) = test_key(&folder(dir.0.join("other")));
     let scratch = dir.0.join("scratch");
-    let line = release::feed_line("0.1.0", "Never leave an agent waiting.");
+    let line = release::feed_line("0.1.0", "Never leave an agent waiting.", &[]);
     let signature = release::sign_with(&key, &line, &scratch).unwrap();
     let feed = format!("{line}\n{signature}\n");
     release::feed_verifies_with(&[&point], &feed, &scratch).unwrap();

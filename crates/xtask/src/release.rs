@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use oyez_core::json::Json;
-use oyez_core::updates::Version;
+use oyez_core::updates::{Earlier, Version};
 
 use crate::bundle::Signing;
 
@@ -204,17 +204,40 @@ pub fn notes(entry: &Entry, commit: &str, sha256: &str) -> String {
 
 /// Where each release's notes are on the site: a page of its docs (`oyez-site`,
 /// `src/content/docs/releases/`), under the only address the app follows a link to.
-pub const NOTES: &str = "https://oyez.sh/docs/releases/";
+pub const NOTES: &str = oyez_core::updates::NOTES;
 /// The site's repository, which the feed and the notes go to, last.
 pub const SITE_REPO: &str = "xd4v/oyez-site";
 /// The feed's private key, in the login keychain (`docs/plans/app-updates.md`).
 pub const FEED_KEY: &str = "oyez feed key";
 
+/// The entries of `changelog` after its top one, newest first, as many as the feed lists: each
+/// with a version and a headline, the others left out.
+pub fn changelog_earlier(changelog: &str) -> Vec<Earlier> {
+    let mut lines = changelog.lines().peekable();
+    let mut entries = Vec::new();
+    while let Some(line) = lines.next() {
+        let Some(heading) = line.strip_prefix("## ") else { continue };
+        let headline = lines.peek().map_or("", |next| next.trim());
+        let version = heading.split_whitespace().next().and_then(Version::parse);
+        let said = !headline.is_empty() && !headline.starts_with(['-', '*', '#']);
+        entries.push(version.filter(|_| said).map(|version| Earlier { version, headline: headline.to_string() }));
+    }
+    entries.into_iter().skip(1).flatten().take(oyez_core::updates::EARLIER).collect()
+}
+
 /// The feed's first line, what its signature covers: the release as the app reads it.
-pub fn feed_line(version: &str, headline: &str) -> String {
+pub fn feed_line(version: &str, headline: &str, earlier: &[Earlier]) -> String {
     let notes = format!("{NOTES}{version}");
-    Json::object([("version", Json::str(version)), ("headline", Json::str(headline)), ("notes", Json::str(notes))])
-        .to_string()
+    let earlier = earlier.iter().map(|listed| {
+        Json::object([("version", Json::str(listed.version.to_string())), ("headline", Json::str(&listed.headline))])
+    });
+    Json::object([
+        ("version", Json::str(version)),
+        ("headline", Json::str(headline)),
+        ("notes", Json::str(notes)),
+        ("earlier", Json::Array(earlier.collect())),
+    ])
+    .to_string()
 }
 
 /// A feed key's public half (an uncompressed P-256 point, base64, as the app holds it) as the PEM
@@ -669,15 +692,57 @@ mod tests {
     }
 
     #[test]
+    fn the_releases_before_the_top_are_its_earlier_ones_newest_first_at_most_twenty() {
+        let earlier = changelog_earlier(CHANGELOG);
+        assert_eq!(earlier, [Earlier { version: Version::parse("0.1.0").unwrap(), headline: "The first oyez".into() }]);
+        let many: String =
+            (0..30).rev().map(|patch| format!("## 0.1.{patch} · 2026-12-13\nFix {patch}\n\n- a fix\n\n")).collect();
+        let earlier = changelog_earlier(&format!("# Changelog\n\n{many}"));
+        assert_eq!(earlier.len(), oyez_core::updates::EARLIER);
+        assert_eq!((earlier[0].version.to_string(), earlier[0].headline.as_str()), ("0.1.28".into(), "Fix 28"));
+        assert_eq!(earlier[19].version.to_string(), "0.1.9");
+    }
+
+    #[test]
+    fn an_earlier_entry_without_a_version_or_headline_is_left_out() {
+        let changelog = "## 0.4.0 · 2026-12-27\nTop\n\n## 0.3.0 · 2026-12-20\n- no headline\n\n## unreleased\nSoon\n\n## 0.2.0\nReorder your boards\n";
+        let earlier = changelog_earlier(changelog);
+        assert_eq!(earlier.iter().map(|listed| listed.version.to_string()).collect::<Vec<_>>(), ["0.2.0"]);
+    }
+
+    #[test]
+    fn the_feed_line_lists_the_earlier_releases_as_the_app_reads_them() {
+        let earlier = changelog_earlier(CHANGELOG);
+        let line = feed_line("0.2.0", "Reorder kanban boards", &earlier);
+        let release = oyez_core::updates::read(&format!("{line}\nAAAA\n"), |_, _| true).unwrap();
+        assert_eq!(release.earlier, earlier);
+    }
+
+    #[test]
+    fn the_fullest_feed_is_within_what_every_copy_reads() {
+        // Every headline at its longest, each character four bytes in UTF-8.
+        let longest = "\u{10348}".repeat(MAX_HEADLINE);
+        let earlier: Vec<Earlier> = (0..oyez_core::updates::EARLIER)
+            .map(|patch| Earlier {
+                version: Version::parse(&format!("10.10.{patch}")).unwrap(),
+                headline: longest.clone(),
+            })
+            .collect();
+        let line = feed_line("10.11.0", &longest, &earlier);
+        let signature = "A".repeat(100);
+        assert!(line.len() + signature.len() + 2 <= oyez_core::updates::MAX_FEED, "{} bytes", line.len());
+    }
+
+    #[test]
     fn the_feed_line_is_what_the_app_reads_and_links_only_to_the_site() {
-        let line = feed_line("0.1.0", "Never leave an agent waiting.");
+        let line = feed_line("0.1.0", "Never leave an agent waiting.", &[]);
         assert!(!line.contains('\n'), "one line: {line}");
         let release = oyez_core::updates::read(&format!("{line}\nAAAA\n"), |_, _| true).unwrap();
         assert_eq!(release.version.to_string(), "0.1.0");
         assert_eq!(release.headline, "Never leave an agent waiting.");
         assert_eq!(release.notes, "https://oyez.sh/docs/releases/0.1.0");
         assert!(NOTES.starts_with(oyez_core::updates::SITE));
-        let quoted = feed_line("0.1.0", "Say \"done\"");
+        let quoted = feed_line("0.1.0", "Say \"done\"", &[]);
         assert_eq!(
             oyez_core::updates::read(&format!("{quoted}\nAAAA\n"), |_, _| true).unwrap().headline,
             "Say \"done\""
@@ -803,7 +868,7 @@ mod tests {
 
     #[test]
     fn the_live_feed_names_this_release_once_the_site_has_deployed() {
-        let feed = |version: &str| format!("{}\nAAAA\n", feed_line(version, "Reorder"));
+        let feed = |version: &str| format!("{}\nAAAA\n", feed_line(version, "Reorder", &[]));
         assert_eq!(feed_names(&feed("0.2.0"), "0.2.0"), Ok(()));
         let before = feed_names(&feed("0.1.0"), "0.2.0").unwrap_err();
         assert!(before.contains("0.1.0") && before.contains("0.2.0"), "{before}");

@@ -7,7 +7,10 @@
 use std::path::Path;
 use std::ptr;
 
-use gpui::{App, Global, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
+use gpui::{
+    App, Global, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px,
+};
 use objc2_core_foundation::{CFData, CFDictionary, CFRetained, CFString};
 use objc2_security::{
     SecKey, kSecAttrKeyClass, kSecAttrKeyClassPublic, kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom,
@@ -15,7 +18,7 @@ use objc2_security::{
 };
 use oyez_core::updates::{self as core, Checked, FEED_KEYS, Installed, Release, Update, Version};
 
-use crate::theme::{colour, layout};
+use crate::theme::{colour, layout, text};
 
 gpui::actions!(updates, [CheckForUpdates]);
 
@@ -47,6 +50,15 @@ struct State {
     came: Option<Installed>,
     /// A check fetching the feed, and whether it was asked.
     checking: Option<bool>,
+    /// Where the pointer is on a release out: what it brings shows while it is on either.
+    pointer: Pointer,
+}
+
+/// Whether the pointer is on the status bar's `is out · update`, and on the card above it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Pointer {
+    on_line: bool,
+    on_card: bool,
 }
 
 impl Global for State {}
@@ -70,6 +82,21 @@ impl State {
     /// The check running ended: whether it was asked, by anyone meanwhile.
     fn end_check(&mut self, asked: bool) -> bool {
         self.checking.take().unwrap_or(false) || asked
+    }
+
+    /// The status bar says `line`: a line that changed forgets where the pointer was, as what it
+    /// was on is gone.
+    fn say(&mut self, line: Option<Line>) {
+        if self.line != line {
+            self.pointer = Pointer::default();
+        }
+        self.line = line;
+    }
+
+    /// The release out whose card shows: the pointer on its line or on the card.
+    fn card(&self) -> Option<&Release> {
+        let Some(Line::Out(release)) = &self.line else { return None };
+        (self.pointer.on_line || self.pointer.on_card).then_some(release)
     }
 }
 
@@ -166,7 +193,7 @@ fn set_line(line: Option<Line>, cx: &mut App) {
     if let Some(Line::Answer(_)) = &line {
         fade(line.clone(), cx);
     }
-    cx.global_mut::<State>().line = line;
+    cx.global_mut::<State>().say(line);
     cx.refresh_windows();
 }
 
@@ -231,21 +258,28 @@ pub fn failed_element(cx: &App) -> Option<gpui::AnyElement> {
 }
 
 /// The status bar's line of updates in the quiet tone, at its right, when there is one; a release
-/// out has its *update*, in blue.
-pub fn quiet_element(cx: &App) -> Option<gpui::AnyElement> {
-    let line = cx.try_global::<State>()?.line.clone()?;
+/// out has its *update*, in blue, and under the pointer what it brings (`oyez-update-hover`).
+pub fn quiet_element(window: &Window, cx: &App) -> Option<gpui::AnyElement> {
+    let state = cx.try_global::<State>()?;
     let said = div().debug_selector(|| "update-said".into()).text_color(colour::TEXT_SECONDARY);
-    let release = match line {
+    let release = match state.line.clone()? {
         Line::Failed(_) => return None,
         Line::Quiet(words) | Line::Answer(words) => return Some(said.child(words).into_any_element()),
         Line::Out(release) => release,
     };
+    let card = state.card().map(|release| brings_card(release, window));
     let to = release.version;
     let words = core::out_said(to);
     let element = div()
+        .id("update-out")
+        .relative()
         .flex()
         .items_center()
         .gap(px(layout::STATUS_BAR_GAP))
+        .px(px(layout::UPDATE_LINE_PAD))
+        .rounded(px(layout::RADIUS))
+        .when(card.is_some(), |line| line.bg(colour::HOVER))
+        .on_hover(|on: &bool, _, cx| point(|pointer| pointer.on_line = *on, cx))
         .child(said.child(words))
         .child(div().text_color(colour::QUIET).child("\u{b7}"))
         .child(
@@ -257,8 +291,92 @@ pub fn quiet_element(cx: &App) -> Option<gpui::AnyElement> {
                 .hover(|link| link.text_color(colour::YOU_HOVER))
                 .on_click(move |_, _, cx| update(to, cx))
                 .child("update"),
-        );
+        )
+        // Above the line, its right edge a little past the line's.
+        .children(card.map(|card| {
+            let corner =
+                gpui::anchored().anchor(gpui::Anchor::BottomRight).snap_to_window_with_margin(px(layout::MENU_BELOW));
+            div()
+                .absolute()
+                .top_0()
+                .right(px(-layout::UPDATE_CARD_RIGHT))
+                .child(gpui::deferred(corner.child(card)).with_priority(1))
+        }));
     Some(element.into_any_element())
+}
+
+/// Where the pointer is on a release out, as `set` says.
+fn point(set: impl FnOnce(&mut Pointer), cx: &mut App) {
+    let state = cx.global_mut::<State>();
+    let was = state.pointer;
+    set(&mut state.pointer);
+    if state.pointer != was {
+        cx.refresh_windows();
+    }
+}
+
+/// What `release` brings to this copy: `new since your <running>`, then each release above it,
+/// newest first, a link to its notes; `earlier releases` when there are more than the feed lists.
+fn brings_card(release: &Release, window: &Window) -> gpui::AnyElement {
+    let Some(running) = Version::parse(RUNNING) else { return div().into_any_element() };
+    let brings = core::brings(running, release);
+    let row = |selector: String, notes: String| {
+        let shown = selector.clone();
+        div()
+            .id(SharedString::from(selector))
+            .debug_selector(move || shown)
+            .flex()
+            .items_baseline()
+            .gap(px(layout::UPDATE_ROW_GAP))
+            .py(px(layout::MENU_ITEM_PAD.0))
+            .px(px(layout::MENU_ITEM_PAD.1))
+            .rounded(px(layout::RADIUS))
+            .cursor_pointer()
+            .hover(|row| row.bg(colour::HOVER))
+            .on_click(move |_, _, cx| {
+                point(|pointer| *pointer = Pointer::default(), cx);
+                cx.open_url(&notes);
+            })
+    };
+    let arrow =
+        || div().flex_none().ml_auto().text_size(px(text::META)).text_color(colour::TEXT_SECONDARY).child("\u{2197}");
+    let rows = brings.rows.into_iter().map(|brought| {
+        row(format!("update-brings-{}", brought.version), brought.notes)
+            .child(div().flex_none().text_color(colour::TEXT_SECONDARY).child(brought.version.to_string()))
+            .child(div().flex_1().min_w_0().child(brought.headline))
+            .child(arrow())
+    });
+    let more = brings.more.then(|| {
+        row("update-brings-earlier".into(), core::NOTES.into())
+            .child(div().flex_1().text_color(colour::TEXT_SECONDARY).child("earlier releases"))
+            .child(arrow())
+    });
+    let (top, sides, bottom) = layout::UPDATE_SINCE_PAD;
+    let since = div()
+        .pt(px(top))
+        .px(px(sides))
+        .pb(px(bottom))
+        .text_size(px(text::META))
+        .text_color(colour::TEXT_SECONDARY)
+        .child(core::since_said(running));
+    // As tall as the window has room for above the status bar; the rest scrolls.
+    let status_bar = layout::STATUS_BAR_PAD.0 * 2.0 + text::META * text::LINE_HEIGHT + layout::HAIRLINE;
+    let room = window.viewport_size().height - px(layout::TITLE_BAR_HEIGHT + status_bar + layout::MENU_BELOW * 2.0);
+    // A menu's panel, drawn without its shadow.
+    let panel = crate::menu::surface(layout::UPDATE_CARD_WIDTH)
+        .max_h(room)
+        .child(since)
+        .child(div().id("update-brings").flex().flex_col().min_h_0().overflow_y_scroll().children(rows).children(more));
+    // Its reach down to the line, so the pointer goes from one to the other without leaving both;
+    // it takes the pointer over what is under it, the card's own rows still under it.
+    div()
+        .id("update-card")
+        .debug_selector(|| "update-card".into())
+        .occlude()
+        .on_hover(|on: &bool, _, cx| point(|pointer| pointer.on_card = *on, cx))
+        .pb(px(layout::STATUS_BAR_PAD.0 + layout::MENU_BELOW))
+        .child(panel)
+        .into_any_element()
 }
 
 /// Says `line` in the status bar, as a check or an update would: for tests of the window.
@@ -354,6 +472,7 @@ mod tests {
             version: Version::parse(version).unwrap(),
             headline: "Reorder kanban boards".into(),
             notes: "https://oyez.sh/releases/0.4.0".into(),
+            earlier: vec![],
         }
     }
 
@@ -375,6 +494,29 @@ mod tests {
         let shown = State { line: Some(Line::Out(release("0.4.0"))), ..State::default() };
         assert_eq!(after_check(&shown, Checked::Unreachable("offline".into()), false), shown.line, "tried again later");
         assert_eq!(after_check(&shown, Checked::UpToDate, false), None, "a release taken back goes");
+    }
+
+    #[test]
+    fn what_a_release_brings_shows_while_the_pointer_is_on_its_line_or_its_card() {
+        let mut state = State { line: Some(Line::Out(release("0.4.0"))), ..State::default() };
+        assert_eq!(state.card(), None);
+        state.pointer.on_line = true;
+        assert_eq!(state.card(), Some(&release("0.4.0")));
+        state.pointer = Pointer { on_line: false, on_card: true };
+        assert_eq!(state.card(), Some(&release("0.4.0")), "gone onto it");
+        let quiet = State { line: Some(Line::Quiet("updating oyez to 0.4".into())), pointer: state.pointer, ..state };
+        assert_eq!(quiet.card(), None, "only a release out has one");
+    }
+
+    #[test]
+    fn a_line_that_changes_forgets_where_the_pointer_was() {
+        let mut state = State { line: Some(Line::Out(release("0.4.0"))), ..State::default() };
+        state.pointer.on_line = true;
+        state.say(Some(Line::Out(release("0.4.0"))));
+        assert!(state.card().is_some(), "the same release found again stays shown");
+        state.say(Some(Line::Quiet("updating oyez to 0.4".into())));
+        state.say(Some(Line::Out(release("0.5.0"))));
+        assert_eq!(state.card(), None, "not shown until the pointer comes to it");
     }
 
     #[test]

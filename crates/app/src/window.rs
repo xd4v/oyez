@@ -276,7 +276,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                     .children(synced)
                     .children(unassigned)
                     .children(noted)
-                    .children(crate::updates::quiet_element(cx))
+                    .children(crate::updates::quiet_element(window, cx))
                     .children(stopped_actions),
             )
             .into_any_element()
@@ -2301,6 +2301,7 @@ mod tests {
             version: oyez_core::updates::Version::parse("0.4.0").unwrap(),
             headline: "Reorder kanban boards".into(),
             notes: "https://oyez.sh/releases/0.4.0".into(),
+            earlier: vec![],
         };
         cx.update(|_, cx| say(Line::Out(release), cx));
         redraw(cx);
@@ -2314,6 +2315,44 @@ mod tests {
         let failed = bounds(cx, "update-failed").expect("a refused feed is said");
         assert!(failed.left() < window / 2., "at the left, with what failed");
         assert!(bounds(cx, "update-oyez").is_none(), "nothing to update to");
+    }
+
+    #[gpui::test]
+    fn hovering_a_newer_oyez_shows_what_it_brings_and_it_stays_while_the_pointer_goes_onto_it(cx: &mut TestAppContext) {
+        use crate::updates::{Line, say};
+        use oyez_core::updates::{Earlier, Release, Version};
+        let vault = TempDir::vault(FILES);
+        let cx = open(cx, &vault);
+        let release = Release {
+            version: Version::parse("9.0.0").unwrap(),
+            headline: "Agents keep working when the app quits, a clearer Agents settings page, and every board opens where you left it, its card selected".into(),
+            notes: "https://oyez.sh/docs/releases/9.0.0".into(),
+            earlier: vec![Earlier {
+                version: Version::parse("8.0.0").unwrap(),
+                headline: "Reorder your boards".into(),
+            }],
+        };
+        cx.update(|_, cx| say(Line::Out(release), cx));
+        redraw(cx);
+        assert!(bounds(cx, "update-card").is_none(), "only under the pointer");
+        let said = bounds(cx, "update-said").expect("said");
+        let to = |cx: &mut VisualTestContext, at: gpui::Point<Pixels>| {
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            redraw(cx);
+        };
+        to(cx, said.center());
+        let card = bounds(cx, "update-card").expect("shown under the pointer");
+        assert!(card.bottom() <= said.top(), "above the status bar");
+        let (latest, before) = (bounds(cx, "update-brings-9.0.0").unwrap(), bounds(cx, "update-brings-8.0.0").unwrap());
+        assert!(latest.bottom() <= before.top(), "newest first");
+        assert!(latest.size.height > before.size.height, "a long title wraps");
+        assert!(latest.right() <= card.right(), "within the card");
+        to(cx, gpui::point(said.center().x, said.top() - px(3.)));
+        assert!(bounds(cx, "update-card").is_some(), "crossing to it");
+        to(cx, before.center());
+        assert!(bounds(cx, "update-card").is_some(), "on it");
+        to(cx, gpui::point(px(5.), px(5.)));
+        assert!(bounds(cx, "update-card").is_none(), "gone once the pointer leaves both");
     }
 
     #[gpui::test]

@@ -489,6 +489,15 @@ pub mod layout {
     pub const TASK_MENU_WIDTH: f32 = 230.0;
     pub const TASK_SUBMENU_WIDTH: f32 = 200.0;
     pub const SUBMENU_GAP: f32 = S4;
+    /// What an update brings (`oyez-update-hover`): the card over the status bar's
+    /// `is out · update`, its right edge this far past the line's, and drawn without a shadow; the
+    /// line's padding under the hover grey; between a release's version, title and arrow; the
+    /// padding of `new since your` (top, sides, bottom).
+    pub const UPDATE_CARD_WIDTH: f32 = 640.0;
+    pub const UPDATE_CARD_RIGHT: f32 = S4;
+    pub const UPDATE_LINE_PAD: f32 = S4;
+    pub const UPDATE_ROW_GAP: f32 = 12.0;
+    pub const UPDATE_SINCE_PAD: (f32, f32, f32) = (6.0, 10.0, 2.0);
 
     // A sheet over the board (`oyez-new-task`).
     pub const SHEET_WIDTH: f32 = 600.0;
