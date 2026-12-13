@@ -5945,14 +5945,18 @@ mod tests {
         checks.running(0, now);
         let model = workspace.read_with(cx, |w, _| w.model.clone());
         model.update(cx, |model, cx| model.set_checks(&task("export-md"), checks, cx));
-        let live = live(&workspace, cx);
-        workspace.update_in(cx, |w, window, cx| w.ask_to_quit(live, window, cx));
+        let asked = live(&workspace, cx);
+        workspace.update_in(cx, |w, window, cx| w.ask_to_quit(asked, window, cx));
         settle(cx);
         let words = workspace.read_with(cx, |w, cx| w.quit_sheet.as_ref().map(|(sheet, _)| sheet.read(cx).words()));
         let (sentence, rows, _) = words.expect("quitting would stop the hook");
         assert!(sentence.starts_with("1 hook is running, and quitting stops it."), "{sentence}");
         assert_eq!(rows, [("export-md".to_string(), "moving to done \u{b7} push 0s".to_string())]);
         assert!(left.borrow().is_empty());
+        report(&workspace, "drag-cards", oyez_core::agents::Report::Working, cx);
+        let counted = workspace.read_with(cx, |w, cx| crate::quitting::count([&w.model], cx));
+        assert_eq!(counted, live(&workspace, cx).counts(), "the menu bar's count, as the rows count");
+        assert_eq!(counted, oyez_core::live::Counts { working: 1, waiting: 0, hooks: 1 });
     }
 
     #[gpui::test]

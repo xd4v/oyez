@@ -119,7 +119,7 @@ fn follow(cx: &mut App) {
 
 /// The item as things are now.
 fn draw(cx: &mut App) {
-    let counts = quitting::everything(cx).counts();
+    let counts = quitting::count_all(cx);
     menu_bar::set(&counts.shown(), &format!("oyez: {}", counts.line()), !cx.reduce_motion());
 }
 

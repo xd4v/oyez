@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gpui::{App, Entity};
-use oyez_core::live::Live;
+use oyez_core::live::{Counts, Live};
 
 use crate::away::{Leave, leave};
 use crate::vault_model::VaultModel;
@@ -34,6 +34,30 @@ pub fn everything(cx: &App) -> Live {
     let all: Vec<(PathBuf, Entity<VaultModel>)> =
         vaults.all().iter().map(|open| (open.root.clone(), open.model.clone())).collect();
     gather(all.iter().map(|(root, model)| (root.as_path(), model)), cx)
+}
+
+/// How many work, wait on you and run hooks in `vaults`, nothing said: the menu bar's item, drawn
+/// on each change while away.
+pub fn count<'a>(vaults: impl IntoIterator<Item = &'a Entity<VaultModel>>, cx: &App) -> Counts {
+    let mut counts = Counts::default();
+    for model in vaults {
+        let model = model.read(cx);
+        // The status bar's count of a vault's agents, the one rollup of them.
+        let (working, waiting) = model.agents().read(cx).agents().counts();
+        counts.working += working;
+        counts.waiting += waiting;
+        counts.hooks += model.hooks_running().count();
+    }
+    counts
+}
+
+/// `count`, of every vault open.
+pub fn count_all(cx: &App) -> Counts {
+    let models: Vec<Entity<VaultModel>> = cx
+        .try_global::<Vaults>()
+        .map(|vaults| vaults.all().iter().map(|open| open.model.clone()).collect())
+        .unwrap_or_default();
+    count(&models, cx)
 }
 
 /// What works and waits in `vaults`, each by its folder: their agents, and their tasks' hooks
