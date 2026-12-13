@@ -52,6 +52,11 @@ pub struct SavedSpace {
 }
 
 impl SavedSpace {
+    /// Whether one of its panes holds an agent, to resume.
+    pub fn has_agent(&self) -> bool {
+        self.layout.tabs().iter().any(|pane| self.panes.get(pane).is_some_and(|saved| saved.agent.is_some()))
+    }
+
     /// Its panes' folders and files under `from` put under `to`: whether any was.
     pub fn folder_moved(&mut self, from: &Path, to: &Path) -> bool {
         let mut moved = false;
@@ -269,6 +274,22 @@ pub fn folder_moved(vault: &Path, task: &TaskId, from: &Path, to: &Path) -> Resu
         save(vault, task, &space)?;
     }
     Ok(())
+}
+
+/// The tasks whose saved space has an agent in one of its panes, to bring back at launch; a file
+/// that is not a task's or cannot be read is left. Disk: off the UI thread.
+pub fn with_agents(vault: &Path) -> Vec<TaskId> {
+    let Ok(entries) = fs::read_dir(vault.join(STATE_DIR).join("spaces")) else { return Vec::new() };
+    let mut tasks: Vec<TaskId> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let task = TaskId::parse(name.to_str()?.strip_suffix(".json")?).ok()?;
+            load(vault, &task).ok().flatten().filter(SavedSpace::has_agent).map(|_| task)
+        })
+        .collect();
+    tasks.sort();
+    tasks
 }
 
 /// A task's space the first time it opens: a shell, and the task file beside it.
