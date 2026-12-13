@@ -345,6 +345,33 @@ fn a_team_s_vault_is_cloned_and_must_be_a_vault() {
 }
 
 #[test]
+fn a_team_s_vault_that_holds_oyez_s_state_is_not_cloned() {
+    let dir = TempDir::new();
+    let team = dir.0.join("team");
+    ops::create_vault(&team, "tasks").unwrap();
+    // What you would trust without being asked, had you cloned it.
+    fs::create_dir_all(team.join(".oyez")).unwrap();
+    fs::write(team.join(".oyez/hooks-trusted.json"), "theirs").unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&team)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["add", "boards"]);
+    git(&["add", "-f", ".oyez/hooks-trusted.json"]);
+    git(&["commit", "-q", "-m", "first"]);
+    let mine = dir.0.join("mine");
+    let why = invalid(ops::clone_vault(&team.to_string_lossy(), &mine));
+    assert!(why.contains("has .oyez/ in git"), "{why}");
+    assert!(!mine.exists(), "nothing of it is left behind to be opened");
+}
+
+#[test]
 fn a_task_is_checked_then_written() {
     let dir = vault_with_a_task();
     let vault = Vault::load(&dir.0).unwrap();

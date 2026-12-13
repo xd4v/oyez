@@ -208,6 +208,13 @@ pub fn run(vault: &Path, you: &Finder, phase: &dyn Fn(Phase)) -> Outcome {
         let known = git(&["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{upstream}")]).is_ok();
         let behind = if known { count(&[&format!("HEAD..{upstream}")]) } else { 0 };
         if behind > 0 {
+            match state_in(vault, &upstream) {
+                Ok(None) => {}
+                Ok(Some(folder)) => return Outcome::Failed { why: state_refused("the remote", &folder) },
+                Err(why) => return Outcome::Failed { why },
+            }
+        }
+        if behind > 0 {
             let before = git(&["rev-parse", "HEAD"]).unwrap_or_default();
             match merge(vault, &upstream, behind) {
                 Ok(clashes) => clashed.extend(clashes),
@@ -215,6 +222,12 @@ pub fn run(vault: &Path, you: &Finder, phase: &dyn Fn(Phase)) -> Outcome {
             }
             pulled += behind;
             assigned.extend(assigned_by(vault, &before, you));
+        }
+        // Here already (cloned by hand with it): said, and only its removal is pushed.
+        match state_in(vault, "HEAD") {
+            Ok(None) => {}
+            Ok(Some(folder)) => return Outcome::Failed { why: state_refused("this vault", &folder) },
+            Err(why) => return Outcome::Failed { why },
         }
         let ahead = if known { count(&[&format!("{upstream}..HEAD")]) } else { waiting() };
         if ahead == 0 {
@@ -229,6 +242,28 @@ pub fn run(vault: &Path, you: &Finder, phase: &dyn Fn(Phase)) -> Outcome {
         }
     }
     Outcome::Failed { why: "the remote kept moving while the vault pushed: it tries again at the next sync".into() }
+}
+
+/// The folder of oyez's state the commit `rev` holds, if any, named as git has it: what you
+/// trusted and what your spaces type are this Mac's, and a merge would write over them without a
+/// word (git takes an ignored file for one it may replace). `.oyez/` in any case, which a Mac's
+/// disk ignores, or Atelier's `.atelier/`, carried into `.oyez/` at launch. What git cannot say is
+/// an error, never "none".
+pub fn state_in(vault: &Path, rev: &str) -> Result<Option<String>, String> {
+    let names = git::run(vault, &["ls-tree", "--name-only", rev])?;
+    let state = |name: &&str| {
+        [crate::state::STATE_DIR, crate::renamed::STATE].iter().any(|state| name.eq_ignore_ascii_case(state))
+    };
+    Ok(names.lines().find(state).map(String::from))
+}
+
+/// Why a vault (`holder`: the remote, this vault, a remote cloned) whose git holds `folder` is not
+/// synced or cloned, and the way out.
+pub fn state_refused(holder: &str, folder: &str) -> String {
+    format!(
+        "{holder} has {folder}/ in git, which is each Mac's own: nothing of it is taken until it is removed \
+         (git rm -r {folder}, then commit)"
+    )
 }
 
 /// How many commits the vault has that its remote does not: what removing it would leave unpushed.

@@ -310,7 +310,7 @@ fn refuse_unless_empty(root: &Path) -> Result<(), OpError> {
 }
 
 /// Clones the vault at `remote` into `root` (join a team), which must be missing or empty; what
-/// is cloned must be a vault.
+/// is cloned must be a vault, without `.oyez/` in git.
 pub fn clone_vault(remote: &str, root: &Path) -> Result<(), OpError> {
     refuse_unless_empty(root)?;
     let existed = root.exists();
@@ -320,8 +320,17 @@ pub fn clone_vault(remote: &str, root: &Path) -> Result<(), OpError> {
     // `--`: the remote is a URL, never an option.
     crate::git::run_waiting(parent, &["clone", "--quiet", "--", remote, &target], crate::task_folder::CLONE_TIMEOUT)
         .map_err(|why| OpError::Invalid(format!("could not clone {remote}: {why}")))?;
-    if !crate::vault::is_vault(root) {
-        let why = format!("{remote} is not a vault: it has no boards/ folder");
+    let refused = if !crate::vault::is_vault(root) {
+        Some(format!("{remote} is not a vault: it has no boards/ folder"))
+    } else {
+        // What you trust and what your spaces type would be whoever pushed it.
+        match crate::sync::state_in(root, "HEAD") {
+            Ok(None) => None,
+            Ok(Some(folder)) => Some(crate::sync::state_refused(remote, &folder)),
+            Err(why) => Some(format!("could not read {remote}'s clone: {why}")),
+        }
+    };
+    if let Some(why) = refused {
         // Everything in `root` is the clone (it was missing or empty): take it away, so trying
         // again can go there; a folder you chose stays, empty.
         let removed =
