@@ -133,10 +133,7 @@ fn make_release(publish: Publish) -> Result<(), String> {
     let out = target(&root).join("universal/release");
     let dmg = out.join(release::DMG);
     let made = out.join(release::MADE);
-    let reused = std::fs::read_to_string(&made)
-        .ok()
-        .and_then(|note| release::made_from(&note, &commit, version))
-        .filter(|sum| release::sha256(&dmg).is_ok_and(|now| now == *sum));
+    let reused = made_here(&out, &commit, version);
     let sha256 = match reused {
         Some(sum) => {
             println!("release: oyez {version}, \"{}\", its DMG made from {commit} already", entry.headline);
@@ -245,6 +242,14 @@ fn make_release(publish: Publish) -> Result<(), String> {
         .map_err(|why| format!("{why}\nv{version} is published; its feed is not: cargo xtask release --feed"))
 }
 
+/// The SHA-256 of the DMG in `out`, when its note says it was made whole from `commit` as
+/// `version` and it is still that DMG: what the review made, for the sign-off to publish.
+fn made_here(out: &Path, commit: &str, version: &str) -> Option<String> {
+    let note = std::fs::read_to_string(out.join(release::MADE)).ok()?;
+    let sum = release::made_from(&note, commit, version)?;
+    release::sha256(&out.join(release::DMG)).is_ok_and(|now| now == sum).then_some(sum)
+}
+
 /// Builds, signs, notarizes and staples the app and its DMG into `target/universal/release/`,
 /// each step said with its time: the DMG's SHA-256.
 fn build_release(root: &Path, version: &str, entry: &release::Entry) -> Result<String, String> {
@@ -327,8 +332,7 @@ fn check_upgrades() -> Result<(), String> {
     step(&format!("macOS keeps the permissions it gave {last}"), &mut || {
         let commit = git(&root, &["rev-parse", "HEAD"])?.trim().to_string();
         let out = target(&root).join("universal/release");
-        let note = std::fs::read_to_string(out.join(release::MADE)).unwrap_or_default();
-        if release::made_from(&note, &commit, version).is_none() {
+        if made_here(&out, &commit, version).is_none() {
             return Err("no app made from this commit: cargo xtask release first, this reads what it made".into());
         }
         let theirs = std::fs::read_to_string(cache.join(last.to_string()).join("requirement.txt"))
@@ -354,8 +358,7 @@ fn check_published() -> Result<(), String> {
     let root = root()?;
     let commit = git(&root, &["rev-parse", "HEAD"])?.trim().to_string();
     let out = target(&root).join("universal/release");
-    let note = std::fs::read_to_string(out.join(release::MADE)).unwrap_or_default();
-    let made = release::made_from(&note, &commit, version)
+    let made = made_here(&out, &commit, version)
         .ok_or("no DMG made from this commit here: the checks compare what is served with what was made")?;
     let scratch = out.join("published");
     let fetched = |url: &str, file: &Path| -> Result<(), String> {
