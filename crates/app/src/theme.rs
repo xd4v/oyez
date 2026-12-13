@@ -415,12 +415,24 @@ pub mod layout {
     pub const KEY_CHIP_PAD_X: f32 = 6.0;
     pub const KEY_CHIP_MIN: f32 = 12.0;
     pub const KEY_CHIP_GAP: f32 = S4;
-    /// An agent's row: its padding, the space between its lines, its four columns' shares
-    /// (`span 3 / 4 / 3 / 2` of twelve) and the space between them.
-    pub const AGENT_ROW_PAD: f32 = 12.0;
-    pub const AGENT_ROW_GAP: f32 = 10.0;
-    pub const AGENT_COLUMNS: [f32; 4] = [3.0, 4.0, 3.0, 2.0];
+    /// Settings › Agents (`oyez-settings-agents`): its question and sentence over a hairline (the
+    /// space below them), its grid of twelve columns and the space between them, and the lines
+    /// each of its cells starts and ends at: the agent, its profile, its folder, its details, its
+    /// switch, then what sits under a profile's row (from the profile's column on).
+    pub const AGENTS_INTRO_PAD: f32 = 12.0;
+    pub const AGENTS_GRID: u16 = 12;
     pub const AGENT_COLUMN_GAP: f32 = S16;
+    pub const AGENT_CELLS: [(i16, i16); 5] = [(1, 4), (4, 6), (6, 10), (10, 12), (12, 13)];
+    pub const AGENT_UNDER: (i16, i16) = (4, 13);
+    /// An agent's padding (vertical) over its hairline, a profile's line's height, and the space
+    /// below what a profile's row says under it.
+    pub const AGENT_GROUP_PAD: f32 = S8;
+    pub const AGENT_LINE: f32 = S32;
+    pub const AGENT_NOTE_PAD: f32 = S8;
+    /// Another agent's line, below the agents.
+    pub const AGENTS_OTHER_TOP: f32 = S8;
+    /// How strongly a switch is drawn while it changes or cannot (`opacity: .5`).
+    pub const SWITCH_DIMMED_STRENGTH: f32 = 0.5;
     /// No agent found (`oyez-agents-none`): its title below the heading, the space above and
     /// below its sentence, a docs row's padding, the Look again line above its rows and between
     /// its parts, and another agent's line below its heading.
@@ -434,8 +446,8 @@ pub mod layout {
     /// the space between its lines.
     pub const HOOK_EVENT_WIDTH: f32 = 28.0 * super::text::ADVANCE * super::text::META;
     pub const HOOK_LINE_GAP: f32 = S4;
-    /// Above a connected row's hooks, once shown (`padding-top: 6px`).
-    pub const HOOKS_SHOWN_PAD: f32 = 6.0;
+    /// Around a profile's details, once shown (`padding: 4px 0 12px`): above, below.
+    pub const HOOKS_SHOWN_PAD: (f32, f32) = (S4, 12.0);
     /// The title after the traffic lights in a bare title bar (`gap: 24px`).
     pub const BARE_TITLE_INSET: f32 = S8;
     /// A menu taller than this scrolls.

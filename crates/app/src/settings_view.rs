@@ -11,7 +11,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, Task, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, point, prelude::FluentBuilder, px, size,
 };
-use oyez_core::connect::{self, Found, Harness, Hooked, Profile};
+use oyez_core::connect::{self, Found, Harness, Hooked, Profile, listing};
 use oyez_core::settings::Boards;
 
 use crate::chrome::Chrome;
@@ -157,6 +157,8 @@ pub struct SettingsView {
     rows: Vec<Row>,
     /// Whether oyez's `oyez` is there: hooks that would run nothing are never written.
     oyez_found: bool,
+    /// Whether any other agent's way in is shown ("how").
+    how_shown: bool,
     _loading: Option<Task<()>>,
     page: Page,
     _prefs: gpui::Subscription,
@@ -206,6 +208,7 @@ impl SettingsView {
             found: None,
             rows: Vec::new(),
             oyez_found: true,
+            how_shown: false,
             _loading: None,
             page: Page::Agents,
             _prefs: crate::prefs::observe(cx),
@@ -297,143 +300,195 @@ impl SettingsView {
         .detach();
     }
 
-    /// How the version column says an agent: `claude · 2.1.335`, or not found, or not looked for yet.
-    fn version(&self, harness: Harness) -> String {
-        let Some(found) = &self.found else { return "looking\u{2026}".into() };
-        match found.iter().find(|agent| agent.harness == harness) {
-            Some(Found { version: Some(version), .. }) => format!("{} \u{b7} {version}", harness.name()),
-            Some(Found { program: Some(_), .. }) => harness.name().to_string(),
-            _ => "not found".into(),
-        }
+    /// An agent: its name once, its profiles under it, each a line of the page's grid; one with
+    /// none, not found, with where to read how to install it.
+    fn agent(&self, agent: &listing::Agent, cx: &mut Context<Self>) -> Div {
+        let harness = agent.harness;
+        let lines: Vec<Div> = match agent.rows.is_empty() {
+            true => {
+                let url = harness.docs();
+                let docs = div()
+                    .id(SharedString::from(format!("agent-docs-{}", harness.name())))
+                    .cursor_pointer()
+                    .text_color(colour::YOU)
+                    .hover(|style| style.text_color(colour::YOU_HOVER))
+                    .on_click(move |_, _, cx| cx.open_url(url))
+                    .child(url.trim_start_matches("https://"));
+                let said = div()
+                    .debug_selector(move || format!("agent-{}-not-found", harness.name()))
+                    .flex()
+                    .text_size(px(text::META))
+                    .text_color(colour::TEXT_SECONDARY)
+                    .child(format!("{} \u{b7}\u{a0}", listing::NOT_FOUND))
+                    .child(docs);
+                let [name, ..] = layout::AGENT_CELLS;
+                vec![grid().child(cell(name).child(harness.title())).child(cell(layout::AGENT_UNDER).child(said))]
+            }
+            false => {
+                agent.rows.iter().enumerate().flat_map(|(nth, index)| self.profile(*index, nth == 0, cx)).collect()
+            }
+        };
+        div()
+            .debug_selector(move || format!("agent-{}", harness.name()))
+            .py(px(layout::AGENT_GROUP_PAD))
+            .border_b(px(layout::HAIRLINE))
+            .border_color(colour::HAIRLINE)
+            .children(lines)
     }
 
-    fn row(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> Div {
+    /// A profile's line, its agent's name on the first (`first`): its name, its folder, its
+    /// details once connected, its switch; under it, what it wrote on asking, and what is wrong.
+    fn profile(&self, index: usize, first: bool, cx: &mut Context<Self>) -> Vec<Div> {
+        let Some(row) = self.rows.get(index) else { return Vec::new() };
         let harness = row.profile.harness;
-        let (state, state_colour) = match (&row.state, row.busy) {
-            (_, true) => ("\u{2026}", colour::TEXT_SECONDARY),
-            (Ok(Hooked::Yes), _) => ("connected", colour::TEXT),
-            (Ok(Hooked::No), _) => ("not connected", colour::TEXT_SECONDARY),
-            (Ok(Hooked::Stale), _) => ("out of date", colour::TEXT_SECONDARY),
-            (Err(_), _) => ("not connected", colour::FAILED),
-        };
-        let (action, action_colour, connect) = match &row.state {
-            Ok(Hooked::Yes) => ("disconnect", colour::TEXT_SECONDARY, false),
-            Ok(Hooked::Stale) => ("reconnect", colour::YOU, true),
-            _ => ("connect", colour::YOU, true),
-        };
-        let button = div()
-            .id(("agent-action", index))
-            .debug_selector(move || format!("agent-action-{index}"))
-            .cursor_pointer()
-            .text_color(action_colour)
-            .on_click(cx.listener(move |view, _, _, cx| match connect {
-                true => view.connect(index, cx),
-                false => view.disconnect(index, cx),
-            }))
-            .child(action);
-        let name = div()
-            .flex()
-            .gap(px(space::S8))
-            .child(harness.title())
-            .children(row.profile.label().map(|label| div().text_color(colour::TEXT_SECONDARY).child(label)));
-        let version = self.version(harness);
-        let version_selector = format!("agent-version-{}-{index}", harness.name());
-        // Connecting needs oyez's `oyez` for the hooks to run; disconnecting does not.
-        let offered = !row.busy && (self.oyez_found || !connect);
-        let line = columns([
-            name.into_any_element(),
-            meta(version, colour::TEXT_SECONDARY).debug_selector(move || version_selector).into_any_element(),
-            meta(state.to_string(), state_colour).into_any_element(),
-            div().flex().justify_end().text_size(px(text::META)).children(offered.then_some(button)).into_any_element(),
-        ]);
-        let connected = matches!(row.state, Ok(Hooked::Yes) | Ok(Hooked::Stale));
+        let shown = listing::shown(&row.state, row.error.as_deref(), row.busy, self.oyez_found);
         let home = Some(self.setup.home.as_path());
-        let folder = tilde(&row.profile.folder, home);
-        // Each file named from its profile's folder, else in full (Claude's `~/.claude.json`).
-        let files: Vec<String> = row
-            .profile
-            .files()
-            .iter()
-            .map(|file| match file.strip_prefix(&row.profile.folder) {
-                Ok(inside) => inside.display().to_string(),
-                Err(_) => tilde(file, home),
-            })
-            .collect();
-        // What connecting does, said plainly; the hooks themselves only on asking.
-        let said = connected.then(|| {
-            let toggle = div()
+        let [name, profile, folder, more, toggle] = layout::AGENT_CELLS;
+        let details = shown.details.then(|| {
+            div()
                 .id(("agent-show-hooks", index))
                 .debug_selector(move || format!("agent-show-hooks-{index}"))
                 .cursor_pointer()
+                .text_size(px(text::META))
                 .text_color(colour::YOU)
+                .hover(|style| style.text_color(colour::YOU_HOVER))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if let Some(row) = view.rows.get_mut(index) {
                         row.hooks_shown = !row.hooks_shown;
                         cx.notify();
                     }
                 }))
-                .child(if row.hooks_shown { "hide details" } else { "show details" });
-            let hooks = row.hooks_shown.then(|| {
-                let written = meta(format!("writes {}", files.join(" and ")), colour::TEXT_SECONDARY);
-                hook_lines(connect::described(harness))
-                    .pt(px(layout::HOOKS_SHOWN_PAD))
-                    .child(written.pt(px(space::S4)))
+                .child(if row.hooks_shown { "hide details" } else { "show details" })
+        });
+        let on = shown.on;
+        let switch = switch(on)
+            .id(("agent-switch", index))
+            .debug_selector(move || format!("agent-switch-{index}"))
+            .when(!shown.enabled, |switch| switch.opacity(layout::SWITCH_DIMMED_STRENGTH))
+            .when(shown.enabled, |switch| {
+                switch.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| match on {
+                    true => view.disconnect(index, cx),
+                    false => view.connect(index, cx),
+                }))
+            });
+        let line = grid()
+            .child(cell(name).when(first, |cell| cell.child(harness.title())))
+            .child(cell(profile).child(listing::name(&row.profile)))
+            .child(
+                cell(folder).child(
+                    div()
+                        .truncate()
+                        .text_size(px(text::META))
+                        .text_color(colour::TEXT_SECONDARY)
+                        .child(tilde(&row.profile.folder, home)),
+                ),
+            )
+            .child(cell(more).justify_end().children(details))
+            .child(cell(toggle).justify_end().child(switch));
+        // What connecting wrote, each file named from its profile's folder, else in full
+        // (Claude's `~/.claude.json`).
+        let hooks = (shown.details && row.hooks_shown).then(|| {
+            let files: Vec<String> = row
+                .profile
+                .files()
+                .iter()
+                .map(|file| match file.strip_prefix(&row.profile.folder) {
+                    Ok(inside) => inside.display().to_string(),
+                    Err(_) => tilde(file, home),
+                })
+                .collect();
+            let mut notes = vec![format!("writes {}", files.join(" and "))];
+            if harness == Harness::Codex {
+                notes.push("Codex asks once to trust these hooks, the next time it starts.".into());
+            }
+            let (above, below) = layout::HOOKS_SHOWN_PAD;
+            let notes =
+                notes.into_iter().map(|note| div().pt(px(space::S4)).text_color(colour::TEXT_SECONDARY).child(note));
+            grid().child(
+                under()
+                    .pt(px(above))
+                    .pb(px(below))
                     .debug_selector(move || format!("agent-hooks-{index}"))
-            });
-            let codex = (harness == Harness::Codex).then(|| {
-                meta("Codex asks once to trust these hooks, the next time it starts.".into(), colour::TEXT_SECONDARY)
-            });
-            indented(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(layout::HOOK_LINE_GAP))
-                    .text_size(px(text::META))
-                    .child(
-                        div()
-                            .debug_selector(move || format!("agent-said-{index}"))
-                            .child("its dot follows it everywhere, and it can manage its tasks"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .text_color(colour::TEXT_SECONDARY)
-                            .child(format!("in {folder} \u{b7}\u{a0}"))
-                            .child(toggle),
-                    )
-                    .children(codex)
-                    .children(hooks),
+                    .child(hook_lines(connect::described(harness)).children(notes)),
             )
         });
-        let error = row.error.as_ref().or(row.state.as_ref().err()).map(|why| {
-            indented(meta(why.clone(), colour::FAILED).debug_selector(move || format!("agent-error-{index}")))
+        let note = shown.note.map(|note| {
+            let said = match note {
+                listing::Note::Failed(why) => {
+                    meta(why, colour::FAILED).debug_selector(move || format!("agent-error-{index}"))
+                }
+                listing::Note::OutOfDate => {
+                    let reconnect = div()
+                        .id(("agent-reconnect", index))
+                        .debug_selector(move || format!("agent-reconnect-{index}"))
+                        .cursor_pointer()
+                        .text_color(colour::YOU)
+                        .hover(|style| style.text_color(colour::YOU_HOVER))
+                        .on_click(cx.listener(move |view, _, _, cx| view.connect(index, cx)))
+                        .child("reconnect");
+                    meta(format!("{} \u{b7}\u{a0}", listing::OUT_OF_DATE), colour::TEXT_SECONDARY)
+                        .debug_selector(move || format!("agent-out-of-date-{index}"))
+                        .flex()
+                        .children(self.oyez_found.then_some(reconnect))
+                }
+            };
+            grid().child(under().pb(px(layout::AGENT_NOTE_PAD)).child(said))
         });
-        agent_row().child(line).children(said).children(error)
+        [Some(line), hooks, note].into_iter().flatten().collect()
     }
 
-    /// The "Other" row: the three commands any agent's own hooks can call, to copy.
+    /// Any other agent: one quiet line, opening the commands its own hooks call, to copy.
     fn other(&self, cx: &mut Context<Self>) -> Div {
-        let oyez = self.setup.oyez.to_string_lossy().into_owned();
-        let commands: Vec<(String, String)> = ["working", "waiting", "done"]
-            .iter()
-            .map(|word| (word.to_string(), format!("oyez status {word}")))
-            .collect();
-        let copied = ["working", "waiting", "done"].map(|word| format!("{oyez} status {word}")).join("\n");
-        let copy = div()
-            .id("agent-copy")
-            .debug_selector(|| "agent-copy".into())
+        let how = div()
+            .id("agents-how")
+            .debug_selector(|| "agents-how".into())
             .cursor_pointer()
             .text_color(colour::YOU)
-            .on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
-            .child("copy");
-        let line = columns([
-            div().child("Other").into_any_element(),
-            meta("any CLI agent".into(), colour::TEXT_SECONDARY).into_any_element(),
-            meta("\u{b7}".into(), colour::TEXT_SECONDARY).into_any_element(),
-            div().flex().justify_end().text_size(px(text::META)).child(copy).into_any_element(),
-        ]);
-        let note = "call these from the agent\u{2019}s own hooks. TASK_ID is already set in every pane.".to_string();
-        agent_row().child(line).child(details(commands, vec![note]))
+            .hover(|style| style.text_color(colour::YOU_HOVER))
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.how_shown = !view.how_shown;
+                cx.notify();
+            }))
+            .child(if self.how_shown { "hide" } else { "how" });
+        let line = div()
+            .pt(px(layout::AGENTS_OTHER_TOP))
+            .min_h(px(layout::AGENT_LINE))
+            .flex()
+            .items_center()
+            .text_size(px(text::META))
+            .text_color(colour::TEXT_SECONDARY)
+            .child("Another agent? Any CLI agent can report its state \u{b7}\u{a0}")
+            .child(how);
+        let commands = self.how_shown.then(|| {
+            let oyez = self.setup.oyez.to_string_lossy().into_owned();
+            let copied = ["working", "waiting", "done"].map(|word| format!("{oyez} status {word}")).join("\n");
+            let copy = div()
+                .id("agent-copy")
+                .debug_selector(|| "agent-copy".into())
+                .pt(px(space::S4))
+                .cursor_pointer()
+                .text_color(colour::YOU)
+                .hover(|style| style.text_color(colour::YOU_HOVER))
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
+                )
+                .child("copy");
+            let lines = [
+                ("working", "oyez status working"),
+                ("waiting on you", "oyez status waiting"),
+                ("done", "oyez status done"),
+                ("to come back", "--session <id> --resume '<command with {session}>'"),
+            ]
+            .map(|(said, command)| (said.to_string(), command.to_string()));
+            let (above, below) = layout::HOOKS_SHOWN_PAD;
+            let note = meta(
+                "Call these from its own hooks. TASK_ID is already set in every pane.".into(),
+                colour::TEXT_SECONDARY,
+            )
+            .pb(px(space::S4));
+            div().pt(px(above)).pb(px(below)).child(note).child(hook_lines(lines.to_vec()).child(copy))
+        });
+        div().flex().flex_col().child(line).children(commands)
     }
 }
 
@@ -520,40 +575,20 @@ fn columns_two(name: gpui::AnyElement, value: gpui::AnyElement) -> Div {
         .child(div().flex_1().min_w_0().child(value))
 }
 
-fn agent_row() -> Div {
-    div()
-        .py(px(layout::AGENT_ROW_PAD))
-        .border_b(px(layout::HAIRLINE))
-        .border_color(colour::HAIRLINE)
-        .flex()
-        .flex_col()
-        .gap(px(layout::AGENT_ROW_GAP))
+/// Settings › Agents' grid: twelve columns, as the mockup's (`repeat(12, 1fr)`).
+fn grid() -> Div {
+    div().grid().grid_cols(layout::AGENTS_GRID).gap_x(px(layout::AGENT_COLUMN_GAP))
 }
 
-/// A row's four columns, shared as the mockup's twelve-column grid shares them.
-fn columns(cells: [gpui::AnyElement; 4]) -> Div {
-    let cells = cells
-        .into_iter()
-        .zip(layout::AGENT_COLUMNS)
-        .map(|(cell, share)| div().flex_basis(px(0.)).flex_grow(share).min_w_0().child(cell));
-    div().flex().items_baseline().gap(px(layout::AGENT_COLUMN_GAP)).children(cells)
+/// A cell of the grid, from line to line, a line's height, its content centred down it.
+fn cell((from, to): (i16, i16)) -> Div {
+    div().col_start(from).col_end(to).min_w_0().min_h(px(layout::AGENT_LINE)).flex().items_center()
 }
 
-/// What sits under a row's name column onwards: from the fourth of twelve columns.
-fn indented(child: Div) -> Div {
-    let [name, ..] = layout::AGENT_COLUMNS;
-    let total: f32 = layout::AGENT_COLUMNS.iter().sum();
-    div()
-        .flex()
-        .gap(px(layout::AGENT_COLUMN_GAP))
-        .child(div().flex_basis(px(0.)).flex_grow(name))
-        .child(div().flex_basis(px(0.)).flex_grow(total - name).min_w_0().child(child))
-}
-
-/// A row's details: each event and what it runs, then its notes.
-fn details(lines: Vec<(String, String)>, notes: Vec<String>) -> Div {
-    let notes = notes.into_iter().map(|note| div().pt(px(space::S4)).text_color(colour::TEXT_SECONDARY).child(note));
-    indented(hook_lines(lines).children(notes))
+/// What sits under a profile's line: from its profile's column on.
+fn under() -> Div {
+    let (from, to) = layout::AGENT_UNDER;
+    div().col_start(from).col_end(to).min_w_0()
 }
 
 /// Each event, and what it runs, a line each.
@@ -984,36 +1019,40 @@ impl SettingsView {
         div().flex().flex_col().child(heading("panes")).child(row)
     }
 
+    /// Settings › Agents: the welcome's question, what connecting does said once, then each
+    /// agent once, its profiles under it, each switched on or off; any other agent last.
     fn agents_page(&self, cx: &mut Context<Self>) -> Div {
-        let rows: Vec<Div> = self.rows.iter().enumerate().map(|(index, row)| self.row(index, row, cx)).collect();
-        // An agent not on this Mac, and no config of it either: said, with nothing to do.
-        let missing: Vec<Div> = Harness::ALL
-            .iter()
-            .filter(|harness| self.found.is_some() && !self.rows.iter().any(|row| row.profile.harness == **harness))
-            .map(|harness| {
-                agent_row().child(columns([
-                    div().child(harness.title()).into_any_element(),
-                    meta(self.version(*harness), colour::TEXT_SECONDARY).into_any_element(),
-                    meta("\u{b7}".into(), colour::TEXT_SECONDARY).into_any_element(),
-                    div().into_any_element(),
-                ]))
-            })
-            .collect();
-        let looking =
-            self.found.is_none().then(|| agent_row().child(meta("looking\u{2026}".into(), colour::TEXT_SECONDARY)));
+        let intro = div()
+            .pb(px(layout::AGENTS_INTRO_PAD))
+            .border_b(px(layout::HAIRLINE))
+            .border_color(colour::HAIRLINE)
+            .child(listing::QUESTION)
+            .child(
+                meta(format!("{} {}", listing::CONNECTED_MEANS, listing::OFF_MEANS), colour::TEXT_SECONDARY)
+                    .debug_selector(|| "agents-connected-means".into()),
+            );
+        let looking = self.found.is_none().then(|| {
+            meta("looking\u{2026}".into(), colour::TEXT_SECONDARY).min_h(px(layout::AGENT_LINE)).flex().items_center()
+        });
         let oyez = self.setup.oyez.display();
         let missing_oyez = (!self.oyez_found).then(|| {
             let why = format!("oyez is not beside oyez ({oyez}): hooks would run nothing. Build it, then connect.");
-            agent_row().child(meta(why, colour::FAILED).debug_selector(|| "oyez-missing".into()))
+            meta(why, colour::FAILED).pt(px(layout::AGENT_GROUP_PAD)).debug_selector(|| "oyez-missing".into())
         });
+        let agents: Vec<Div> = match self.found {
+            Some(_) => {
+                let harnesses = self.rows.iter().map(|row| row.profile.harness);
+                listing::agents(harnesses).iter().map(|agent| self.agent(agent, cx)).collect()
+            }
+            None => Vec::new(),
+        };
         div()
             .flex()
             .flex_col()
-            .child(heading("agents"))
+            .child(intro)
             .children(looking)
             .children(missing_oyez)
-            .children(rows)
-            .children(missing)
+            .children(agents)
             .when(self.found.is_some(), |section| section.child(self.other(cx)))
     }
 }
@@ -1367,16 +1406,22 @@ esac
                 (Harness::Pi, "agent".into())
             ]
         );
-        assert!(cx.debug_bounds("agent-version-claude-0").is_some());
+        // Each agent once, its profiles under it; one not on this Mac said as not found.
+        for agent in ["agent-claude", "agent-pi", "agent-codex"] {
+            assert!(cx.debug_bounds(agent).is_some(), "{agent}");
+        }
+        assert!(cx.debug_bounds("agent-codex-not-found").is_some());
+        // What connecting does, said once, over them all.
+        assert!(cx.debug_bounds("agents-connected-means").is_some());
+        assert!(cx.debug_bounds("agent-show-hooks-1").is_none(), "nothing written, nothing to detail");
 
-        let connect = cx.debug_bounds("agent-action-1").expect("personal Claude's connect");
+        let connect = cx.debug_bounds("agent-switch-1").expect("personal Claude's switch");
         cx.simulate_click(connect.center(), gpui::Modifiers::default());
         assert!(settle(&view, cx, |view| matches!(view.rows()[1].state, Ok(Hooked::Yes))));
         let written = std::fs::read_to_string(home.0.join(".claude-personal/settings.json")).unwrap();
         assert!(written.contains("status working --harness claude"), "{written}");
         assert_eq!(std::fs::read_to_string(home.0.join(".claude/settings.json")).unwrap(), YOURS, "only that one");
-        // Said plainly; the hooks themselves only on asking.
-        assert!(cx.debug_bounds("agent-said-1").is_some(), "a connected row says what it does");
+        // What it wrote only on asking.
         assert!(cx.debug_bounds("agent-hooks-1").is_none());
         let show = cx.debug_bounds("agent-show-hooks-1").expect("show hooks");
         cx.simulate_click(show.center(), gpui::Modifiers::default());
@@ -1385,7 +1430,7 @@ esac
         cx.simulate_click(hide.center(), gpui::Modifiers::default());
         assert!(cx.debug_bounds("agent-hooks-1").is_none());
 
-        let disconnect = cx.debug_bounds("agent-action-1").expect("its disconnect");
+        let disconnect = cx.debug_bounds("agent-switch-1").expect("its switch, to turn it off");
         cx.simulate_click(disconnect.center(), gpui::Modifiers::default());
         assert!(settle(&view, cx, |view| matches!(view.rows()[1].state, Ok(Hooked::No))));
         assert_eq!(
@@ -1393,6 +1438,41 @@ esac
             YOURS,
             "byte for byte"
         );
+    }
+
+    #[gpui::test]
+    fn another_agent_is_one_line_that_opens_how_it_reports(cx: &mut TestAppContext) {
+        let home = TempDir::new();
+        home.write(".claude/settings.json", YOURS);
+        let setup = setup(&home);
+        let (view, cx) = cx.add_window_view(|window, cx| SettingsView::new(setup, window, cx));
+        assert!(settle(&view, cx, |view| !view.rows().is_empty()));
+        assert!(cx.debug_bounds("agent-copy").is_none(), "one quiet line");
+        click(cx, "agents-how");
+        assert!(cx.debug_bounds("agent-copy").is_some(), "the commands, to copy");
+        click(cx, "agents-how");
+        assert!(cx.debug_bounds("agent-copy").is_none());
+    }
+
+    #[gpui::test]
+    fn hooks_of_another_oyez_read_out_of_date_and_reconnect(cx: &mut TestAppContext) {
+        let home = TempDir::new();
+        home.write(".claude-personal/settings.json", YOURS);
+        let setup = setup(&home);
+        let other = home.0.join("old.app/Contents/MacOS/oyez");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, "").unwrap();
+        let profile = Profile { harness: Harness::Claude, folder: home.0.join(".claude-personal") };
+        profile.link(&other, &setup.backups, Some(&home.0.join("bin/claude"))).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| SettingsView::new(setup, window, cx));
+        assert!(settle(&view, cx, |view| !view.rows().is_empty()));
+        assert_eq!(view.read_with(cx, |view, _| view.rows()[0].state.clone()), Ok(Hooked::Stale));
+        assert!(cx.debug_bounds("agent-out-of-date-0").is_some(), "said under its row");
+        click(cx, "agent-reconnect-0");
+        settle(&view, cx, |view| !view.rows()[0].busy);
+        let row = view.read_with(cx, |view, _| view.rows()[0].clone());
+        assert_eq!(row.state, Ok(Hooked::Yes), "this oyez's now: {row:?}");
+        assert!(cx.debug_bounds("agent-out-of-date-0").is_none());
     }
 
     #[gpui::test]
@@ -1404,8 +1484,10 @@ esac
         setup.oyez = home.0.join("nowhere/oyez");
         let (view, cx) = cx.add_window_view(|window, cx| SettingsView::new(setup, window, cx));
         assert!(settle(&view, cx, |view| !view.rows().is_empty()));
-        assert!(cx.debug_bounds("agent-action-0").is_none(), "no connect to hooks that would run nothing");
         assert!(cx.debug_bounds("oyez-missing").is_some());
+        click(cx, "agent-switch-0");
+        assert!(view.read_with(cx, |view, _| !view.rows()[0].busy), "no connect to hooks that would run nothing");
+        assert_eq!(std::fs::read_to_string(home.0.join(".claude/settings.json")).unwrap(), YOURS);
     }
 
     #[gpui::test]
@@ -1417,7 +1499,7 @@ esac
         setup.find = Arc::new(|| vec![Found { harness: Harness::Claude, program: None, version: None }]);
         let (view, cx) = cx.add_window_view(|window, cx| SettingsView::new(setup, window, cx));
         assert!(settle(&view, cx, |view| !view.rows().is_empty()));
-        let connect = cx.debug_bounds("agent-action-0").expect("connect");
+        let connect = cx.debug_bounds("agent-switch-0").expect("its switch");
         cx.simulate_click(connect.center(), gpui::Modifiers::default());
         assert!(settle(&view, cx, |view| !view.rows()[0].busy));
         let row = view.read_with(cx, |view, _| view.rows()[0].clone());
@@ -1433,7 +1515,7 @@ esac
         let setup = setup(&home);
         let (view, cx) = cx.add_window_view(|window, cx| SettingsView::new(setup, window, cx));
         assert!(settle(&view, cx, |view| !view.rows().is_empty()));
-        let connect = cx.debug_bounds("agent-action-0").expect("connect");
+        let connect = cx.debug_bounds("agent-switch-0").expect("its switch");
         cx.simulate_click(connect.center(), gpui::Modifiers::default());
         assert!(settle(&view, cx, |view| view.rows()[0].error.is_some()), "said");
         assert_eq!(std::fs::read_to_string(home.0.join(".claude/settings.json")).unwrap(), "{ broken");
