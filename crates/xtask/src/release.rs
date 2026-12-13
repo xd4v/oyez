@@ -12,8 +12,8 @@ use oyez_core::json::Json;
 use crate::bundle::Signing;
 
 /// The release's bundle identifier, from `oyez.sh`, for good: settings, permissions and the cask
-/// all hang on it.
-pub const IDENTIFIER: &str = "sh.oyez.app";
+/// all hang on it. The app's own, so the two never differ: only a release checks for updates.
+pub const IDENTIFIER: &str = oyez_core::updates::RELEASE_IDENTIFIER;
 /// Apple silicon and Intel, joined into one binary each.
 pub const TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 /// What `xcrun notarytool store-credentials` saved the notarization key as, once.

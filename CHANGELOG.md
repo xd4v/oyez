@@ -5,8 +5,7 @@ what's-new banner says it, and the release's notes start with it. `cargo xtask r
 version whose entry is missing or has none.
 
 ## 0.1.0 · 2026-12-13
-The first oyez
+Oyez, Oyez!
 
-- Your work as tasks on boards, plain markdown in a git vault.
-- Agents work visibly in a task's panes; a dot says, everywhere, whether each is working or waiting on you.
-- Set up with an agent: the first run hands the fiddly part to yours.
+oyez is a native Mac workspace for running coding agents in parallel. Every task gets its own
+terminals, branch and markdown file.
