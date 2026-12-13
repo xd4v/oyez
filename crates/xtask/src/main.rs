@@ -7,7 +7,8 @@
 //! last the site's notes page and signed update feed; `--feed`, those two alone, for a release out;
 //! `--samples`, one of each file this version writes, kept for every later one to read; `--new
 //! [minor|patch]`, the next release's card on the `releases` board (`docs/RELEASING.md`);
-//! `--upgrades`, every past release's `oyez` on what this one writes, and the permissions kept.
+//! `--upgrades`, every past release's `oyez` on what this one writes, and the permissions kept;
+//! `--published`, once it is out, what a user's download and update check get.
 //! `cargo xtask check [--all | --since <ref> | --budgets]`: before a commit, formatting, clippy and the tests
 //! of what changed; `--since <ref>`, what a branch changed since it left `<ref>` too (a task signed
 //! off, all committed); `--all`, before a push, every test and a build (`xtask::check`).
@@ -21,7 +22,7 @@ use std::time::Instant;
 
 use xtask::{bundle, check, mockups, next, release, shot, upgrades};
 
-const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish [--yes] | --feed | --samples | --new [minor | patch] | --upgrades] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
+const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish [--yes] | --feed | --samples | --new [minor | patch] | --upgrades | --published] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
 
 /// The ports the mockups are served on, the first free one taken: one per checkout running it.
 const MOCKUP_PORTS: std::ops::Range<u16> = 4300..4320;
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
         ["release", "--feed"] => return said(feed_only()),
         ["release", "--samples"] => return said(write_samples()),
         ["release", "--upgrades"] => return said(check_upgrades()),
+        ["release", "--published"] => return said(check_published()),
         ["release", "--new"] => return said(new_release(None)),
         ["release", "--new", bump] => return said(new_release(Some(bump))),
         ["mockups"] => return said(serve_mockups()),
@@ -338,6 +340,65 @@ fn check_upgrades() -> Result<(), String> {
                 theirs.trim()
             )
         })
+    })
+}
+
+/// `cargo xtask release --published`: once it is out, what users get is this release. The cask's
+/// download and the latest serve the DMG made (its SHA-256, as Homebrew checks it), and the live
+/// feed verifies with the app's keys and names it, waited for while the site deploys. Nothing
+/// here can take a release back: what fails is said, and is fixed by a patch.
+fn check_published() -> Result<(), String> {
+    let version = env!("CARGO_PKG_VERSION");
+    release::shippable(version)?;
+    let root = root()?;
+    let commit = git(&root, &["rev-parse", "HEAD"])?.trim().to_string();
+    let out = target(&root).join("universal/release");
+    let note = std::fs::read_to_string(out.join(release::MADE)).unwrap_or_default();
+    let made = release::made_from(&note, &commit, version)
+        .ok_or("no DMG made from this commit here: the checks compare what is served with what was made")?;
+    let scratch = out.join("published");
+    let fetched = |url: &str, file: &Path| -> Result<(), String> {
+        let got = Command::new("curl")
+            .args(["--fail", "--silent", "--show-error", "--location", "--max-time", "120", "--output"])
+            .arg(file)
+            .arg(url)
+            .output()
+            .map_err(|e| format!("curl: {e}"))?;
+        got.status
+            .success()
+            .then_some(())
+            .ok_or_else(|| format!("{url}: {}", String::from_utf8_lossy(&got.stderr).trim()))
+    };
+    std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+    for url in release::downloads(version) {
+        step(&format!("{url} serves the DMG made"), &mut || {
+            let file = scratch.join(release::DMG);
+            fetched(&url, &file)?;
+            let served = release::sha256(&file)?;
+            (served == made).then_some(()).ok_or_else(|| format!("it serves {served}, not {made}"))
+        })?;
+    }
+    step(&format!("the live feed names {version}"), &mut || {
+        const TRIES: u32 = 20;
+        let file = scratch.join("latest.txt");
+        let mut last = String::new();
+        for tried in 1..=TRIES {
+            let named = fetched(oyez_core::updates::FEED, &file)
+                .and_then(|()| std::fs::read_to_string(&file).map_err(|e| e.to_string()))
+                .and_then(|feed| {
+                    release::feed_verifies(&feed, &scratch).and_then(|()| release::feed_names(&feed, version))
+                });
+            match named {
+                Ok(()) => return Ok(()),
+                Err(why) if tried < TRIES => {
+                    println!("release: {why}; the site may still be deploying: again in 15s ({tried} of {TRIES})");
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    last = why;
+                }
+                Err(why) => last = why,
+            }
+        }
+        Err(format!("{last}, after {} minutes", TRIES * 15 / 60))
     })
 }
 

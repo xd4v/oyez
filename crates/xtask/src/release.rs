@@ -476,6 +476,23 @@ pub fn sign_with(key: &[u8], line: &str, scratch: &Path) -> Result<String, Strin
     }
 }
 
+/// Where a user's download of `version` comes from: the cask's URL, then the site's latest.
+pub fn downloads(version: &str) -> [String; 2] {
+    [
+        format!("https://github.com/{REPO}/releases/download/v{version}/{DMG}"),
+        format!("https://github.com/{REPO}/releases/latest/download/{DMG}"),
+    ]
+}
+
+/// Whether the live feed names `version`: until the site has deployed, it names the one before.
+/// Its signature is `feed_verifies`'s to check.
+pub fn feed_names(feed: &str, version: &str) -> Result<(), String> {
+    let read = oyez_core::updates::read(feed, |_, _| true)
+        .map_err(|refused| format!("the live feed does not read as the app reads it: {refused:?}"))?;
+    let named = read.version.to_string();
+    (named == version).then_some(()).ok_or_else(|| format!("the live feed names {named}, not {version}"))
+}
+
 /// Whether `feed` reads as the app reads it, its signature checked against the app's own keys.
 pub fn feed_verifies(feed: &str, scratch: &Path) -> Result<(), String> {
     feed_verifies_with(oyez_core::updates::FEED_KEYS, feed, scratch)
@@ -767,5 +784,21 @@ mod tests {
         assert_eq!(made_from(&note, "abc123", "0.2.1"), None);
         assert_eq!(made_from("", "abc123", "0.2.0"), None);
         assert_eq!(made_from("commit abc123\nversion 0.2.0\n", "abc123", "0.2.0"), None, "no sum, no reuse");
+    }
+
+    #[test]
+    fn a_user_s_download_is_the_cask_s_and_the_latest() {
+        let [cask_url, latest] = downloads("0.2.0");
+        assert!(cask("0.2.0", "f00d").contains(&cask_url.replace("v0.2.0", "v#{version}")), "{cask_url}");
+        assert_eq!(latest, "https://github.com/xd4v/oyez/releases/latest/download/oyez.dmg");
+    }
+
+    #[test]
+    fn the_live_feed_names_this_release_once_the_site_has_deployed() {
+        let feed = |version: &str| format!("{}\nAAAA\n", feed_line(version, "Reorder"));
+        assert_eq!(feed_names(&feed("0.2.0"), "0.2.0"), Ok(()));
+        let before = feed_names(&feed("0.1.0"), "0.2.0").unwrap_err();
+        assert!(before.contains("0.1.0") && before.contains("0.2.0"), "{before}");
+        assert!(feed_names("<html>not found</html>", "0.2.0").is_err());
     }
 }
