@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use xtask::{bundle, check, mockups, next, release, shot};
 
-const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish | --feed | --samples | --new [minor | patch]] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
+const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish [--yes] | --feed | --samples | --new [minor | patch]] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
 
 /// The ports the mockups are served on, the first free one taken: one per checkout running it.
 const MOCKUP_PORTS: std::ops::Range<u16> = 4300..4320;
@@ -34,8 +34,9 @@ fn main() -> ExitCode {
         ["check", "--all"] => return said(run_check(true, None)),
         ["check", "--since", base] => return said(run_check(false, Some(base))),
         ["install"] => return said(install()),
-        ["release"] => return said(make_release(false)),
-        ["release", "--publish"] => return said(make_release(true)),
+        ["release"] => return said(make_release(Publish::No)),
+        ["release", "--publish"] => return said(make_release(Publish::Asking)),
+        ["release", "--publish", "--yes"] => return said(make_release(Publish::Told)),
         ["release", "--feed"] => return said(feed_only()),
         ["release", "--samples"] => return said(write_samples()),
         ["release", "--new"] => return said(new_release(None)),
@@ -91,14 +92,25 @@ fn install() -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a release run publishes what it made, and whether it asks first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Publish {
+    No,
+    Asking,
+    /// `--yes`: a hook's, which has no one to ask; moving the card to released was the yes.
+    Told,
+}
+
 /// `cargo xtask release`: what can stop it is checked first (the version and its changelog entry,
 /// the Developer ID, the notarization key; to publish, main as pushed and nothing uncommitted),
 /// then each step said with its time, the first to fail ending it. The DMG is left in
-/// `target/universal/release/`; only `publish` sends it anywhere, and asks first.
-fn make_release(publish: bool) -> Result<(), String> {
+/// `target/universal/release/`, with a note of the commit it was made from: a run from that
+/// commit again (the review made it, the sign-off publishes it) takes it as it is. Only
+/// `publish` sends it anywhere, and asks first unless told.
+fn make_release(publish: Publish) -> Result<(), String> {
     let (root, version, entry) = release_entry()?;
     let commit = git(&root, &["rev-parse", "HEAD"])?.trim().to_string();
-    if publish {
+    if publish != Publish::No {
         main_as_pushed(&root, &commit)?;
         release::identity(&root)?;
         let tag = format!("v{version}");
@@ -112,58 +124,32 @@ fn make_release(publish: bool) -> Result<(), String> {
         gh(&["repo", "view", release::TAP, "--json", "name"])
             .map_err(|why| format!("the tap {} cannot be reached: {why}", release::TAP))?;
     }
-    let found = Command::new("security").args(["find-identity", "-v", "-p", "codesigning"]).output();
-    let found = found.map_err(|e| format!("security: {e}"))?;
-    let identity = release::developer_id(&String::from_utf8_lossy(&found.stdout))?;
-    release::notary_ready()?;
-    println!("release: oyez {version}, \"{}\", signed as {}", entry.headline, identity.name);
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let target = target(&root);
-    let step = |label: &str, work: &mut dyn FnMut() -> Result<(), String>| -> Result<(), String> {
-        println!("release: {label}");
-        let started = Instant::now();
-        work().map_err(|why| format!("{label}: {why}"))?;
-        println!("release: {label}: ok, {:.1}s", started.elapsed().as_secs_f32());
-        Ok(())
-    };
-    for triple in release::TARGETS {
-        step(&format!("build for {triple}"), &mut || {
-            let built = Command::new(&cargo)
-                .current_dir(&root)
-                .args(["build", "--locked", "--release", "-p", "oyez-app", "-p", "oyez-cli", "--target", triple])
-                .status()
-                .map_err(|e| format!("cargo build: {e}"))?;
-            built.success().then_some(()).ok_or_else(|| "cargo build failed".to_string())
-        })?;
-    }
-    let out = target.join("universal/release");
-    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let (app_bin, oyez) = (out.join(bundle::EXECUTABLE), out.join("oyez"));
-    step("join each binary for Apple silicon and Intel", &mut || {
-        for binary in [bundle::EXECUTABLE, "oyez"] {
-            let parts: Vec<PathBuf> =
-                release::TARGETS.iter().map(|triple| target.join(triple).join("release").join(binary)).collect();
-            release::universal(&parts, &out.join(binary))?;
-        }
-        Ok(())
-    })?;
-    let app = out.join(format!("{}.app", bundle::NAME));
-    let signing = bundle::Signing::DeveloperId(&identity.sha1);
-    step("bundle, signed with the Developer ID", &mut || {
-        let icon = root.join("crates/app/icon/AppIcon.icns");
-        let plist = bundle::info_plist(release::IDENTIFIER, version);
-        bundle::make(&app, &[&app_bin, &oyez], &icon, &plist, signing)
-    })?;
-    step("notarize the app (Apple, a few minutes)", &mut || release::notarize(&app))?;
-    step("staple the app", &mut || release::staple(&app))?;
+    let out = target(&root).join("universal/release");
     let dmg = out.join(release::DMG);
-    step("the DMG, signed", &mut || release::disk_image(&app, &dmg, signing))?;
-    step("notarize the DMG (Apple, a few minutes)", &mut || release::notarize(&dmg))?;
-    step("staple the DMG", &mut || release::staple(&dmg))?;
-    step("Gatekeeper's verdict", &mut || release::assess(&app, &dmg))?;
-    let sha256 = release::sha256(&dmg)?;
+    let made = out.join(release::MADE);
+    let reused = std::fs::read_to_string(&made)
+        .ok()
+        .and_then(|note| release::made_from(&note, &commit, version))
+        .filter(|sum| release::sha256(&dmg).is_ok_and(|now| now == *sum));
+    let sha256 = match reused {
+        Some(sum) => {
+            println!("release: oyez {version}, \"{}\", its DMG made from {commit} already", entry.headline);
+            sum
+        }
+        None => {
+            // A note is only beside a DMG made whole: one this run fails to make has none.
+            match std::fs::remove_file(&made) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", made.display())),
+                _ => {}
+            }
+            let sum = build_release(&root, version, &entry)?;
+            std::fs::write(&made, release::made_note(&commit, version, &sum))
+                .map_err(|e| format!("{}: {e}", made.display()))?;
+            sum
+        }
+    };
     println!("made {}\nsha256 {sha256}", dmg.display());
-    if !publish {
+    if publish == Publish::No {
         return Ok(());
     }
     let tag = format!("v{version}");
@@ -173,13 +159,15 @@ fn make_release(publish: bool) -> Result<(), String> {
         release::DMG,
         release::TAP
     );
-    print!("publish? [y/N] ");
-    let _ = std::io::Write::flush(&mut std::io::stdout());
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer).map_err(|e| format!("stdin: {e}"))?;
-    if !answer.trim().eq_ignore_ascii_case("y") {
-        println!("release: not published; the DMG stays in {}", out.display());
-        return Ok(());
+    if publish == Publish::Asking {
+        print!("publish? [y/N] ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).map_err(|e| format!("stdin: {e}"))?;
+        if !answer.trim().eq_ignore_ascii_case("y") {
+            println!("release: not published; the DMG stays in {}", out.display());
+            return Ok(());
+        }
     }
     let notes = out.join("notes.md");
     std::fs::write(&notes, release::notes(&entry, &commit, &sha256))
@@ -249,6 +237,63 @@ fn make_release(publish: bool) -> Result<(), String> {
     // Last: the feed never names a release before its download and its cask are there.
     step("the notes page and the update feed, on the site", &mut || publish_feed(version, &entry, &out))
         .map_err(|why| format!("{why}\nv{version} is published; its feed is not: cargo xtask release --feed"))
+}
+
+/// Builds, signs, notarizes and staples the app and its DMG into `target/universal/release/`,
+/// each step said with its time: the DMG's SHA-256.
+fn build_release(root: &Path, version: &str, entry: &release::Entry) -> Result<String, String> {
+    let found = Command::new("security").args(["find-identity", "-v", "-p", "codesigning"]).output();
+    let found = found.map_err(|e| format!("security: {e}"))?;
+    let identity = release::developer_id(&String::from_utf8_lossy(&found.stdout))?;
+    release::notary_ready()?;
+    println!("release: oyez {version}, \"{}\", signed as {}", entry.headline, identity.name);
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let target = target(root);
+    for triple in release::TARGETS {
+        step(&format!("build for {triple}"), &mut || {
+            let built = Command::new(&cargo)
+                .current_dir(root)
+                .args(["build", "--locked", "--release", "-p", "oyez-app", "-p", "oyez-cli", "--target", triple])
+                .status()
+                .map_err(|e| format!("cargo build: {e}"))?;
+            built.success().then_some(()).ok_or_else(|| "cargo build failed".to_string())
+        })?;
+    }
+    let out = target.join("universal/release");
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let (app_bin, oyez) = (out.join(bundle::EXECUTABLE), out.join("oyez"));
+    step("join each binary for Apple silicon and Intel", &mut || {
+        for binary in [bundle::EXECUTABLE, "oyez"] {
+            let parts: Vec<PathBuf> =
+                release::TARGETS.iter().map(|triple| target.join(triple).join("release").join(binary)).collect();
+            release::universal(&parts, &out.join(binary))?;
+        }
+        Ok(())
+    })?;
+    let app = out.join(format!("{}.app", bundle::NAME));
+    let signing = bundle::Signing::DeveloperId(&identity.sha1);
+    step("bundle, signed with the Developer ID", &mut || {
+        let icon = root.join("crates/app/icon/AppIcon.icns");
+        let plist = bundle::info_plist(release::IDENTIFIER, version);
+        bundle::make(&app, &[&app_bin, &oyez], &icon, &plist, signing)
+    })?;
+    step("notarize the app (Apple, a few minutes)", &mut || release::notarize(&app))?;
+    step("staple the app", &mut || release::staple(&app))?;
+    let dmg = out.join(release::DMG);
+    step("the DMG, signed", &mut || release::disk_image(&app, &dmg, signing))?;
+    step("notarize the DMG (Apple, a few minutes)", &mut || release::notarize(&dmg))?;
+    step("staple the DMG", &mut || release::staple(&dmg))?;
+    step("Gatekeeper's verdict", &mut || release::assess(&app, &dmg))?;
+    release::sha256(&dmg)
+}
+
+/// One step of a release, said as it starts and with its time as it ends; its failure names it.
+fn step(label: &str, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+    println!("release: {label}");
+    let started = Instant::now();
+    work().map_err(|why| format!("{label}: {why}"))?;
+    println!("release: {label}: ok, {:.1}s", started.elapsed().as_secs_f32());
+    Ok(())
 }
 
 /// `cargo xtask release --samples`: this version's samples, in `crates/core/tests/from/<version>/`.

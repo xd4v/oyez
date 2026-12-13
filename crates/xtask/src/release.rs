@@ -94,6 +94,22 @@ pub fn write_samples(root: &Path, version: &str) -> Result<PathBuf, String> {
     made.map(|()| folder)
 }
 
+/// The note beside a DMG made whole (every step passed), in its folder.
+pub const MADE: &str = "made.txt";
+
+/// What the note says of the DMG: the commit and version it was made from, and its SHA-256.
+pub fn made_note(commit: &str, version: &str, sha256: &str) -> String {
+    format!("commit {commit}\nversion {version}\nsha256 {sha256}\n")
+}
+
+/// The DMG's SHA-256, if `note` says it was made from `commit` as `version`: one the review made
+/// is published as it is, never made and notarized again.
+pub fn made_from(note: &str, commit: &str, version: &str) -> Option<String> {
+    let said = |key: &str| note.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(' '));
+    let sha256 = said("sha256").filter(|sum| !sum.is_empty())?;
+    (said("commit") == Some(commit) && said("version") == Some(version)).then(|| sha256.to_string())
+}
+
 /// What notarization said of a submission it did not accept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
@@ -741,5 +757,15 @@ mod tests {
         }
         assert!(!cask.contains("auto_updates"), "brew outdated and brew upgrade see oyez");
         assert!(!cask.contains("quit"), "Homebrew never quits oyez and its agents");
+    }
+
+    #[test]
+    fn a_dmg_made_from_this_commit_and_version_is_reused() {
+        let note = made_note("abc123", "0.2.0", "f00d");
+        assert_eq!(made_from(&note, "abc123", "0.2.0").as_deref(), Some("f00d"));
+        assert_eq!(made_from(&note, "def456", "0.2.0"), None, "main moved on: made again");
+        assert_eq!(made_from(&note, "abc123", "0.2.1"), None);
+        assert_eq!(made_from("", "abc123", "0.2.0"), None);
+        assert_eq!(made_from("commit abc123\nversion 0.2.0\n", "abc123", "0.2.0"), None, "no sum, no reuse");
     }
 }
