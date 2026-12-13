@@ -258,7 +258,7 @@ impl Request {
                 caller: pane("caller").ok(),
                 pane: pane("pane").ok(),
                 command: text("command")?.to_string(),
-                name: json.get("name").and_then(Json::as_str).map(String::from),
+                name: json.get("name").and_then(Json::as_str).map(crate::words::shown),
                 now: json.get("now") == Some(&Json::Bool(true)),
             }),
             "wait_for_exit" => Ok(Request::WaitForExit {
@@ -280,7 +280,7 @@ impl Request {
                 caller: pane("caller").ok(),
                 down: json.get("down") == Some(&Json::Bool(true)),
                 cwd: json.get("cwd").and_then(Json::as_str).map(String::from),
-                name: json.get("name").and_then(Json::as_str).map(String::from),
+                name: json.get("name").and_then(Json::as_str).map(crate::words::shown),
             }),
             "close_pane" => Ok(Request::ClosePane { task: task()?, caller: pane("caller").ok(), pane: pane("pane")? }),
             "open_space" => Ok(Request::OpenSpace { task: task()? }),
@@ -300,13 +300,15 @@ impl Request {
                 let report = Report::parse(word)
                     .ok_or_else(|| malformed(&format!("`{word}` is not a state: working, waiting or done")))?;
                 let said = |key: &str| json.get(key).and_then(Json::as_str).map(String::from);
+                // What is shown, made safe to show; what is typed (a session, how to resume) as said.
+                let shown = |key: &str| said(key).as_deref().map(crate::words::shown);
                 let detail = Detail {
-                    harness: said("harness"),
+                    harness: shown("harness"),
                     session: said("session"),
                     resume: said("resume"),
-                    message: said("message"),
-                    command: said("command"),
-                    ended: said("ended"),
+                    message: shown("message"),
+                    command: shown("command"),
+                    ended: shown("ended"),
                     exit: json.get("exit").and_then(Json::as_i64).and_then(|exit| i32::try_from(exit).ok()),
                     duration_ms: json.get("duration_ms").and_then(Json::as_i64).and_then(|ms| u64::try_from(ms).ok()),
                     turn: json.get("turn") == Some(&Json::Bool(true)),
@@ -607,6 +609,42 @@ mod tests {
         let bare = Request::Status { task, pane: PaneId(3), report: Report::Done, detail: Detail::default() };
         assert!(!bare.to_line().contains("harness"), "nothing said, nothing written: {}", bare.to_line());
         assert!(!bare.to_line().contains("turn"), "not a turn's start, not written: {}", bare.to_line());
+    }
+
+    #[test]
+    fn words_from_outside_reach_the_screen_without_controls_or_direction_marks() {
+        let task = TaskId::parse("fix-auth").unwrap();
+        // A banner that reads as oyez's own once its order is turned around and its line broken.
+        let forged = "fine\u{202e}ti sdeen zeyo\n\u{1b}[2Joyez: update now".to_string();
+        let detail = Detail {
+            harness: Some("claude\u{2067}x".into()),
+            message: Some(forged),
+            command: Some("ls\r\tx\u{200f}".into()),
+            ended: Some("ls\r\tx\u{200f}".into()),
+            resume: Some("claude --resume {session}".into()),
+            ..Detail::default()
+        };
+        let status = Request::Status { task: task.clone(), pane: PaneId(3), report: Report::NeedsYou, detail };
+        let Ok(Request::Status { detail, .. }) = Request::from_line(&status.to_line()) else { panic!() };
+        assert_eq!(detail.harness.as_deref(), Some("claudex"));
+        assert_eq!(detail.message.as_deref(), Some("fineti sdeen zeyo  [2Joyez: update now"));
+        assert_eq!(detail.command.as_deref(), Some("ls  x"));
+        assert_eq!(detail.ended, detail.command, "an end still finds its command");
+        assert_eq!(detail.resume.as_deref(), Some("claude --resume {session}"), "what is typed is never rewritten");
+
+        let named = |name: &str| Request::Run {
+            task: task.clone(),
+            caller: None,
+            pane: None,
+            command: "ls".into(),
+            name: Some(name.into()),
+            now: false,
+        };
+        let Ok(Request::Run { name, .. }) = Request::from_line(&named("tests\u{202e}\n").to_line()) else { panic!() };
+        assert_eq!(name.as_deref(), Some("tests "));
+        let open = Request::OpenPane { task, caller: None, down: false, cwd: None, name: Some("a\u{2066}b".into()) };
+        let Ok(Request::OpenPane { name, .. }) = Request::from_line(&open.to_line()) else { panic!() };
+        assert_eq!(name.as_deref(), Some("ab"));
     }
 
     #[test]

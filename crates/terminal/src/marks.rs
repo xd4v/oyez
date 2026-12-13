@@ -158,7 +158,7 @@ fn parse(payload: &[u8], cut: bool) -> Option<Mark> {
         b"C" => {
             let line = fields
                 .find_map(|field| field.strip_prefix(b"cmdline_url="))
-                .map(|url| String::from_utf8_lossy(&percent_decode(url)).into_owned());
+                .map(|url| oyez_core::words::shown(&String::from_utf8_lossy(&percent_decode(url))));
             Some(Mark::CommandStart { line, truncated: cut })
         }
         b"D" if !cut => {
@@ -373,6 +373,13 @@ mod tests {
         let Mark::CommandStart { line: Some(kept), truncated: true } = &found[0] else { panic!("{found:?}") };
         assert!(kept.len() < MAX_MARK && kept.len() > MAX_MARK / 2);
         assert_eq!(found[1], Mark::PromptStart { ours: false });
+    }
+
+    #[test]
+    fn a_printed_command_line_shows_without_controls_or_direction_marks() {
+        // Escaped, as a mark's line is: a line break, an escape and a right-to-left override.
+        let found = marks(&[b"\x1b]133;C;cmdline_url=make%0A%1B[2J%E2%80%AEoyez\x07"]);
+        assert_eq!(found, [Mark::CommandStart { line: Some("make  [2Joyez".into()), truncated: false }]);
     }
 
     #[test]
