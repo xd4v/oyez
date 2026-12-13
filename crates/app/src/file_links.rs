@@ -253,7 +253,10 @@ impl EditorLinks {
     ) -> EditorLinks {
         let (found, opened) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(false)));
         let (folders, tasks) = (Rc::new(RefCell::new(folders)), Rc::new(RefCell::new(None)));
-        let provider = Linked { folders: folders.clone(), tasks: tasks.clone(), found: found.clone() };
+        let id = editor.entity_id();
+        let provider = Linked { folders: folders.clone(), tasks: tasks.clone(), found: found.clone(), editor: id };
+        // Gone, what it said its window's pointer is on goes with it (`oyez-link-address`).
+        cx.observe_release(editor, move |_, cx| crate::pointed::forget(id, cx)).detach();
         let (said, kept) = (opened.clone(), found.clone());
         editor.update(cx, |editor, _| {
             let lsp = editor.lsp_mut();
@@ -314,6 +317,16 @@ impl EditorLinks {
     }
 }
 
+/// The pointer left the text of `editor`: no link of its is under it any more, for its window's
+/// status bar (`oyez-link-address`). The editor asks nothing then.
+pub fn left(editor: gpui::EntityId) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    move |inside, window, cx| {
+        if !inside {
+            crate::pointed::point(window.window_handle().window_id(), editor, None, cx);
+        }
+    }
+}
+
 /// ⌘ pressed or let go with the pointer still: the editor looks again at what is under it, as it
 /// does when the pointer moves (its go-to-definition asks only then).
 pub fn command_changed(event: &gpui::ModifiersChangedEvent, window: &mut Window, cx: &mut App) {
@@ -330,11 +343,13 @@ fn with_tasks(folders: &Folders, scope: Option<&TaskScope>, cx: &App) -> Folders
     Folders { tasks: scope.map(|scope| scope.tasks(cx)), ..folders.clone() }
 }
 
-/// The editor's definitions are the link under the pointer, what it opens kept for its ⌘-press.
+/// The editor's definitions are the link under the pointer, what it opens kept for its ⌘-press
+/// and told to its window's status bar.
 struct Linked {
     folders: Rc<RefCell<Folders>>,
     tasks: Rc<RefCell<Option<TaskScope>>>,
     found: Rc<RefCell<Option<Opens>>>,
+    editor: gpui::EntityId,
 }
 
 impl DefinitionProvider for Linked {
@@ -342,9 +357,10 @@ impl DefinitionProvider for Linked {
         &self,
         text: &Rope,
         offset: usize,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Task<gpui::Result<Vec<lsp_types::LocationLink>>> {
+        let (ticket, editor) = (crate::pointed::looking(window.window_handle().window_id(), cx), self.editor);
         let position = text.offset_to_position(offset);
         let line = text.slice_line(position.line as usize).to_string();
         let index = position.character as usize;
@@ -352,10 +368,12 @@ impl DefinitionProvider for Linked {
         // The disk, off the UI thread.
         let finding = cx.background_executor().spawn(async move { found(line.trim_end(), index, &folders) });
         let kept = self.found.clone();
-        cx.spawn(async move |_| {
+        cx.spawn(async move |cx| {
             let found = finding.await;
             let link = found.as_ref().map(|(chars, _)| location(position.line, chars));
-            kept.replace(found.map(|(_, opens)| opens));
+            let opens = found.map(|(_, opens)| opens);
+            cx.update(|cx| crate::pointed::point_after(ticket, editor, opens.clone(), cx));
+            kept.replace(opens);
             Ok(link.into_iter().collect())
         })
     }

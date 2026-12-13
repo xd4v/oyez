@@ -17,18 +17,52 @@ struct Pointed(HashMap<WindowId, (EntityId, Opens)>);
 
 impl Global for Pointed {}
 
-/// `view`, in `window`, is on a link that opens `opens`, or on none. Nothing is told when nothing
-/// changed, and a view saying it is on none leaves what another said since.
+/// How many times each window's pointer was said to be somewhere: a look's ticket is its turn.
+/// Apart from `Pointed`, so counting draws nothing.
+#[derive(Default)]
+struct Turns(HashMap<WindowId, u64>);
+
+impl Global for Turns {}
+
+/// The pointer, on `view` in `window`, is on a link that opens `opens`, or on none: the pointer is
+/// on one view at a time, so the last to say is right. Nothing is told when nothing changed.
 pub fn point(window: WindowId, view: EntityId, opens: Option<Opens>, cx: &mut App) {
+    *cx.default_global::<Turns>().0.entry(window).or_default() += 1;
     let now = cx.try_global::<Pointed>().and_then(|pointed| pointed.0.get(&window));
     match opens {
         Some(opens) if now != Some(&(view, opens.clone())) => {
             cx.default_global::<Pointed>().0.insert(window, (view, opens));
         }
-        None if now.is_some_and(|(by, _)| *by == view) => {
+        None if now.is_some() => {
             cx.global_mut::<Pointed>().0.remove(&window);
         }
         _ => {}
+    }
+}
+
+/// Where a look that takes a while (the disk asked) is told, if the pointer stays.
+#[derive(Clone, Copy, Debug)]
+pub struct Ticket {
+    window: WindowId,
+    turn: u64,
+}
+
+/// A view in `window` is looking at what the pointer is on, what it finds told with the ticket.
+/// What was said stays meanwhile: a look within a link changes nothing on screen.
+pub fn looking(window: WindowId, cx: &mut App) -> Ticket {
+    let turns = cx.default_global::<Turns>().0.entry(window).or_default();
+    *turns += 1;
+    Ticket { window, turn: *turns }
+}
+
+fn turn(window: WindowId, cx: &App) -> u64 {
+    cx.try_global::<Turns>().and_then(|turns| turns.0.get(&window).copied()).unwrap_or_default()
+}
+
+/// What `ticket`'s look found, told unless the window's pointer was said to be elsewhere since.
+pub fn point_after(ticket: Ticket, view: EntityId, opens: Option<Opens>, cx: &mut App) {
+    if turn(ticket.window, cx) == ticket.turn {
+        point(ticket.window, view, opens, cx);
     }
 }
 
@@ -108,15 +142,36 @@ mod tests {
             point(one, views[0], url("https://a.example"), cx);
             assert_eq!(pointed(one, cx), url("https://a.example"));
             assert_eq!(pointed(two, cx), None, "its own window's only");
-            // The pointer went to another view, which found a link before the first let go.
+            // The pointer is on one view at a time: the last to say is right, a link or none.
             point(one, views[1], url("https://b.example"), cx);
+            assert_eq!(pointed(one, cx), url("https://b.example"));
             point(one, views[0], None, cx);
-            assert_eq!(pointed(one, cx), url("https://b.example"), "not the first view's to take back");
-            point(one, views[1], None, cx);
-            assert_eq!(pointed(one, cx), None);
+            assert_eq!(pointed(one, cx), None, "the pointer went to the first view, on no link");
             point(two, views[0], url("https://c.example"), cx);
             forget(views[0], cx);
             assert_eq!(pointed(two, cx), None, "gone with its view");
+        });
+    }
+
+    #[gpui::test]
+    fn a_look_that_took_a_while_is_told_only_if_the_pointer_stayed(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let view = cx.update(|cx| cx.new(|_| ()).entity_id());
+        let url = |to: &str| Some(Opens::Url(to.into()));
+        cx.update(|cx| {
+            point(window, view, url("https://before.example"), cx);
+            let ticket = looking(window, cx);
+            assert_eq!(pointed(window, cx), url("https://before.example"), "kept while the disk is asked: no flicker");
+            point_after(ticket, view, url("https://a.example"), cx);
+            assert_eq!(pointed(window, cx), url("https://a.example"));
+            let late = looking(window, cx);
+            point(window, view, url("https://b.example"), cx);
+            point_after(late, view, url("https://a.example"), cx);
+            assert_eq!(pointed(window, cx), url("https://b.example"), "the pointer moved on meanwhile");
+            let (first, second) = (looking(window, cx), looking(window, cx));
+            point_after(second, view, url("https://second.example"), cx);
+            point_after(first, view, url("https://first.example"), cx);
+            assert_eq!(pointed(window, cx), url("https://second.example"), "a newer look's answer stands");
         });
     }
 

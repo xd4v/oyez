@@ -951,7 +951,8 @@ impl TerminalView {
         self.link.command = held;
         if held {
             self.look_for_link(false, cx);
-        } else {
+        } else if self.link.at.is_some() {
+            // Only the pane the pointer is on speaks for it: another may be on a link.
             self.show_link(None, cx);
         }
     }
@@ -959,13 +960,13 @@ impl TerminalView {
     /// The link under the pointer is `found`, or none: underlined, and its window told where it
     /// goes (`oyez-link-address`).
     fn show_link(&mut self, found: Option<(Spans, Opens)>, cx: &mut Context<Self>) {
-        if self.link.found == found {
-            return;
-        }
+        // Told even when unchanged here: the pointer may have come from another view's link.
         let opens = found.as_ref().map(|(_, opens)| opens.clone());
-        self.link.found = found;
         crate::pointed::point(self.window, cx.entity_id(), opens, cx);
-        cx.notify();
+        if self.link.found != found {
+            self.link.found = found;
+            cx.notify();
+        }
     }
 
     /// Asks what the pointer is over, unless the link shown already covers it (or `again`, when
