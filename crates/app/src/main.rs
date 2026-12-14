@@ -122,6 +122,7 @@ fn command_action(command: keymap::Command) -> Box<dyn gpui::Action> {
         ResizeRight => Box::new(space_view::ResizeRight),
         EvenOut => Box::new(space_view::EvenOut),
         RenameTab => Box::new(space_view::RenameTab),
+        CopyAddress => Box::new(space_view::CopyAddress),
         TextBigger => Box::new(space_view::TextBigger),
         TextSmaller => Box::new(space_view::TextSmaller),
         TextReset => Box::new(space_view::TextReset),

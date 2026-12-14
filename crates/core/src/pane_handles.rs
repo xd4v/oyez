@@ -105,9 +105,15 @@ fn mix(seed: u64) -> u64 {
 /// there are, or saying another task's are not reached.
 pub fn find(named: &str, task: &TaskId, handles: &BTreeMap<PaneId, String>) -> Result<PaneId, String> {
     let named = named.trim().to_lowercase();
-    let mut parts = named.rsplit('/');
-    let handle = parts.next().unwrap_or_default();
-    if let Some(other) = parts.next().filter(|other| *other != task.as_str()) {
+    let (written, handle) =
+        named.rsplit_once('/').map_or((None, named.as_str()), |(task, handle)| (Some(task), handle));
+    // Its task as written: whole, its board before it, or without the board its id carries.
+    let id = task.as_str().to_lowercase();
+    let ours = |written: &str| {
+        let id = id.as_str();
+        written == id || written.ends_with(&format!("/{id}")) || id.ends_with(&format!("/{written}"))
+    };
+    if let Some(other) = written.filter(|written| !ours(written)) {
         return Err(format!("{named} is a pane of task {other}: an agent reaches only its own task's panes"));
     }
     let found = handles.iter().find(|(_, given)| given.as_str() == handle).map(|(pane, _)| *pane);
@@ -186,6 +192,11 @@ mod tests {
         assert!(unknown.contains("no pane rizu") && unknown.contains("tamo, fabu"), "{unknown}");
         let other = find("drag-cards/fabu", &task, &handles).unwrap_err();
         assert!(other.contains("drag-cards") && other.contains("only"), "{other}");
+        // An id on several boards is written with its board (`infra/readme`), and read so.
+        let qualified = TaskId::parse("infra/README").unwrap();
+        assert_eq!(find("infra/readme/fabu", &qualified, &handles), Ok(PaneId(3)));
+        assert_eq!(find("readme/fabu", &qualified, &handles), Ok(PaneId(3)), "its board left out");
+        assert!(find("docs/readme/fabu", &qualified, &handles).is_err(), "another board's");
     }
 
     #[test]

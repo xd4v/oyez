@@ -32,6 +32,7 @@ use crate::palette::{Choice, Mode, Palette, PaletteEvent};
 use crate::quit_sheet::{QuitChoice, QuitSheet};
 use crate::reader::ReaderView;
 use crate::remove_vault::{RemoveChoice, RemoveVaultSheet};
+use crate::space_view::AddressCopied;
 use crate::space_view::{CloseTab, Rang, Save, SpaceView, Store};
 use crate::terminal_view::NotPasted;
 use crate::theme::layout;
@@ -2312,6 +2313,10 @@ impl Workspace {
                 workspace._subscriptions.push(cx.subscribe(&space, |workspace, _, failed: &NotPasted, cx| {
                     workspace.note =
                         Some(Note::Done { said: "image not pasted".into(), failed: Some(failed.0.clone()) });
+                    cx.notify();
+                }));
+                workspace._subscriptions.push(cx.subscribe(&space, |workspace, _, copied: &AddressCopied, cx| {
+                    workspace.note = Some(Note::Done { said: format!("copied {}", copied.0), failed: None });
                     cx.notify();
                 }));
                 let rung = task.clone();
@@ -5721,6 +5726,17 @@ mod tests {
             _ => None,
         });
         assert!(failed.is_some_and(|why| why.contains("already")));
+    }
+
+    #[gpui::test]
+    fn what_command_l_copied_is_said_in_the_status_bar(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(FILES);
+        let (workspace, cx) = workspace(cx, &vault, Some(Location::Space(task("drag-cards"))));
+        let space = workspace.read_with(cx, |w, _| w.space(&task("drag-cards")).cloned()).expect("started");
+        space.update(cx, |_, cx| cx.emit(AddressCopied("drag-cards/fabu".into())));
+        settle(cx);
+        let said = Note::Done { said: "copied drag-cards/fabu".into(), failed: None };
+        assert_eq!(workspace.read_with(cx, |w, _| w.note().cloned()), Some(said));
     }
 
     #[gpui::test]

@@ -56,6 +56,7 @@ actions!(
         ResizeRight,
         EvenOut,
         RenameTab,
+        CopyAddress,
         TextBigger,
         TextSmaller,
         TextReset,
@@ -358,6 +359,11 @@ pub struct Rang;
 impl gpui::EventEmitter<Rang> for SpaceView {}
 
 impl gpui::EventEmitter<NotPasted> for SpaceView {}
+
+/// ⌘L copied what the focused tab is: a terminal's address, a file's path. The status bar says it.
+pub struct AddressCopied(pub String);
+
+impl gpui::EventEmitter<AddressCopied> for SpaceView {}
 
 /// A task's id ⌘-clicked in one of its panes: the window goes to that task's space.
 impl gpui::EventEmitter<OpenTask> for SpaceView {}
@@ -1970,6 +1976,25 @@ impl SpaceView {
         cx.notify();
     }
 
+    /// ⌘L: what the focused tab is, to paste anywhere (`oyez-pane-names`): a terminal's address,
+    /// its task's id then its handle (`fix-auth/fabu`), a file's whole path; nothing for a diff or
+    /// a hook's output, whose ⌘L sends to the agent.
+    fn copy_address(&mut self, _: &CopyAddress, _: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.layout.focused();
+        let copied = match (self.layout.handle(tab), self.files.get(&tab)) {
+            (Some(handle), _) => Some(match &self.task {
+                Some(task) => format!("{task}/{handle}"),
+                None => handle.to_string(),
+            }),
+            (None, Some(FilePane::Task(view))) => Some(view.read(cx).path().to_string_lossy().into_owned()),
+            (None, Some(FilePane::Reader(view))) => Some(view.read(cx).path().to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let Some(copied) = copied else { return };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
+        cx.emit(AddressCopied(copied));
+    }
+
     fn rename_tab(&mut self, _: &RenameTab, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(terminal) = self.focused_terminal().cloned() {
             terminal.update(cx, |terminal, cx| terminal.start_rename(window, cx));
@@ -2508,6 +2533,7 @@ impl Render for SpaceView {
             .on_action(cx.listener(|space, _: &ResizeDown, _, cx| space.nudge(Direction::Down, cx)))
             .on_action(cx.listener(Self::even_out))
             .on_action(cx.listener(Self::rename_tab))
+            .on_action(cx.listener(Self::copy_address))
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::reopen_tab))
             .on_action(cx.listener(Self::choose_file))
@@ -3474,6 +3500,35 @@ mod tests {
         let given = space.read_with(cx, |space, _| space.layout.handle(tab).unwrap().to_string());
         assert_eq!(face.handle.as_deref(), Some(given.as_str()));
         assert_eq!(face.label.as_ref(), "", "a shell at its prompt: its handle alone");
+    }
+
+    #[gpui::test]
+    fn command_l_copies_a_terminal_s_address_and_a_file_s_path_and_says_so(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+        let (space, cx) = saved_space(cx, &vault.0, &vault.0);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let said = heard.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&space, move |_, copied: &AddressCopied, _| said.borrow_mut().push(copied.0.clone())).detach()
+        });
+        let handle = space.read_with(cx, |space, _| space.layout.handle(space.layout.focused()).unwrap().to_string());
+        cx.simulate_keystrokes("cmd-l");
+        settle(cx);
+        let clipboard = |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(clipboard(cx), Some(format!("fix-auth/{handle}")), "pasted anywhere, it names one pane");
+        // The task file, beside it in a fresh space: its whole path.
+        let file = space.read_with(cx, |space, cx| space.task_file().map(|view| view.read(cx).path().to_path_buf()));
+        let file = file.expect("the task file shown");
+        let focus = space.read_with(cx, |space, _| space.file_pane(false)).unwrap();
+        space.update_in(cx, |space, window, cx| {
+            space.layout.focus(focus);
+            space.focus_pane(window, cx);
+        });
+        settle(cx);
+        cx.simulate_keystrokes("cmd-l");
+        settle(cx);
+        assert_eq!(clipboard(cx), Some(file.to_string_lossy().into_owned()));
+        assert_eq!(*heard.borrow(), [format!("fix-auth/{handle}"), file.to_string_lossy().into_owned()]);
     }
 
     #[gpui::test]
