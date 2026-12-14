@@ -187,12 +187,10 @@ fn a_real_release_is_downloaded_checked_and_put_in_place() {
     let dir = TempDir::new();
     let app = dir.0.join("Applications").join(APP);
     fs::create_dir_all(app.join("Contents")).unwrap();
-    let dmg = oyez_core::updates::Dmg {
-        url: "https://github.com/xd4v/oyez/releases/download/v0.1.1/oyez.dmg".into(),
-        sha256: "b4859a3fe09f1faac56a6c9f8aa77a56362166f141a4a04ad34d6c8b8649feb5".into(),
-    };
-    let updated = oyez_core::install::update(&dmg, version("0.1.1"), &app, &dir.0.join("cache"), "0.1.1");
+    let (release, sum) = oyez_core::updates::TRY_WITH;
+    let dmg = oyez_core::updates::Dmg::of(release, sum);
+    let updated = oyez_core::install::update(&dmg, version(release), &app, &dir.0.join("cache"), release);
     assert_eq!(updated, Ok(()));
-    assert_eq!(version_of(&app), Some(version("0.1.1")));
-    assert!(!dir.0.join("cache/oyez-0.1.1.dmg").exists(), "the download goes");
+    assert_eq!(version_of(&app), Some(version(release)));
+    assert!(!dir.0.join(format!("cache/oyez-{release}.dmg")).exists(), "the download goes");
 }

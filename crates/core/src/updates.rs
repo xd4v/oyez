@@ -72,6 +72,17 @@ pub struct Dmg {
 /// Where every DMG the feed names must be: the releases of oyez's own repository on GitHub.
 pub const DOWNLOADS: &str = "https://github.com/xd4v/oyez/releases/download/";
 
+/// A release out and its DMG's SHA-256, as GitHub serves it: what a development build and a test
+/// try an update against, end to end (v0.1.1).
+pub const TRY_WITH: (&str, &str) = ("0.1.1", "b4859a3fe09f1faac56a6c9f8aa77a56362166f141a4a04ad34d6c8b8649feb5");
+
+impl Dmg {
+    /// The DMG of the release `version`, on GitHub, with its `sha256`.
+    pub fn of(version: &str, sha256: &str) -> Dmg {
+        Dmg { url: format!("{DOWNLOADS}v{version}/oyez.dmg"), sha256: sha256.into() }
+    }
+}
+
 /// A release before the latest, as the feed lists it: its notes are its version's page under
 /// `NOTES`.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -209,7 +209,7 @@ pub fn start(cx: &mut App) {
         let running = Version::parse(RUNNING).unwrap_or(Version { major: 0, minor: 0, patch: 0 });
         set_line(Some(Line::Out(pretend(running, &how))), cx);
     }
-    let looking = cx.background_executor().spawn(async { core::installed(|path| path.exists()) });
+    let looking = cx.background_executor().spawn(async { came_here() });
     cx.spawn(async move |cx| {
         let came = looking.await;
         cx.update(|cx| cx.global_mut::<State>().came = Some(came));
@@ -234,10 +234,35 @@ pub fn start(cx: &mut App) {
     .detach();
 }
 
+/// How this copy came, looked at on disk (off the UI thread).
+fn came_here() -> Installed {
+    // A development build can update as a download without Homebrew would, to try it.
+    let asked = std::env::var("OYEZ_UPDATE_AS").ok().filter(|_| cfg!(debug_assertions));
+    came_as(core::installed(|path| path.exists()), asked.as_deref())
+}
+
+/// How a copy came, as a development build run with `OYEZ_UPDATE_AS=itself` takes it: a download
+/// on a Mac without Homebrew, so oyez puts the release in place itself, wherever it runs.
+fn came_as(found: Installed, asked: Option<&str>) -> Installed {
+    match asked {
+        Some("itself") => Installed::Download { brew: None },
+        _ => found,
+    }
+}
+
 /// A release out, for a development build run with `OYEZ_SHOW_UPDATE` (David, 13 December 2026:
 /// the card seen before any feed is newer): `1`, the two releases `oyez-update-hover` draws;
-/// `many`, the feed's twenty earlier ones and older beyond.
+/// `many`, the feed's twenty earlier ones and older beyond; `real`, a release out with its DMG
+/// (`TRY_WITH`), to update to for real (David, 14 December 2026: "I'd like to try it first").
 fn pretend(running: Version, how: &str) -> Release {
+    if how == "real" {
+        let (version, sha256) = core::TRY_WITH;
+        let version = Version::parse(version).unwrap_or(running);
+        let notes = format!("{}{version}", core::NOTES);
+        let headline = "The release out, to update to for real".into();
+        let dmg = Some(core::Dmg::of(&version.to_string(), sha256));
+        return Release { version, headline, notes, earlier: vec![], dmg };
+    }
     let minor = |ahead: u32| Version { minor: running.minor + ahead, patch: 0, ..running };
     let (latest, earlier) = match how {
         "many" => {
@@ -347,7 +372,7 @@ fn update(release: &Release, cx: &mut App) {
             How::Itself(dmg) => itself(&dmg, to),
         };
         // A download Homebrew took is Homebrew's from now on: Settings says so.
-        (updated.map(|()| on_disk()), core::installed(|path| path.exists()))
+        (updated.map(|()| on_disk()), came_here())
     });
     cx.spawn(async move |cx| {
         let (updated, came): (Result<Option<Version>, String>, Installed) = updating.await;
@@ -753,6 +778,25 @@ mod tests {
         let many = core::brings(running, &pretend(running, "many"));
         assert_eq!(many.rows.len(), core::EARLIER + 1);
         assert!(many.more, "ends with the earlier releases");
+    }
+
+    #[test]
+    fn a_development_build_can_announce_the_real_release_its_dmg_named() {
+        let real = pretend(Version::parse("0.1.1").unwrap(), "real");
+        assert_eq!(real.version.to_string(), "0.1.1", "the release out, whatever runs");
+        let dmg = real.dmg.expect("its DMG, to put in place");
+        assert_eq!(dmg.url, "https://github.com/xd4v/oyez/releases/download/v0.1.1/oyez.dmg");
+        assert_eq!(dmg.sha256, "b4859a3fe09f1faac56a6c9f8aa77a56362166f141a4a04ad34d6c8b8649feb5");
+    }
+
+    #[test]
+    fn a_development_build_can_update_as_a_download_without_homebrew() {
+        let brew = Installed::Download { brew: Some("/opt/homebrew/bin/brew") };
+        assert_eq!(came_as(brew, Some("itself")), Installed::Download { brew: None });
+        let cask = Installed::Homebrew { brew: "/opt/homebrew/bin/brew" };
+        assert_eq!(came_as(cask, Some("itself")), Installed::Download { brew: None });
+        assert_eq!(came_as(brew, None), brew, "as found");
+        assert_eq!(came_as(brew, Some("other")), brew);
     }
 
     #[test]
