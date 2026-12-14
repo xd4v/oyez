@@ -4,6 +4,16 @@ Each version's entry opens with its headline, what a user would feel, at most 14
 the what's-new banner and the update card say it, and the release's notes start with it. `cargo xtask release` refuses a
 version whose entry is missing or has none.
 
+## 0.2.0 · 2026-12-14
+Update oyez in one click, nothing to download or drag. And ask an agent to start a task.
+
+- Clicking *update* updates oyez, never a browser, never a DMG to drag. With Homebrew on your Mac it goes through Homebrew; a copy you downloaded moves to Homebrew the first time.
+- Without Homebrew, oyez updates itself: it downloads the release, checks its checksum, Apple's signature and Gatekeeper, then puts it in place. If anything is off, nothing changes and the status bar says why, with *download*.
+- Then `oyez 0.3 installed · restart` opens the new version in one click. With agents working, it asks first.
+- Settings › General says how your copy updates.
+- Ask an agent to create a task and start it: its space opens behind the window, its copies are set up, then the same agent, in the same profile, starts there and reads its task. Your agent asks you before each one; Settings › Agents › Agents open panes turns it off.
+- From 0.1.x, this update still opens GitHub once: it is the last DMG you drag.
+
 ## 0.1.1 · 2026-12-14
 Close the window and your agents keep working. oyez stays in the menu bar, and says which one waits on you.
 
