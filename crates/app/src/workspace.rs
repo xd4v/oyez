@@ -102,6 +102,8 @@ pub struct Workspace {
     starting: HashSet<TaskId>,
     /// Agents waiting for a space started for them (`open_space`), answered once it is up.
     opening: HashMap<TaskId, Vec<crate::space_view::Answer>>,
+    /// Agents asked to start in a task's space as it opens (`create_and_start_task`).
+    to_start: HashMap<TaskId, ToStart>,
     /// Each task's move whose hooks run, or wait to: one at a time per task (revamp item 6).
     moves: HashMap<TaskId, Moving>,
     /// A move a task made while its last was running: next (the latest wins).
@@ -242,6 +244,7 @@ impl Workspace {
             spaces: HashMap::new(),
             starting: HashSet::new(),
             opening: HashMap::new(),
+            to_start: HashMap::new(),
             moves: HashMap::new(),
             moves_next: HashMap::new(),
             move_ids: 0,
@@ -1291,17 +1294,35 @@ impl Workspace {
             | Request::ClosePane { task, .. }
             | Request::OpenFile { task, .. }
             | Request::Send { task, .. }
+            | Request::CanStart { task, .. }
+            | Request::Start { task, .. }
             | Request::OpenSpace { task } => task.clone(),
             Request::Ping | Request::Status { .. } | Request::Wrote { .. } => {
                 return answer(Err(Refusal::new(Code::Unknown, "not a request of a task's space")));
             }
         };
         // Settings › Agents off: no pane opened or run in, for an agent whose tools predate it.
-        let opens_panes =
-            matches!(request, Request::Run { .. } | Request::OpenPane { .. } | Request::WaitForExit { .. });
+        let opens_panes = matches!(
+            request,
+            Request::Run { .. }
+                | Request::OpenPane { .. }
+                | Request::WaitForExit { .. }
+                | Request::CanStart { .. }
+                | Request::Start { .. }
+        );
         if opens_panes && !crate::prefs::agents(cx).open_panes {
             return answer(failed(oyez_core::settings::PANES_OFF.into()));
         }
+        let request = match request {
+            Request::CanStart { caller, .. } => {
+                let starting = self.starting_agent(&task, caller, cx);
+                return answer(
+                    starting.map(|(harness, _)| Reply::Said { text: harness.title().into() }).map_err(Refusal::failed),
+                );
+            }
+            Request::Start { caller, new, .. } => return self.start_agent(&task, caller, new, answer, window, cx),
+            request => request,
+        };
         let space = self.spaces.get(&task).cloned();
         if let Request::OpenSpace { .. } = request {
             match space {
@@ -1345,10 +1366,86 @@ impl Workspace {
                 answer(space.open_for(caller, PathBuf::from(path), line, window, cx))
             }
             Request::Send { text, .. } => answer(space.send_for(&text, cx)),
-            Request::OpenSpace { .. } | Request::Ping | Request::Status { .. } | Request::Wrote { .. } => {
+            Request::OpenSpace { .. }
+            | Request::CanStart { .. }
+            | Request::Start { .. }
+            | Request::Ping
+            | Request::Status { .. }
+            | Request::Wrote { .. } => {
                 unreachable!("answered above")
             }
         });
+    }
+
+    /// The agent in `caller`, a pane of `task`, as it would start in a new task: its harness and the
+    /// line that starts it; refused, in words, for a pane with no agent oyez knows.
+    fn starting_agent(
+        &self,
+        task: &TaskId,
+        caller: Option<PaneId>,
+        cx: &App,
+    ) -> Result<(oyez_core::agents::Harness, String), &'static str> {
+        let agents = self.model.read(cx).agents().read(cx).agents();
+        oyez_core::agents::starting(caller.and_then(|pane| agents.of_pane(task, pane)))
+    }
+
+    /// Starts an agent like the one in `caller` (a pane of `task`) in `new`, the task it just
+    /// created (`create_and_start_task`): its space opened behind the window, the agent in its first
+    /// pane once its setup ends well; answered once its space is up. A task the watcher has not
+    /// seen yet is read first: it was written a moment ago.
+    fn start_agent(
+        &mut self,
+        task: &TaskId,
+        caller: Option<PaneId>,
+        new: TaskId,
+        answer: crate::space_view::Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use oyez_core::protocol::Refusal;
+        let (harness, line) = match self.starting_agent(task, caller, cx) {
+            Ok(starting) => starting,
+            Err(why) => return answer(Err(Refusal::failed(why))),
+        };
+        if self.spaces.contains_key(&new) || self.starting.contains(&new) || self.to_start.contains_key(&new) {
+            return answer(Err(Refusal::failed(format!(
+                "the space of `{new}` is open already: start its agent there"
+            ))));
+        }
+        let to_start = ToStart { harness, line, answer };
+        let vault = self.model.read(cx).vault();
+        if vault.find(&new).is_ok() {
+            self.to_start.insert(new.clone(), to_start);
+            return self.start_space(new, window, cx);
+        }
+        let root = self.model.read(cx).root().to_path_buf();
+        let boards: Vec<String> = vault.boards().map(|board| board.name().to_string()).collect();
+        let id = new.clone();
+        let read = cx.background_executor().spawn(async move {
+            boards.iter().find_map(|board| {
+                let path = task_path(board, &id);
+                std::fs::read_to_string(root.join(&path)).ok().map(|contents| (path, contents))
+            })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = read.await;
+            let _ = this.update_in(cx, |workspace, window, cx| {
+                if let Some((path, contents)) = found {
+                    workspace.model.update(cx, |model, cx| model.created(path, contents, cx));
+                }
+                if workspace.model.read(cx).vault().find(&new).is_err() {
+                    return (to_start.answer)(Err(Refusal::failed(format!("there is no task `{new}` in this vault"))));
+                }
+                // Opened meanwhile, by you: its first pane is yours.
+                if workspace.spaces.contains_key(&new) {
+                    let why = format!("the space of `{new}` is open already: start its agent there");
+                    return (to_start.answer)(Err(Refusal::failed(why)));
+                }
+                workspace.to_start.insert(new.clone(), to_start);
+                workspace.start_space(new, window, cx);
+            });
+        })
+        .detach();
     }
 
     /// Opens a task's space.
@@ -2282,7 +2379,9 @@ impl Workspace {
                 let diff = workspace.diff_source(&task, cx);
                 let store = Store { vault: root, task: task.clone() };
                 let model = workspace.model.clone();
-                let opened = crate::space_view::Opened { loaded, env, diff, histories, setup };
+                let to_start = workspace.to_start.remove(&task);
+                let start = to_start.as_ref().map(|to_start| (to_start.harness, to_start.line.clone()));
+                let opened = crate::space_view::Opened { loaded, env, diff, histories, setup, start };
                 let space = cx.new(|cx| SpaceView::reopen(None, store, model, opened, window, cx));
                 // The status bar reads the space, and the agents what it shows: both follow it.
                 workspace._subscriptions.push(cx.observe_in(&space, window, |workspace, _, window, cx| {
@@ -2321,6 +2420,26 @@ impl Workspace {
                 let described = space.read(cx).describe(cx);
                 for answer in workspace.opening.remove(&task).unwrap_or_default() {
                     answer(Ok(oyez_core::protocol::Reply::Said { text: described.clone() }));
+                }
+                // An agent asked to start in it: where, and when.
+                if let Some(ToStart { harness, answer, .. }) = to_start {
+                    let agent = harness.title();
+                    answer(match space.read(cx).started() {
+                        Some(pane) => {
+                            workspace.note = Some(Note::Done { said: format!("{agent} started {task}"), failed: None });
+                            let text = match setup {
+                                true => format!(
+                                    "{agent} starts in {task} \u{b7} pane {} once its copies are set up",
+                                    pane.0
+                                ),
+                                false => format!("started {agent} in {task} \u{b7} pane {}", pane.0),
+                            };
+                            Ok(oyez_core::protocol::Reply::Said { text })
+                        }
+                        None => Err(oyez_core::protocol::Refusal::failed(format!(
+                            "{task} has no shell pane to start {agent} in"
+                        ))),
+                    });
                 }
                 let shown = workspace.current() == &Location::Space(task.clone()) && !workspace.behind_another(cx);
                 space.update(cx, |space, _| space.set_shown(shown));
@@ -2666,6 +2785,14 @@ impl Render for Workspace {
 fn board_beside(boards: &[&str], current: &str, down: bool) -> Option<usize> {
     let at = boards.iter().position(|board| *board == current)?;
     if down { (at + 1 < boards.len()).then_some(at + 1) } else { at.checked_sub(1) }
+}
+
+/// An agent asked to start in a task's space as it opens (`create_and_start_task`): which, the
+/// line that starts it, and where the asking agent hears how it went.
+struct ToStart {
+    harness: oyez_core::agents::Harness,
+    line: String,
+    answer: crate::space_view::Answer,
 }
 
 #[cfg(test)]
@@ -3938,6 +4065,116 @@ mod tests {
             workspace.live(request, inside, answer, window, cx)
         });
         answer
+    }
+
+    /// A stand-in `claude` first on its panes' `PATH`: it writes its profile and its arguments to
+    /// `started` in its task's folder, so no real agent is started.
+    fn fake_claude(vault: &TempDir, cx: &mut VisualTestContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = vault.0.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let claude = bin.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\nprintf '%s|%s' \"$CLAUDE_CONFIG_DIR\" \"$*\" > \"$TASK_DIR/started\"\n")
+            .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let start = crate::shell::ShellStart {
+            program: ("/bin/sh".into(), Vec::new()),
+            env: HashMap::from([("PATH".to_string(), path)]),
+            integrated: false,
+        };
+        cx.update(|_, cx| cx.set_global(start));
+    }
+
+    /// The agent in `drag-cards`' first pane, as its hooks say it: Claude Code in a profile of its own.
+    fn claude_in_drag_cards(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        use oyez_core::agents::{Detail, Report};
+        let agents = workspace.read_with(cx, |w, cx| w.model.read(cx).agents().clone());
+        agents.update(cx, |agents, cx| {
+            let claude = Detail {
+                harness: Some("claude".into()),
+                resume: Some("CLAUDE_CONFIG_DIR='/Users/me/my claude' claude --resume {session}".into()),
+                ..Detail::default()
+            };
+            let now = std::time::SystemTime::now();
+            agents.report_with(&task("drag-cards"), PaneId(0), Report::Working, claude, now, cx).unwrap();
+        });
+    }
+
+    #[gpui::test]
+    fn an_agent_starts_one_like_it_in_the_task_it_created_behind_the_window(cx: &mut TestAppContext) {
+        use oyez_core::protocol::{Reply, Request};
+        let vault = TempDir::vault(FILES);
+        let (workspace, cx) = workspace(cx, &vault, None);
+        fake_claude(&vault, cx);
+        workspace.update_in(cx, |w, window, cx| w.open_task(&task("drag-cards"), window, cx));
+        until_started(&workspace, cx, "drag-cards");
+        let can = |cx: &mut VisualTestContext| {
+            let asked = Request::CanStart { task: task("drag-cards"), caller: Some(PaneId(0)) };
+            ask_live(&workspace, asked, cx).borrow().clone().unwrap()
+        };
+        assert_eq!(can(cx).unwrap_err().message, oyez_core::agents::NOT_AN_AGENT, "a shell starts no agent");
+        claude_in_drag_cards(&workspace, cx);
+        assert_eq!(can(cx), Ok(Reply::Said { text: "Claude Code".into() }));
+        // As create_and_start_task made it: on disk, and not yet seen by the watcher.
+        let file = "---\nstatus: todo\n---\n# Say hello\n";
+        std::fs::write(vault.0.join("boards/b/say-hello.md"), file).unwrap();
+        let start = Request::Start { task: task("drag-cards"), caller: Some(PaneId(0)), new: task("say-hello") };
+        let started = ask_live(&workspace, start, cx);
+        until_started(&workspace, cx, "say-hello");
+        assert!(until(cx, &|_| started.borrow().is_some()), "answered once its space is there");
+        let said = started.borrow().clone().unwrap();
+        assert_eq!(said, Ok(Reply::Said { text: "started Claude Code in say-hello \u{b7} pane 0".into() }));
+        assert_eq!(here(&workspace, cx), Location::Space(task("drag-cards")), "behind the window: you stay");
+        let note = Some(Note::Done { said: "Claude Code started say-hello".into(), failed: None });
+        assert_eq!(workspace.read_with(cx, |w, _| w.note().cloned()), note, "said to you too");
+        let mark = root_work(&vault).join("b/say-hello/started");
+        assert!(until(cx, &|_| mark.exists()), "its first pane runs the agent");
+        assert_eq!(
+            std::fs::read_to_string(&mark).unwrap(),
+            "/Users/me/my claude|start",
+            "in its caller's profile, told start"
+        );
+        // A task there is no file for starts nothing.
+        let none = Request::Start { task: task("drag-cards"), caller: Some(PaneId(0)), new: task("nope") };
+        let refused = ask_live(&workspace, none, cx);
+        assert!(until(cx, &|_| refused.borrow().is_some()));
+        assert!(refused.borrow().clone().unwrap().is_err());
+        assert!(workspace.read_with(cx, |w, _| !w.spaces.contains_key(&task("nope"))));
+    }
+
+    #[gpui::test]
+    fn a_started_agent_waits_for_its_task_s_setup_and_never_starts_if_it_fails(cx: &mut TestAppContext) {
+        use oyez_core::protocol::{Reply, Request};
+        let vault = TempDir::vault(FILES);
+        known_clone(&vault, "api");
+        let (workspace, cx) = workspace(cx, &vault, None);
+        fake_claude(&vault, cx);
+        workspace.update_in(cx, |w, window, cx| w.open_task(&task("drag-cards"), window, cx));
+        until_started(&workspace, cx, "drag-cards");
+        claude_in_drag_cards(&workspace, cx);
+        let start_in = |id: &str, setup: &str, cx: &mut VisualTestContext| {
+            // The `oyez` beside the app, here a command that passes or fails as its setup would.
+            cx.update(|_, cx| cx.set_global(crate::shell::Oyez(setup.into())));
+            let file = "---\nstatus: todo\nrepos: [github.com/org/api]\n---\n# Api\n";
+            std::fs::write(vault.0.join(format!("boards/b/{id}.md")), file).unwrap();
+            let start = Request::Start { task: task("drag-cards"), caller: Some(PaneId(0)), new: task(id) };
+            let started = ask_live(&workspace, start, cx);
+            until_started(&workspace, cx, id);
+            assert!(until(cx, &|_| started.borrow().is_some()));
+            let said = started.borrow().clone().unwrap();
+            let after = format!("Claude Code starts in {id} \u{b7} pane 0 once its copies are set up");
+            assert_eq!(said, Ok(Reply::Said { text: after }));
+            root_work(&vault).join(format!("b/{id}/started"))
+        };
+        let passed = start_in("set-up", "true", cx);
+        assert!(until(cx, &|_| passed.exists()), "its setup passed: the agent starts");
+        let failed = start_in("not-set-up", "false", cx);
+        for _ in 0..30 {
+            settle(cx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!failed.exists(), "its setup failed: no agent");
     }
 
     #[gpui::test]

@@ -108,6 +108,8 @@ pub fn needs_proof(request: &Request) -> bool {
             | Request::OpenFile { .. }
             | Request::Send { .. }
             | Request::Wrote { .. }
+            | Request::CanStart { .. }
+            | Request::Start { .. }
     )
 }
 
@@ -122,7 +124,9 @@ pub fn place(request: &mut Request, origin: Option<&Origin>, vault: &Path) -> Re
         | Request::ReadPane { task, caller, .. }
         | Request::OpenPane { task, caller, .. }
         | Request::ClosePane { task, caller, .. }
-        | Request::OpenFile { task, caller, .. } => *caller = pane_in(task),
+        | Request::OpenFile { task, caller, .. }
+        | Request::CanStart { task, caller }
+        | Request::Start { task, caller, .. } => *caller = pane_in(task),
         Request::Wrote { task, pane, .. } => {
             *pane = pane_in(task)
                 .ok_or_else(|| Refusal::failed(format!("only an agent in a pane of {task} writes as one")))?
@@ -228,6 +232,8 @@ mod tests {
             Request::OpenFile { task: t(), caller: None, path: "/a".into(), line: None },
             Request::Send { task: t(), text: "hi".into() },
             Request::Wrote { task: t(), pane: PaneId(2), path: "a.md".into() },
+            Request::CanStart { task: t(), caller: None },
+            Request::Start { task: t(), caller: None, new: task("say-hello") },
         ];
         assert!(acting.iter().all(needs_proof));
         let open = [
@@ -269,6 +275,11 @@ mod tests {
         let read = Request::ReadPane { task: task("fix-auth"), caller: Some(PaneId(3)), pane: None, lines: 5 };
         let read = placed(read, Some(&pane("/v", "fix-auth", 1)));
         assert!(matches!(read, Request::ReadPane { caller: Some(PaneId(1)), .. }), "{read:?}");
+        let start = Request::Start { task: task("fix-auth"), caller: Some(PaneId(3)), new: task("say-hello") };
+        let start = placed(start, Some(&pane("/v", "fix-auth", 1)));
+        assert!(matches!(start, Request::Start { caller: Some(PaneId(1)), .. }), "{start:?}");
+        let can = placed(Request::CanStart { task: task("fix-auth"), caller: Some(PaneId(3)) }, None);
+        assert!(matches!(can, Request::CanStart { caller: None, .. }), "{can:?}");
         assert_eq!(placed(Request::Ping, None), Request::Ping);
     }
 

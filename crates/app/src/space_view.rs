@@ -35,7 +35,7 @@ use crate::terminal_view::{
 };
 use crate::theme::{colour, layout, motion, text};
 use crate::vault_model::VaultModel;
-use oyez_core::agents::{Detail, Report};
+use oyez_core::agents::{Detail, Harness, Report};
 use oyez_core::protocol::{Refusal, Reply, Response};
 
 actions!(
@@ -189,6 +189,8 @@ pub struct SpaceView {
     /// its focused pane but never moves the window's keyboard.
     shown: bool,
     drop: Option<Drop>,
+    /// The pane an agent was started in as the space opened (MCP `create_and_start_task`).
+    started: Option<PaneId>,
 }
 
 /// A tab closed, where it goes back, and what it comes back as.
@@ -230,6 +232,9 @@ pub struct Opened {
     /// Its folder just made copies of its repos: its first shell pane sets them up before your
     /// shell (`shell::Oyez`).
     pub setup: bool,
+    /// An agent asked to start in it (MCP `create_and_start_task`): its harness and the line that
+    /// starts it, run in its first shell pane once its setup ends well.
+    pub start: Option<(Harness, String)>,
 }
 
 /// Where this Mac keeps panes' histories (`core::histories`): oyez's folder, set at launch. None
@@ -254,7 +259,7 @@ impl Opened {
     /// A saved layout alone: no environment, no diff.
     #[cfg(test)]
     pub fn bare(loaded: Result<SavedSpace, StateFileError>) -> Opened {
-        Opened { loaded, env: HashMap::new(), diff: None, histories: HashMap::new(), setup: false }
+        Opened { loaded, env: HashMap::new(), diff: None, histories: HashMap::new(), setup: false, start: None }
     }
 }
 
@@ -369,11 +374,16 @@ impl SpaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SpaceView {
-        let Opened { loaded, env, diff, histories, setup } = opened;
-        // What its first shell pane runs before your shell, when its copies were just made.
+        let Opened { loaded, env, diff, histories, setup, start } = opened;
+        // What its first shell pane runs before your shell, when its copies were just made, then
+        // the agent asked for.
         let oyez = cx.try_global::<crate::shell::Oyez>().map(|oyez| oyez.0.clone());
         let line = |command: &str| oyez.as_ref().map(|oyez| format!("{oyez} {command}"));
-        let mut setup = setup.then(|| line("setup")).flatten();
+        let starting = start.as_ref().map(|(harness, line)| (*harness, line.as_str()));
+        let mut setup = match &oyez {
+            Some(oyez) => oyez_core::setup::first_line(oyez, setup, starting),
+            None => oyez_core::setup::first_line("", false, starting),
+        };
         // A saved pane's first command (the first task's `welcome`), with the same `oyez`.
         let first_of = |command: Option<String>| command.and_then(|command| line(&command));
         let task = store.task.clone();
@@ -420,9 +430,16 @@ impl SpaceView {
                         // Not in an agent's pane: what resumes it would be read as an answer.
                         let greeting = saved.agent.is_none().then(|| first_of(saved.first)).flatten();
                         greeted |= greeting.is_some();
-                        let first = match saved.agent.is_none() {
-                            true => greeting.or_else(|| setup.take()),
-                            false => None,
+                        let first = match (saved.agent.is_none(), greeting) {
+                            (true, Some(greeting)) => Some(greeting),
+                            (true, None) => {
+                                let first = setup.take();
+                                if first.is_some() && start.is_some() {
+                                    space.started = Some(pane);
+                                }
+                                first
+                            }
+                            (false, _) => None,
                         };
                         space.open_first(pane, saved.cwd, first, window, cx);
                         if let Some(agent) = saved.agent {
@@ -456,7 +473,11 @@ impl SpaceView {
                 // Left as it is, to be repaired or kept: this space is not saved over it.
                 space.trouble = Some(format!("layout not restored: {e}").into());
                 let folder = space.folder_for_new(cx);
-                space.open_first(space.layout.focused(), folder, setup.take(), window, cx);
+                let pane = space.layout.focused();
+                if start.is_some() && setup.is_some() {
+                    space.started = Some(pane);
+                }
+                space.open_first(pane, folder, setup.take(), window, cx);
             }
         }
         space._on_quit = Some(Self::at_quit(cx));
@@ -974,7 +995,13 @@ impl SpaceView {
             shown: true,
             drop: None,
             diff_source: None,
+            started: None,
         }
+    }
+
+    /// The pane an agent asked for was started in as the space opened, if one was.
+    pub fn started(&self) -> Option<PaneId> {
+        self.started
     }
 
     /// Notes a layout that differs from the one last saved, and arms one timer to save it once it
