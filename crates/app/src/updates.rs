@@ -63,6 +63,11 @@ fn how(came: Installed, release: &Release) -> Option<How> {
     }
 }
 
+/// How *update* goes now: `None`, its page, until how this copy came is known.
+fn how_now(state: &State, release: &Release) -> Option<How> {
+    how(state.came?, release)
+}
+
 /// Where updates stand, for the status bar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct State {
@@ -328,8 +333,7 @@ fn fade(said: Option<Line>, then: Option<Line>, cx: &mut App) {
 /// as it goes; a failure offers the release's page. A feed naming no DMG opens that page.
 fn update(release: &Release, cx: &mut App) {
     let to = release.version;
-    let came = cx.global::<State>().came.unwrap_or(Installed::Download { brew: None });
-    let Some(how) = how(came, release) else {
+    let Some(how) = how_now(cx.global::<State>(), release) else {
         cx.open_url(core::LATEST);
         return;
     };
@@ -811,6 +815,14 @@ mod tests {
         let itself = how(Installed::Download { brew: None }, &with_dmg("0.4.0"));
         assert_eq!(itself, Some(How::Itself(with_dmg("0.4.0").dmg.unwrap())));
         assert_eq!(how(Installed::Download { brew: None }, &release("0.4.0")), None, "a feed naming no DMG: its page");
+    }
+
+    #[test]
+    fn update_before_oyez_knows_how_this_copy_came_opens_the_page() {
+        let state = State::default();
+        assert_eq!(how_now(&state, &with_dmg("0.4.0")), None, "never itself over a copy Homebrew may keep");
+        let known = State { came: Some(Installed::Download { brew: None }), ..State::default() };
+        assert!(matches!(how_now(&known, &with_dmg("0.4.0")), Some(How::Itself(_))));
     }
 
     #[test]
