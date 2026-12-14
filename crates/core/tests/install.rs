@@ -145,6 +145,28 @@ fn a_release_holding_another_version_changes_nothing() {
 }
 
 #[test]
+fn a_dmg_an_update_cut_short_left_open_is_put_away() {
+    let dir = TempDir::new();
+    let (app, scratch) = installed(&dir);
+    let (dmg, sum) = dmg(&dir);
+    let left = scratch.join("mount-1-1");
+    fs::create_dir_all(&left).unwrap();
+    let opened = Command::new("hdiutil")
+        .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
+        .arg(&left)
+        .arg(&dmg)
+        .output()
+        .unwrap();
+    assert!(opened.status.success(), "{}", String::from_utf8_lossy(&opened.stderr));
+    // Downloaded again: the image left open is another.
+    let again = dir.0.join("again.dmg");
+    fs::copy(&dmg, &again).unwrap();
+    assert_eq!(install_from(&again, &sum, version("0.4.0"), &app, &trust(), &scratch), Ok(()));
+    assert!(!mounted_under(&scratch), "the one left open, put away too");
+    assert!(!left.exists());
+}
+
+#[test]
 fn what_an_update_cut_short_left_beside_the_copy_is_cleared_first() {
     let dir = TempDir::new();
     let (app, scratch) = installed(&dir);

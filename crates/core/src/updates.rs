@@ -109,20 +109,16 @@ pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Fetches the feed with the system's `curl`, as `oyez/<running>`: HTTPS only, never prompting,
 /// bounded in time and size. Why not, as curl says it.
 pub fn fetch(running: &str) -> Result<String, String> {
-    let fetched = crate::process::curl(&[
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "20",
-        "--max-filesize",
-        &MAX_FEED.to_string(),
-        "--user-agent",
-        &format!("oyez/{running}"),
-        FEED,
-    ])?;
+    let fetched = https(FEED, running, 20, MAX_FEED as u64, &[])?;
     String::from_utf8(fetched).map_err(|_| "the feed is not text".to_string())
+}
+
+/// Asks the system's `curl` for `url` as oyez always does: HTTPS only, redirects too, as
+/// `oyez/<running>`, within `seconds` and `bytes`; `more` are further arguments (`--output`).
+pub(crate) fn https(url: &str, running: &str, seconds: u64, bytes: u64, more: &[&str]) -> Result<Vec<u8>, String> {
+    let (seconds, bytes, agent) = (seconds.to_string(), bytes.to_string(), format!("oyez/{running}"));
+    let asked = ["--proto", "=https", "--proto-redir", "=https", "--max-time", &seconds, "--max-filesize", &bytes];
+    crate::process::curl(&[&asked[..], &["--user-agent", &agent], more, &[url]].concat())
 }
 
 /// Runs Homebrew's `brew` command (`Update::Run`) in `login_shell` (`machine::login_shell`), never

@@ -149,11 +149,7 @@ pub fn update(dmg: &Dmg, version: Version, app: &Path, cache: &Path, running: &s
 fn download(url: &str, to: &Path, running: &str) -> Result<(), String> {
     let folder = to.parent().unwrap_or(to);
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let to = to.to_string_lossy();
-    let max = MAX_DMG.to_string();
-    let agent = format!("oyez/{running}");
-    let args = ["--proto", "=https", "--proto-redir", "=https", "--max-time", "1800", "--max-filesize", &max];
-    crate::process::curl(&[&args[..], &["--user-agent", &agent, "--output", &to, url]].concat())
+    crate::updates::https(url, running, 30 * 60, MAX_DMG, &["--output", &to.to_string_lossy()])
         .map(|_| ())
         .map_err(|why| format!("cannot download it: {why}"))
 }
@@ -205,6 +201,12 @@ struct Mounted(PathBuf);
 
 impl Mounted {
     fn attach(dmg: &Path, scratch: &Path) -> Result<Mounted, String> {
+        // One an update cut short left open goes first: each crash would leave one more.
+        for left in std::fs::read_dir(scratch).into_iter().flatten().flatten() {
+            if left.file_name().to_string_lossy().starts_with("mount-") {
+                drop(Mounted(left.path()));
+            }
+        }
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         let at = scratch.join(format!("mount-{}-{}", std::process::id(), nanos.as_nanos()));
         std::fs::create_dir_all(&at).map_err(|e| format!("{}: {e}", at.display()))?;
