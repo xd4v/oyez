@@ -36,7 +36,7 @@ use crate::terminal_view::{
 use crate::theme::{colour, layout, motion, text};
 use crate::vault_model::VaultModel;
 use oyez_core::agents::{Detail, Report};
-use oyez_core::protocol::{Refusal, Reply, Response};
+use oyez_core::protocol::{PaneRef, Refusal, Reply, Response};
 
 actions!(
     space,
@@ -817,9 +817,9 @@ impl SpaceView {
             self.layout.focus(was);
             self.focus_pane(window, cx);
             cx.notify();
-            return Ok(Reply::Said { text: format!("showed the task's file beside pane {}", from.0) });
+            return Ok(Reply::Said { text: format!("showed the task's file beside {}", self.said_pane(from)) });
         }
-        let said = format!("opened {} beside pane {}", path.display(), from.0);
+        let said = format!("opened {} beside {}", path.display(), self.said_pane(from));
         self.open_file(from, path, line, None, window, cx);
         self.layout.focus(was);
         self.focus_pane(window, cx);
@@ -1161,8 +1161,8 @@ impl SpaceView {
                 terminal.read(cx).is_running() || self.runs.get(&pane).is_some_and(|entry| entry.run.ended.is_none());
             if busy {
                 return Err(Refusal::failed(format!(
-                    "pane {} is running something: wait for it, or run in a new pane",
-                    pane.0
+                    "{} is running something: wait for it, or run in a new pane",
+                    self.said_pane(pane)
                 )));
             }
             let mut run = Run::new(command.clone(), caller, now);
@@ -1175,7 +1175,7 @@ impl SpaceView {
             });
             self.runs.insert(pane, AgentRun { run, made: false });
             self.name_pane(pane, name, cx);
-            return Ok(Reply::Pane { pane });
+            return Ok(self.pane_reply(pane));
         }
         self.make_room_for_a_run(window, cx)?;
         // A pane of its own, out of view for now, in the folder its agent works in.
@@ -1201,7 +1201,7 @@ impl SpaceView {
             })
             .detach();
         }
-        Ok(Reply::Pane { pane })
+        Ok(self.pane_reply(pane))
     }
 
     /// Lets go of the oldest ended runs out of view while the space holds `MAX_RUNS` (each is a
@@ -1285,7 +1285,7 @@ impl SpaceView {
     pub fn wait_for_exit(&mut self, pane: PaneId, seconds: u64, answer: Answer, cx: &mut Context<Self>) {
         let Some(entry) = self.runs.get(&pane) else {
             let why = match self.panes.contains_key(&pane) {
-                true => Refusal::failed(format!("nothing was run in pane {} with run", pane.0)),
+                true => Refusal::failed(format!("nothing was run in {} with run", self.said_pane(pane))),
                 false => no_pane(pane),
             };
             return answer(Err(why));
@@ -1336,7 +1336,7 @@ impl SpaceView {
         let terminal = self.panes.get(&pane).ok_or_else(|| no_pane(pane))?;
         let text = terminal.read(cx).tail_text(usize::try_from(lines).unwrap_or(usize::MAX));
         Ok(Reply::Said {
-            text: if text.is_empty() { format!("pane {} has printed nothing yet", pane.0) } else { text },
+            text: if text.is_empty() { format!("{} has printed nothing yet", self.said_pane(pane)) } else { text },
         })
     }
 
@@ -1363,14 +1363,37 @@ impl SpaceView {
             (false, _) => self.layout.place_for_agent(beside, pane, false),
         };
         if !placed {
-            return Err(Refusal::failed(format!("no place for a pane beside pane {}", beside.0)));
+            return Err(Refusal::failed(format!("no place for a pane beside {}", self.said_pane(beside))));
         }
         let cwd = cwd.or_else(|| caller.and_then(|caller| self.folder_of(caller, cx)));
         self.open(pane, cwd, window, cx);
         self.name_pane(pane, name, cx);
         self.note_changes(cx);
         cx.notify();
-        Ok(Reply::Pane { pane })
+        Ok(self.pane_reply(pane))
+    }
+
+    /// The pane a request opened, by its handle too.
+    fn pane_reply(&self, pane: PaneId) -> Reply {
+        Reply::Pane { pane, handle: self.layout.handle(pane).map(String::from) }
+    }
+
+    /// The pane an agent names (`read_pane`, `run`, `wait_for_exit`, `close_pane`): its number,
+    /// or its handle or address in this task (`pane_handles::find`), refused naming the panes there are.
+    pub fn find_pane(&self, named: &PaneRef) -> Result<PaneId, Refusal> {
+        match named {
+            PaneRef::Number(pane) => Ok(*pane),
+            PaneRef::Named(name) => {
+                let task =
+                    self.task.as_ref().ok_or_else(|| Refusal::failed(format!("there is no pane {name} here")))?;
+                oyez_core::pane_handles::find(name, task, self.layout.handles()).map_err(Refusal::failed)
+            }
+        }
+    }
+
+    /// A pane as said to an agent: its handle (`fabu`), else `pane 3`.
+    fn said_pane(&self, pane: PaneId) -> String {
+        self.layout.handle(pane).map_or_else(|| format!("pane {}", pane.0), String::from)
     }
 
     /// An agent's name for a pane it opened (`open_pane`, `run`), as ⌘R names it: in its tab and
@@ -1392,21 +1415,24 @@ impl SpaceView {
         cx: &mut Context<Self>,
     ) -> Response {
         if caller == Some(pane) {
-            return Err(Refusal::failed(format!("pane {} is your own: an agent never closes its own pane", pane.0)));
+            return Err(Refusal::failed(format!(
+                "{} is your own: an agent never closes its own pane",
+                self.said_pane(pane)
+            )));
         }
         if !self.panes.contains_key(&pane) && !self.files.contains_key(&pane) {
             return Err(no_pane(pane));
         }
         if self.layout.tabs() == [pane] {
-            return Err(Refusal::failed(format!("pane {} is the last in its space: it stays", pane.0)));
+            return Err(Refusal::failed(format!("{} is the last in its space: it stays", self.said_pane(pane))));
         }
         if let Some(FilePane::Reader(view)) = self.files.get(&pane)
             && view.read(cx).unsaved()
         {
-            return Err(Refusal::failed(format!("pane {} has changes you have not saved: it stays", pane.0)));
+            return Err(Refusal::failed(format!("{} has changes you have not saved: it stays", self.said_pane(pane))));
         }
         self.close(pane, window, cx);
-        Ok(Reply::Said { text: format!("closed pane {}", pane.0) })
+        Ok(Reply::Said { text: format!("closed {}", self.said_pane(pane)) })
     }
 
     /// The space's panes, a line each, as an agent reads them (MCP `open_space`).
@@ -1418,13 +1444,17 @@ impl SpaceView {
         lines.join("\n")
     }
 
-    /// How a pane is said to an agent: `pane 2 · bash start.sh`, `pane 3 · the task's diff`.
+    /// How a pane is said to an agent: `fabu · bash start.sh`, `pane 3 · the task's diff`.
     fn pane_line(&self, pane: PaneId, cx: &App) -> String {
         let said = match (self.panes.get(&pane), self.files.get(&pane)) {
             (Some(terminal), _) => {
                 let terminal = terminal.read(cx);
-                let (name, right) = (terminal.listed_name(), terminal.header_words().1);
-                right.map_or(name.clone(), |right| format!("{name} \u{b7} {right}"))
+                let words: Vec<String> =
+                    terminal.listed_what_for().into_iter().chain(terminal.header_words().1).collect();
+                match words.is_empty() {
+                    true => "a shell at its prompt".to_string(),
+                    false => words.join(" \u{b7} "),
+                }
             }
             (None, Some(FilePane::Task(_))) => "the task's file".to_string(),
             (None, Some(FilePane::Reader(_))) => "a file, read only".to_string(),
@@ -1433,7 +1463,7 @@ impl SpaceView {
             (None, None) => "empty".to_string(),
         };
         let seen = if self.layout.tabs().contains(&pane) { "" } else { " \u{b7} out of view" };
-        format!("pane {} \u{b7} {said}{seen}", pane.0)
+        format!("{} \u{b7} {said}{seen}", self.said_pane(pane))
     }
 
     /// A wait's time is up, its run still going: the agent hears so, with its last line.
@@ -5074,7 +5104,7 @@ mod tests {
         let ran =
             space.update_in(cx, |space, window, cx| space.run(Some(PaneId(0)), None, ToRun::new(command), window, cx));
         match ran {
-            Ok(Reply::Pane { pane }) => pane,
+            Ok(Reply::Pane { pane, .. }) => pane,
             other => panic!("{other:?}"),
         }
     }
@@ -5120,11 +5150,11 @@ mod tests {
         let shown = |cx: &mut VisualTestContext| space.read_with(cx, |space, _| space.layout.shown());
         let opened = space
             .update_in(cx, |space, window, cx| space.open_pane_beside(Some(PaneId(0)), false, None, None, window, cx));
-        let Ok(Reply::Pane { pane: next }) = opened else { panic!("{opened:?}") };
+        let Ok(Reply::Pane { pane: next, .. }) = opened else { panic!("{opened:?}") };
         assert_eq!(shown(cx), [PaneId(0), next], "alone: a pane beside it");
         let ran = space
             .update_in(cx, |space, window, cx| space.run(Some(PaneId(0)), None, ToRun::new("sleep 30"), window, cx));
-        let Ok(Reply::Pane { pane: run }) = ran else { panic!("{ran:?}") };
+        let Ok(Reply::Pane { pane: run, .. }) = ran else { panic!("{ran:?}") };
         cx.executor().advance_clock(oyez_core::runs::SHOW_AFTER);
         settle_quick(cx);
         assert_eq!(shown(cx), [PaneId(0), run], "two: shown in the pane next to it");
@@ -5132,7 +5162,7 @@ mod tests {
         assert_eq!(strip, [next, run]);
         let opened = space
             .update_in(cx, |space, window, cx| space.open_pane_beside(Some(PaneId(0)), false, None, None, window, cx));
-        let Ok(Reply::Pane { pane: third }) = opened else { panic!("{opened:?}") };
+        let Ok(Reply::Pane { pane: third, .. }) = opened else { panic!("{opened:?}") };
         assert_eq!(shown(cx), [PaneId(0), third], "open_pane too: no third pane");
         assert_eq!(space.read_with(cx, |space, _| space.layout.focused()), PaneId(0), "the keyboard stays");
     }
@@ -5144,7 +5174,7 @@ mod tests {
         let ran = space.update_in(cx, |space, window, cx| {
             space.run(Some(PaneId(0)), None, ToRun::new("read -r token").named("Snyk token").now(), window, cx)
         });
-        let Ok(Reply::Pane { pane }) = ran else { panic!("{ran:?}") };
+        let Ok(Reply::Pane { pane, .. }) = ran else { panic!("{ran:?}") };
         settle_quick(cx);
         assert_eq!(space.read_with(cx, |space, _| space.layout.shown()), [PaneId(0), pane], "at once, beside it");
         assert_eq!(space.read_with(cx, |space, _| space.layout.focused()), PaneId(0), "the keyboard where it was");
@@ -5159,7 +5189,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let ran = space
             .update_in(cx, |space, window, cx| space.run(Some(PaneId(0)), None, ToRun::new("sleep 30"), window, cx));
-        let Ok(Reply::Pane { pane }) = ran else { panic!("{ran:?}") };
+        let Ok(Reply::Pane { pane, .. }) = ran else { panic!("{ran:?}") };
         cx.executor().advance_clock(oyez_core::runs::SHOW_AFTER);
         settle_quick(cx);
         let strip = space.read_with(cx, |space, _| space.layout.pane_of(pane).map(|tabs| tabs.tabs().to_vec()));
@@ -5219,19 +5249,19 @@ mod tests {
         let opened = space.update_in(cx, |space, window, cx| {
             space.open_pane_beside(Some(PaneId(0)), false, None, Some("Snyk token".into()), window, cx)
         });
-        let Ok(Reply::Pane { pane }) = opened else { panic!("{opened:?}") };
+        let Ok(Reply::Pane { pane, .. }) = opened else { panic!("{opened:?}") };
         let (name, line) = named(&space, pane, cx);
         assert_eq!(name.as_deref(), Some("Snyk token"), "named as ⌘R names it");
         assert!(line.contains("Snyk token"), "and the agent reads it so: {line}");
         let ran = space.update_in(cx, |space, window, cx| {
             space.run(Some(PaneId(0)), None, ToRun::new("sleep 30").named("dev server"), window, cx)
         });
-        let Ok(Reply::Pane { pane: run }) = ran else { panic!("{ran:?}") };
+        let Ok(Reply::Pane { pane: run, .. }) = ran else { panic!("{ran:?}") };
         assert_eq!(named(&space, run, cx).0.as_deref(), Some("dev server"));
         // No name: as before, the command says what it is.
         let ran = space
             .update_in(cx, |space, window, cx| space.run(Some(PaneId(0)), None, ToRun::new("sleep 31"), window, cx));
-        let Ok(Reply::Pane { pane: unnamed }) = ran else { panic!("{ran:?}") };
+        let Ok(Reply::Pane { pane: unnamed, .. }) = ran else { panic!("{ran:?}") };
         assert_eq!(named(&space, unnamed, cx).0, None);
     }
 
@@ -5241,7 +5271,7 @@ mod tests {
         let (space, _agents, cx) = marking_space(&vault, cx);
         let opened = space
             .update_in(cx, |space, window, cx| space.open_pane_beside(Some(PaneId(0)), false, None, None, window, cx));
-        let Ok(Reply::Pane { pane }) = opened else { panic!("{opened:?}") };
+        let Ok(Reply::Pane { pane, .. }) = opened else { panic!("{opened:?}") };
         let terminal = space.read_with(cx, |space, _| space.panes[&pane].clone());
         crate::test_support::until(|| {
             settle_quick(cx);
@@ -5250,7 +5280,7 @@ mod tests {
         terminal.update(cx, |terminal, _| terminal.type_into("echo half"));
         let ran =
             space.update_in(cx, |space, window, cx| space.run(None, Some(pane), ToRun::new("echo whole"), window, cx));
-        assert_eq!(ran, Ok(Reply::Pane { pane }));
+        assert!(matches!(ran, Ok(Reply::Pane { pane: ran, .. }) if ran == pane), "{ran:?}");
         assert!(said(&wait(&space, pane, cx), cx).starts_with("ok"));
         let read = space.read_with(cx, |space, cx| space.read_pane(None, Some(pane), 1, cx));
         assert_eq!(read, Ok(Reply::Said { text: "whole".into() }), "not `halfecho whole`");
@@ -5322,13 +5352,23 @@ mod tests {
         assert!(alone.is_err_and(|refusal| refusal.message.contains("no other terminal")), "only its own");
         let opened = space
             .update_in(cx, |space, window, cx| space.open_pane_beside(Some(PaneId(0)), true, None, None, window, cx));
-        let Ok(Reply::Pane { pane }) = opened else { panic!("{opened:?}") };
+        let Ok(Reply::Pane { pane, handle: Some(handle) }) = opened else { panic!("{opened:?}") };
         let (panes, focused) = space.read_with(cx, |space, _| (space.layout.tabs(), space.layout.focused()));
         assert!(panes.contains(&pane) && focused == PaneId(0), "beside it, focus where it was");
+        let own = space.read_with(cx, |space, _| space.layout.handle(PaneId(0)).unwrap().to_string());
+        // By its handle, or its address in the task, as ⌘L copies it.
+        let found = |named: &str, cx: &mut VisualTestContext| {
+            space.read_with(cx, |space, _| space.find_pane(&PaneRef::Named(named.into())))
+        };
+        assert_eq!(found(&handle, cx), Ok(pane));
+        assert_eq!(found(&format!("fix-auth/{handle}"), cx), Ok(pane));
+        let unknown = found("zzzz", cx).unwrap_err().message;
+        assert!(unknown.contains("no pane zzzz") && unknown.contains(&handle) && unknown.contains(&own), "{unknown}");
+        assert!(found(&format!("other-task/{handle}"), cx).is_err(), "another task's: not reached");
         let ran = space.update_in(cx, |space, window, cx| {
             space.run(None, Some(pane), ToRun::new("echo one; echo two"), window, cx)
         });
-        assert_eq!(ran, Ok(Reply::Pane { pane }), "typed into it");
+        assert_eq!(ran, Ok(Reply::Pane { pane, handle: Some(handle.clone()) }), "typed into it");
         assert!(said(&wait(&space, pane, cx), cx).starts_with("ok"));
         let read = space.read_with(cx, |space, cx| space.read_pane(None, Some(pane), 2, cx));
         let Ok(Reply::Said { text }) = read else { panic!("{read:?}") };
@@ -5336,9 +5376,9 @@ mod tests {
         // "Check the terminal": no pane named, the agent's other one, said first.
         let other = space.read_with(cx, |space, cx| space.read_pane(Some(PaneId(0)), None, 2, cx));
         let Ok(Reply::Said { text }) = other else { panic!("{other:?}") };
-        assert!(text.starts_with(&format!("pane {} \u{b7} ", pane.0)) && text.ends_with("one\ntwo"), "{text}");
+        assert!(text.starts_with(&format!("{handle} \u{b7} ")) && text.ends_with("one\ntwo"), "{text}");
         let described = space.read_with(cx, |space, cx| space.describe(cx));
-        assert!(described.contains("pane 0") && described.contains(&format!("pane {}", pane.0)), "{described}");
+        assert!(described.contains(&own) && described.contains(&format!("{handle} \u{b7} ")), "{described}");
         assert!(described.contains("echo one; echo two"), "a run's pane by its command: {described}");
         let missing = space.read_with(cx, |space, cx| space.read_pane(None, Some(PaneId(99)), 5, cx));
         assert!(missing.is_err_and(|refusal| refusal.message.contains("no pane 99")));
@@ -5348,9 +5388,9 @@ mod tests {
         assert!(third.is_ok(), "{third:?}");
         let several = space.read_with(cx, |space, cx| space.read_pane(Some(PaneId(0)), None, 2, cx));
         let Ok(Reply::Said { text }) = several else { panic!("{several:?}") };
-        assert!(text.contains(&format!("pane {}", pane.0)) && text.contains("`pane`"), "{text}");
+        assert!(text.contains(&handle) && text.contains("`pane`"), "{text}");
         assert!(!text.contains("one\ntwo"), "none read: {text}");
-        assert!(!text.contains("pane 0 "), "only the others, its own left out: {text}");
+        assert!(!text.contains(&own), "only the others, its own left out: {text}");
     }
 
     fn settle_quick(cx: &mut VisualTestContext) {

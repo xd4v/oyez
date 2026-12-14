@@ -2566,7 +2566,12 @@ mod tests {
         };
         let ask = |request: Request| ask_with(secret, request);
         let opened = ask(Request::OpenSpace { task: two() });
-        assert!(matches!(&opened, Ok(Reply::Said { text }) if text.contains("pane 0")), "{opened:?}");
+        // Its panes, each by its handle first.
+        let first = |text: &str| text.split(' ').next().unwrap_or_default().to_string();
+        assert!(
+            matches!(&opened, Ok(Reply::Said { text }) if oyez_core::pane_handles::is_handle(&first(text))),
+            "{opened:?}"
+        );
         let run = || Request::Run {
             task: two(),
             caller: Some(PaneId(0)),
@@ -2579,9 +2584,10 @@ mod tests {
         let outside = ask_with(None, run());
         assert_eq!(outside, Err(oyez_core::protocol::Refusal::failed(oyez_core::callers::OUTSIDE)));
         let ran = ask(run());
-        let Ok(Reply::Pane { pane }) = ran else { panic!("{ran:?}") };
+        let Ok(Reply::Pane { pane, .. }) = ran else { panic!("{ran:?}") };
         // Waited a second, and answered by the app at its deadline: the agent's turn comes back.
-        let waited = ask(Request::WaitForExit { task: two(), pane, seconds: 1 });
+        let waited =
+            ask(Request::WaitForExit { task: two(), pane: oyez_core::protocol::PaneRef::Number(pane), seconds: 1 });
         assert!(matches!(&waited, Ok(Reply::Said { text }) if text.starts_with("still running")), "{waited:?}");
     }
 

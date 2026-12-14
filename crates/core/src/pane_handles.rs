@@ -3,7 +3,11 @@
 //! vowel, consonant, vowel, from letters read alike in English and French; never a word of
 //! English, nor a rude one of another language; in a space, two letters apart from every other.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
+
+use crate::space::PaneId;
+use crate::task::TaskId;
 
 /// Consonants English and French readers say alike: no `c q x y h j w`, each read differently
 /// from one language to the next.
@@ -96,6 +100,23 @@ fn mix(seed: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The pane `named` names among `task`'s: by its handle (`fabu`), or its address in the task
+/// (`fix-auth/fabu`, `core/fix-auth/fabu`); refused in words an agent acts on, naming the panes
+/// there are, or saying another task's are not reached.
+pub fn find(named: &str, task: &TaskId, handles: &BTreeMap<PaneId, String>) -> Result<PaneId, String> {
+    let named = named.trim().to_lowercase();
+    let mut parts = named.rsplit('/');
+    let handle = parts.next().unwrap_or_default();
+    if let Some(other) = parts.next().filter(|other| *other != task.as_str()) {
+        return Err(format!("{named} is a pane of task {other}: an agent reaches only its own task's panes"));
+    }
+    let found = handles.iter().find(|(_, given)| given.as_str() == handle).map(|(pane, _)| *pane);
+    found.ok_or_else(|| {
+        let there: Vec<&str> = handles.values().map(String::as_str).collect();
+        format!("no pane {handle} in {task}: its panes are {}", there.join(", "))
+    })
+}
+
 /// What a pane is for, shown beside its handle in grey: the name given it (⌘R, an agent's
 /// `name`), else the program running in it, else its agent's (`claude` for one shell integration
 /// does not see); nothing when it runs nothing.
@@ -152,6 +173,19 @@ mod tests {
 
     fn every() -> impl Iterator<Item = String> {
         (0..COUNT).map(handle)
+    }
+
+    #[test]
+    fn a_pane_is_found_by_its_handle_or_its_address_in_its_task() {
+        let task = TaskId::parse("fix-auth").unwrap();
+        let handles: BTreeMap<PaneId, String> = [(PaneId(0), "tamo".into()), (PaneId(3), "fabu".into())].into();
+        for named in ["fabu", " Fabu ", "fix-auth/fabu", "core/fix-auth/fabu"] {
+            assert_eq!(find(named, &task, &handles), Ok(PaneId(3)), "{named}");
+        }
+        let unknown = find("rizu", &task, &handles).unwrap_err();
+        assert!(unknown.contains("no pane rizu") && unknown.contains("tamo, fabu"), "{unknown}");
+        let other = find("drag-cards/fabu", &task, &handles).unwrap_err();
+        assert!(other.contains("drag-cards") && other.contains("only"), "{other}");
     }
 
     #[test]

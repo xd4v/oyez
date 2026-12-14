@@ -1332,14 +1332,28 @@ impl Workspace {
         space.update(cx, |space, cx| match request {
             Request::Run { caller, pane, command, name, now, .. } => {
                 let to_run = crate::space_view::ToRun { command, name, show_now: now };
-                answer(space.run(caller, pane, to_run, window, cx))
+                match pane.map(|pane| space.find_pane(&pane)).transpose() {
+                    Ok(pane) => answer(space.run(caller, pane, to_run, window, cx)),
+                    Err(refusal) => answer(Err(refusal)),
+                }
             }
-            Request::WaitForExit { pane, seconds, .. } => space.wait_for_exit(pane, seconds, answer, cx),
-            Request::ReadPane { caller, pane, lines, .. } => answer(space.read_pane(caller, pane, lines, cx)),
+            Request::WaitForExit { pane, seconds, .. } => match space.find_pane(&pane) {
+                Ok(pane) => space.wait_for_exit(pane, seconds, answer, cx),
+                Err(refusal) => answer(Err(refusal)),
+            },
+            Request::ReadPane { caller, pane, lines, .. } => {
+                match pane.map(|pane| space.find_pane(&pane)).transpose() {
+                    Ok(pane) => answer(space.read_pane(caller, pane, lines, cx)),
+                    Err(refusal) => answer(Err(refusal)),
+                }
+            }
             Request::OpenPane { caller, down, cwd, name, .. } => {
                 answer(space.open_pane_beside(caller, down, cwd.map(PathBuf::from), name, window, cx))
             }
-            Request::ClosePane { caller, pane, .. } => answer(space.close_pane_for(caller, pane, window, cx)),
+            Request::ClosePane { caller, pane, .. } => match space.find_pane(&pane) {
+                Ok(pane) => answer(space.close_pane_for(caller, pane, window, cx)),
+                Err(refusal) => answer(Err(refusal)),
+            },
             Request::OpenFile { caller, path, line, .. } => {
                 let line = line.and_then(|line| u32::try_from(line).ok());
                 answer(space.open_for(caller, PathBuf::from(path), line, window, cx))
@@ -3949,7 +3963,12 @@ mod tests {
         let (workspace, cx) = workspace(cx, &vault, None);
         let not_open = ask_live(
             &workspace,
-            Request::ReadPane { task: task("drag-cards"), caller: None, pane: Some(PaneId(0)), lines: 5 },
+            Request::ReadPane {
+                task: task("drag-cards"),
+                caller: None,
+                pane: Some(oyez_core::protocol::PaneRef::Number(PaneId(0))),
+                lines: 5,
+            },
             cx,
         );
         let refused = not_open.borrow().clone().unwrap().unwrap_err();
@@ -3965,10 +3984,26 @@ mod tests {
         let opened = ask_live(&workspace, Request::OpenSpace { task: task("drag-cards") }, cx);
         until_started(&workspace, cx, "drag-cards");
         assert_eq!(here(&workspace, cx), Location::Board("b".into()), "you stay where you are");
+        // Each pane by its handle first (`fabu · a shell at its prompt`).
+        let first_handle = |said: &Option<oyez_core::protocol::Response>| match said {
+            Some(Ok(Reply::Said { text })) => Some(text.split(' ').next().unwrap_or_default().to_string())
+                .filter(|h| oyez_core::pane_handles::is_handle(h)),
+            _ => None,
+        };
         let said = opened.borrow().clone();
-        assert!(matches!(&said, Some(Ok(Reply::Said { text })) if text.contains("pane 0")), "{said:?}");
+        let handle = first_handle(&said).unwrap_or_else(|| panic!("{said:?}"));
         let listed = outside(cx);
-        assert!(matches!(&listed, Some(Ok(Reply::Said { text })) if text.contains("pane 0")), "{listed:?}");
+        assert!(first_handle(&listed).is_some(), "{listed:?}");
+        // And read by it.
+        let read = |named: &str, cx: &mut VisualTestContext| {
+            let pane = Some(oyez_core::protocol::PaneRef::Named(named.into()));
+            let request = Request::ReadPane { task: task("drag-cards"), caller: None, pane, lines: 5 };
+            ask_live(&workspace, request, cx).borrow().clone().unwrap()
+        };
+        assert!(read(&handle, cx).is_ok());
+        assert!(read(&format!("drag-cards/{handle}"), cx).is_ok(), "its address, as \u{2318}L copies it");
+        let unknown = read("zzzz", cx).unwrap_err().message;
+        assert!(unknown.contains("no pane zzzz") && unknown.contains(&handle), "{unknown}");
         let ran = ask_live(
             &workspace,
             Request::Run {

@@ -541,18 +541,17 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// How it is said to an agent: its handle, then what it is for, a command whole (`fabu cargo
-    /// test --workspace`), a run's after it ended.
-    pub fn listed_name(&self) -> String {
-        let Some(handle) = &self.handle else { return self.header_name().to_string() };
+    /// What it is for as said to an agent, after its handle: a command whole (`cargo test
+    /// --workspace`), a run's after it ended; without a handle, its whole name.
+    pub fn listed_what_for(&self) -> Option<String> {
+        if self.handle.is_none() {
+            return Some(self.header_name().to_string());
+        }
         let name = self.name.as_deref().map(str::trim).filter(|name| !name.is_empty());
         let line = self.running.as_ref().and_then(|(_, _, running)| running.line.as_deref());
         let run = self.run.as_ref().map(|run| run.command.as_str());
         let agent = self.agent.as_ref().and_then(|agent| agent.harness.as_deref());
-        match name.or(line).or(run).or(agent) {
-            Some(what_for) => format!("{handle} {what_for}"),
-            None => handle.to_string(),
-        }
+        name.or(line).or(run).or(agent).map(String::from)
     }
 
     /// What it is for, beside its handle in grey: the name given it, else what runs in it, else its

@@ -180,6 +180,7 @@ impl Drop for Pass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::PaneRef;
 
     fn task(id: &str) -> TaskId {
         TaskId::parse(id).unwrap()
@@ -224,7 +225,7 @@ mod tests {
         let acting = [
             Request::Run { task: t(), caller: None, pane: None, command: "ls".into(), name: None, now: false },
             Request::OpenPane { task: t(), caller: None, down: false, cwd: None, name: None },
-            Request::ClosePane { task: t(), caller: None, pane: PaneId(2) },
+            Request::ClosePane { task: t(), caller: None, pane: PaneRef::Number(PaneId(2)) },
             Request::OpenFile { task: t(), caller: None, path: "/a".into(), line: None },
             Request::Send { task: t(), text: "hi".into() },
             Request::Wrote { task: t(), pane: PaneId(2), path: "a.md".into() },
@@ -233,7 +234,7 @@ mod tests {
         let open = [
             Request::Ping,
             Request::ReadPane { task: t(), caller: None, pane: None, lines: 5 },
-            Request::WaitForExit { task: t(), pane: PaneId(2), seconds: 5 },
+            Request::WaitForExit { task: t(), pane: PaneRef::Number(PaneId(2)), seconds: 5 },
             Request::OpenSpace { task: t() },
         ];
         assert!(!open.iter().any(needs_proof));
