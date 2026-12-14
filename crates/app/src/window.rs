@@ -2302,6 +2302,7 @@ mod tests {
             headline: "Reorder kanban boards".into(),
             notes: "https://oyez.sh/releases/0.4.0".into(),
             earlier: vec![],
+            dmg: None,
         };
         cx.update(|_, cx| say(Line::Out(release), cx));
         redraw(cx);
@@ -2336,6 +2337,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_update_that_failed_says_why_at_the_left_with_its_download(cx: &mut TestAppContext) {
+        use crate::updates::{Line, say};
+        let vault = TempDir::vault(FILES);
+        let cx = open(cx, &vault);
+        cx.update(|_, cx| say(Line::NotUpdated("oyez could not update: it is not in Applications".into()), cx));
+        redraw(cx);
+        let failed = bounds(cx, "update-failed").expect("why, in coral");
+        let download = bounds(cx, "update-download").expect("the release's page, to do it by hand");
+        let window = cx.update(|window, _| window.bounds().size.width);
+        assert!(failed.left() < window / 2., "at the left, with what failed");
+        assert!(failed.right() <= download.left(), "why, then download");
+    }
+
+    #[gpui::test]
     fn hovering_a_newer_oyez_shows_what_it_brings_and_it_stays_while_the_pointer_goes_onto_it(cx: &mut TestAppContext) {
         use crate::updates::{Line, say};
         use oyez_core::updates::{Earlier, Release, Version};
@@ -2349,6 +2364,7 @@ mod tests {
                 version: Version::parse("8.0.0").unwrap(),
                 headline: "Reorder your boards".into(),
             }],
+            dmg: None,
         };
         cx.update(|_, cx| say(Line::Out(release), cx));
         redraw(cx);

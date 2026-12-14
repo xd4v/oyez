@@ -295,6 +295,7 @@ fn build_release(root: &Path, version: &str, entry: &release::Entry) -> Result<S
     step("notarize the DMG (Apple, a few minutes)", &mut || release::notarize(&dmg))?;
     step("staple the DMG", &mut || release::staple(&dmg))?;
     step("Gatekeeper's verdict", &mut || release::assess(&app, &dmg))?;
+    step("oyez's own update puts the DMG in place", &mut || release::updater_installs(&app, &dmg, version))?;
     release::sha256(&dmg)
 }
 
@@ -597,16 +598,16 @@ fn publish_feed(version: &str, entry: &release::Entry, out: &Path) -> Result<(),
         "--json",
         "isDraft,assets",
         "--jq",
-        ".isDraft, (.assets | map(.name) | join(\" \"))",
+        ".isDraft, (.assets[] | \"\\(.name)\\t\\(.digest // \"\")\")",
     ])
     .map_err(|why| format!("{tag} is not released: {why}"))?;
-    let mut seen = seen.lines();
-    if seen.next() != Some("false") || !seen.next().unwrap_or_default().split(' ').any(|name| name == release::DMG) {
+    let served = release::served_sha256(&seen);
+    let Some(sha256) = served.filter(|_| seen.lines().next() == Some("false")) else {
         return Err(format!("{tag} is not out with its {}: the feed never names a release before it is", release::DMG));
-    }
+    };
     let page = release::release_page(version, entry)?;
     let changelog = std::fs::read_to_string(root()?.join("CHANGELOG.md")).map_err(|e| format!("CHANGELOG.md: {e}"))?;
-    let line = release::feed_line(version, &entry.headline, &release::changelog_earlier(&changelog));
+    let line = release::feed_line(version, &entry.headline, &release::changelog_earlier(&changelog), &sha256);
     let scratch = out.join("feed");
     let feed = format!("{line}\n{}\n", release::sign_feed(&line, &scratch)?);
     release::feed_verifies(&feed, &scratch)?;

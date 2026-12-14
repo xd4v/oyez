@@ -16,6 +16,7 @@ use objc2_security::{
     SecKey, kSecAttrKeyClass, kSecAttrKeyClassPublic, kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom,
     kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
 };
+use oyez_core::install;
 use oyez_core::updates::{self as core, Checked, FEED_KEYS, Installed, Release, Update, Version};
 
 use crate::theme::{colour, layout, text};
@@ -40,6 +41,26 @@ pub enum Line {
     Installed(Version),
     /// *restart* clicked with something working it would stop: what, then `restart anyway?`.
     RestartAsks { to: Version, said: String },
+    /// In coral, an update that failed, why, then *download*: the release's page, to do it by hand.
+    NotUpdated(String),
+}
+
+/// How *update* goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum How {
+    /// Homebrew runs this.
+    Homebrew(String),
+    /// oyez puts the release's DMG in place itself.
+    Itself(core::Dmg),
+}
+
+/// How *update* goes for a copy that came as `came`, to `release`; `None` opens its page in the
+/// browser, as for a feed from before it named its DMG.
+fn how(came: Installed, release: &Release) -> Option<How> {
+    match (came.update(), &release.dmg) {
+        (Update::Run(brew), _) => Some(How::Homebrew(brew)),
+        (Update::Itself, dmg) => dmg.clone().map(How::Itself),
+    }
 }
 
 /// Where updates stand, for the status bar.
@@ -61,6 +82,11 @@ struct State {
 }
 
 impl State {
+    /// *update* clicked: whether to start it, which is not while one runs.
+    fn begin_update(&mut self) -> bool {
+        !std::mem::replace(&mut self.updating, true)
+    }
+
     /// *restart* clicked: whether to start it, which is not while one is on its way, so a double
     /// click opens one new oyez.
     fn begin_restart(&mut self) -> bool {
@@ -228,6 +254,7 @@ fn pretend(running: Version, how: &str) -> Release {
             .into(),
         notes: format!("{}{latest}", core::NOTES),
         earlier,
+        dmg: None,
     }
 }
 
@@ -297,39 +324,56 @@ fn fade(said: Option<Line>, then: Option<Line>, cx: &mut App) {
     .detach();
 }
 
-/// *update*: Homebrew's upgrade, off the UI thread, said as it goes; or GitHub's release page.
-fn update(to: Version, cx: &mut App) {
-    match cx.global::<State>().came.unwrap_or(Installed::Download { brew: None }).update() {
-        Update::Open(url) => cx.open_url(url),
-        Update::Run(brew) => {
-            let state = cx.global_mut::<State>();
-            state.updating = true;
-            set_line(Some(Line::Quiet(core::updating_said(to))), cx);
-            let upgrading = cx.background_executor().spawn(async move {
-                let upgraded = core::upgrade(&oyez_core::machine::login_shell(), &brew).map(|()| on_disk());
-                // A download Homebrew took is Homebrew's from now on: Settings says so.
-                (upgraded, core::installed(|path| path.exists()))
-            });
-            cx.spawn(async move |cx| {
-                let (upgraded, came): (Result<Option<Version>, String>, Installed) = upgrading.await;
-                cx.update(|cx| {
-                    let state = cx.global_mut::<State>();
-                    state.updating = false;
-                    state.came = Some(came);
-                    let line = match upgraded {
-                        Ok(Some(there)) if there >= to => {
-                            state.installed = Some(there);
-                            Line::Installed(there)
-                        }
-                        Ok(_) => Line::Quiet(core::not_yet_said(to)),
-                        Err(why) => Line::Failed(why),
-                    };
-                    set_line(Some(line), cx);
-                });
-            })
-            .detach();
-        }
+/// *update*: Homebrew, or oyez putting the release in place itself, off the UI thread and said
+/// as it goes; a failure offers the release's page. A feed naming no DMG opens that page.
+fn update(release: &Release, cx: &mut App) {
+    let to = release.version;
+    let came = cx.global::<State>().came.unwrap_or(Installed::Download { brew: None });
+    let Some(how) = how(came, release) else {
+        cx.open_url(core::LATEST);
+        return;
+    };
+    if !cx.global_mut::<State>().begin_update() {
+        return;
     }
+    set_line(Some(Line::Quiet(core::updating_said(to))), cx);
+    let updating = cx.background_executor().spawn(async move {
+        let updated = match how {
+            How::Homebrew(brew) => core::upgrade(&oyez_core::machine::login_shell(), &brew),
+            How::Itself(dmg) => itself(&dmg, to),
+        };
+        // A download Homebrew took is Homebrew's from now on: Settings says so.
+        (updated.map(|()| on_disk()), core::installed(|path| path.exists()))
+    });
+    cx.spawn(async move |cx| {
+        let (updated, came): (Result<Option<Version>, String>, Installed) = updating.await;
+        cx.update(|cx| {
+            let state = cx.global_mut::<State>();
+            state.updating = false;
+            state.came = Some(came);
+            let line = match updated {
+                Ok(Some(there)) if there >= to => {
+                    state.installed = Some(there);
+                    Line::Installed(there)
+                }
+                Ok(_) => Line::Quiet(core::not_yet_said(to)),
+                Err(why) => Line::NotUpdated(why),
+            };
+            set_line(Some(line), cx);
+        });
+    })
+    .detach();
+}
+
+/// oyez puts the release's `dmg` in place of the copy running, when it can (`core::install`).
+fn itself(dmg: &core::Dmg, to: Version) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("oyez could not update: {e}"))?;
+    let app = core::bundle_of(&exe).ok_or("oyez could not update: it does not run from an app")?;
+    if let Some(blocked) = install::blocked(app, install::writable) {
+        return Err(blocked.said());
+    }
+    let home = std::env::home_dir().ok_or("oyez could not update: no home folder")?;
+    install::update(dmg, to, app, &home.join("Library/Caches/oyez/updates"), RUNNING)
 }
 
 /// *restart*: oyez quits and opens again from its bundle, the new version; with something
@@ -380,8 +424,15 @@ fn on_disk() -> Option<Version> {
 
 /// The status bar's line of updates in coral, at its left, when there is one.
 pub fn failed_element(cx: &App) -> Option<gpui::AnyElement> {
-    let Some(Line::Failed(said)) = cx.try_global::<State>()?.line.clone() else { return None };
-    Some(div().debug_selector(|| "update-failed".into()).child(said).into_any_element())
+    let failed = |said: String| div().debug_selector(|| "update-failed".into()).child(said);
+    match cx.try_global::<State>()?.line.clone()? {
+        Line::Failed(said) => Some(failed(said).into_any_element()),
+        Line::NotUpdated(said) => {
+            let download = you_link("update-download", "download").on_click(|_, _, cx| cx.open_url(core::LATEST));
+            Some(fact_then(failed(said), download))
+        }
+        _ => None,
+    }
 }
 
 /// The status bar's line of updates in the quiet tone, at its right, when there is one; a release
@@ -390,7 +441,7 @@ pub fn quiet_element(window: &Window, cx: &App) -> Option<gpui::AnyElement> {
     let state = cx.try_global::<State>()?;
     let said = div().debug_selector(|| "update-said".into()).text_color(colour::TEXT_SECONDARY);
     let release = match state.line.clone()? {
-        Line::Failed(_) => return None,
+        Line::Failed(_) | Line::NotUpdated(_) => return None,
         Line::Quiet(words) | Line::Answer(words) => return Some(said.child(words).into_any_element()),
         Line::Installed(to) => {
             let restart = you_link("update-restart", "restart").on_click(move |_, _, cx| restart(to, cx));
@@ -417,7 +468,7 @@ pub fn quiet_element(window: &Window, cx: &App) -> Option<gpui::AnyElement> {
         .on_hover(|on: &bool, window, cx| point(window, Over::Line, *on, cx))
         .child(said.child(words))
         .child(div().text_color(colour::QUIET).child("\u{b7}"))
-        .child(you_link("update-oyez", "update").on_click(move |_, _, cx| update(to, cx)))
+        .child(you_link("update-oyez", "update").on_click(move |_, _, cx| update(&release, cx)))
         // Above the line, its right edge a little past the line's.
         .children(card.map(|card| {
             let corner =
@@ -619,6 +670,7 @@ mod tests {
             headline: "Reorder kanban boards".into(),
             notes: "https://oyez.sh/releases/0.4.0".into(),
             earlier: vec![],
+            dmg: None,
         }
     }
 
@@ -741,5 +793,32 @@ mod tests {
         assert!(!state.begin_restart(), "a second before oyez quits does nothing");
         state.restart_failed();
         assert!(state.begin_restart(), "one that could not start can be tried again");
+    }
+
+    fn with_dmg(version: &str) -> Release {
+        let sha256 = "b4859a3fe09f1faac56a6c9f8aa77a56362166f141a4a04ad34d6c8b8649feb5".into();
+        let url = format!("https://github.com/xd4v/oyez/releases/download/v{version}/oyez.dmg");
+        Release { dmg: Some(core::Dmg { url, sha256 }), ..release(version) }
+    }
+
+    #[test]
+    fn update_goes_through_homebrew_when_it_is_there_and_else_oyez_puts_the_release_in_place() {
+        let brew = "/opt/homebrew/bin/brew";
+        let upgrade = how(Installed::Homebrew { brew }, &with_dmg("0.4.0"));
+        assert_eq!(upgrade, Some(How::Homebrew("/opt/homebrew/bin/brew upgrade --cask oyez".into())));
+        let moved = how(Installed::Download { brew: Some(brew) }, &with_dmg("0.4.0"));
+        assert!(matches!(moved, Some(How::Homebrew(command)) if command.contains("install --cask --force")));
+        let itself = how(Installed::Download { brew: None }, &with_dmg("0.4.0"));
+        assert_eq!(itself, Some(How::Itself(with_dmg("0.4.0").dmg.unwrap())));
+        assert_eq!(how(Installed::Download { brew: None }, &release("0.4.0")), None, "a feed naming no DMG: its page");
+    }
+
+    #[test]
+    fn an_update_clicked_twice_runs_once() {
+        let mut state = State::default();
+        assert!(state.begin_update());
+        assert!(!state.begin_update(), "a second click while it runs does nothing");
+        state.updating = false;
+        assert!(state.begin_update(), "once it ended, again");
     }
 }

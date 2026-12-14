@@ -58,7 +58,19 @@ pub struct Release {
     /// The releases before it, newest first, as many as `EARLIER`: what an update brings to a
     /// copy older than the one before (`oyez-update-hover`).
     pub earlier: Vec<Earlier>,
+    /// Its DMG, which a copy without Homebrew installs itself; `None` from a feed before it.
+    pub dmg: Option<Dmg>,
 }
+
+/// A release's DMG, as the signed feed names it: always on `DOWNLOADS`, and its SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dmg {
+    pub url: String,
+    pub sha256: String,
+}
+
+/// Where every DMG the feed names must be: the releases of oyez's own repository on GitHub.
+pub const DOWNLOADS: &str = "https://github.com/xd4v/oyez/releases/download/";
 
 /// A release before the latest, as the feed lists it: its notes are its version's page under
 /// `NOTES`.
@@ -196,8 +208,7 @@ pub enum Installed {
     /// `brew install --cask oyez`: its folder in the `Caskroom` of the Homebrew whose `brew` this is.
     Homebrew { brew: &'static str },
     /// The DMG, or anything else. With Homebrew on this Mac (its `brew`), its next update moves it
-    /// to Homebrew; without, it is its release page on GitHub, never the site, so a site taken over
-    /// cannot reach what oyez points you at.
+    /// to Homebrew; without, oyez updates it itself.
     Download { brew: Option<&'static str> },
 }
 
@@ -206,9 +217,13 @@ pub enum Installed {
 pub enum Update {
     /// Runs this, in the login shell, and never quits oyez.
     Run(String),
-    /// Opens this in the browser.
-    Open(&'static str),
+    /// oyez installs the release's DMG itself (`core::install`), or, when it cannot, opens `LATEST`.
+    Itself,
 }
+
+/// The latest release's page: where a copy that cannot update itself sends you, never the site,
+/// so a site taken over cannot reach what oyez points you at.
+pub const LATEST: &str = "https://github.com/xd4v/oyez/releases/latest";
 
 /// How this copy came, from whether a path `exists`.
 pub fn installed(exists: impl Fn(&Path) -> bool) -> Installed {
@@ -246,7 +261,7 @@ impl Installed {
                 marked(format!("Downloaded: the next update moves it to Homebrew, then updates run {upgrade}. {KEEP}"))
             }
             Installed::Download { brew: None } => {
-                (format!("Downloaded: updates open the latest release on GitHub. {KEEP}"), None)
+                (format!("Downloaded: oyez updates itself, from its release on GitHub. {KEEP}"), None)
             }
         }
     }
@@ -255,7 +270,7 @@ impl Installed {
         match self {
             Installed::Homebrew { brew } => Update::Run(format!("{brew} {UPGRADE}")),
             Installed::Download { brew: Some(brew) } => Update::Run(format!("{brew} {BREW_ADOPT}")),
-            Installed::Download { brew: None } => Update::Open("https://github.com/xd4v/oyez/releases/latest"),
+            Installed::Download { brew: None } => Update::Itself,
         }
     }
 }
@@ -390,6 +405,18 @@ pub fn read(feed: &str, verifies: impl Fn(&[u8], &[u8]) -> bool) -> Result<Relea
     if !notes.starts_with(SITE) {
         return Err(Refused::LinksAway);
     }
+    let dmg = match release.get("dmg") {
+        Some(dmg) => {
+            let text = |key: &str| dmg.get(key).and_then(Json::as_str).map(str::trim);
+            if text("url").is_some_and(|url| !url.starts_with(DOWNLOADS)) {
+                return Err(Refused::LinksAway);
+            }
+            // Forgiving: one it cannot read is left out, and the release is updated from its page.
+            let sha256 = text("sha256").filter(|sum| sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()));
+            text("url").zip(sha256).map(|(url, sha256)| Dmg { url: url.into(), sha256: sha256.to_ascii_lowercase() })
+        }
+        None => None,
+    };
     // Forgiving: an earlier release it cannot read is left out, and the latest still read.
     let earlier = release.get("earlier").and_then(Json::as_array).unwrap_or_default();
     let earlier = earlier.iter().filter_map(|listed| {
@@ -401,6 +428,7 @@ pub fn read(feed: &str, verifies: impl Fn(&[u8], &[u8]) -> bool) -> Result<Relea
         headline: headline.to_string(),
         notes: notes.to_string(),
         earlier: earlier.take(EARLIER).collect(),
+        dmg,
     })
 }
 
@@ -455,8 +483,43 @@ mod tests {
                 headline: "Reorder kanban boards".into(),
                 notes: "https://oyez.sh/releases/0.4.0".into(),
                 earlier: vec![],
+                dmg: None,
             })
         );
+    }
+
+    const SUM: &str = "b4859a3fe09f1faac56a6c9f8aa77a56362166f141a4a04ad34d6c8b8649feb5";
+
+    /// `LINE` naming a DMG at `url` with `sha256`.
+    fn with_dmg(url: &str, sha256: &str) -> String {
+        LINE.replace('}', &format!(r#","dmg":{{"url":"{url}","sha256":"{sha256}"}}}}"#))
+    }
+
+    #[test]
+    fn a_release_names_its_dmg_on_github_with_its_sha256() {
+        let url = "https://github.com/xd4v/oyez/releases/download/v0.4.0/oyez.dmg";
+        let release = read(&feed(&with_dmg(url, SUM), "good"), good).unwrap();
+        assert_eq!(release.dmg, Some(Dmg { url: url.into(), sha256: SUM.into() }));
+    }
+
+    #[test]
+    fn a_dmg_anywhere_but_oyezs_releases_on_github_refuses_the_feed() {
+        for url in [
+            "https://github.com/someone/oyez/releases/download/v0.4.0/oyez.dmg",
+            "http://github.com/xd4v/oyez/releases/download/v0.4.0/oyez.dmg",
+            "https://evil.com/?https://github.com/xd4v/oyez/releases/download/",
+        ] {
+            assert_eq!(read(&feed(&with_dmg(url, SUM), "good"), good), Err(Refused::LinksAway), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_dmg_oyez_cannot_read_is_left_out_and_the_release_read() {
+        let url = "https://github.com/xd4v/oyez/releases/download/v0.4.0/oyez.dmg";
+        for sum in ["", "b4859a3f", &SUM.replace('b', "z"), &format!("{SUM}00")] {
+            let release = read(&feed(&with_dmg(url, sum), "good"), good).unwrap();
+            assert_eq!(release.dmg, None, "{sum:?}: updated from its page instead");
+        }
     }
 
     #[test]
@@ -559,6 +622,7 @@ mod tests {
                 .iter()
                 .map(|&at| Earlier { version: version(at), headline: format!("What {at} brings") })
                 .collect(),
+            dmg: None,
         }
     }
 
@@ -702,10 +766,10 @@ mod tests {
     }
 
     #[test]
-    fn a_download_on_a_mac_without_homebrew_updates_from_github() {
+    fn a_download_on_a_mac_without_homebrew_updates_itself() {
         assert_eq!(installed(|_: &Path| false), Installed::Download { brew: None });
-        let update = Installed::Download { brew: None }.update();
-        assert_eq!(update, Update::Open("https://github.com/xd4v/oyez/releases/latest"));
+        assert_eq!(Installed::Download { brew: None }.update(), Update::Itself);
+        assert!(LATEST.starts_with("https://github.com/xd4v/oyez/releases/"), "what it opens when it cannot");
     }
 
     #[test]
@@ -753,7 +817,7 @@ mod tests {
         );
         assert_eq!(&said[command.unwrap()], "brew upgrade --cask oyez");
         let (said, command) = Installed::Download { brew: None }.how_it_updates();
-        assert_eq!(said, "Downloaded: updates open the latest release on GitHub. Your agents keep working.");
+        assert_eq!(said, "Downloaded: oyez updates itself, from its release on GitHub. Your agents keep working.");
         assert_eq!(command, None);
     }
 

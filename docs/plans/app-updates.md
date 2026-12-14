@@ -50,9 +50,56 @@ needs to place the DMG file again in the applications folder ... this flow can't
 - Not built: the bundle watcher of step 3 below (a `brew upgrade` run in a terminal is not seen
   until the next launch), and *show output* on a failed update.
 
-## The call: oyez tells you, and Homebrew installs
+## oyez updates itself (14 December 2026)
 
-**There is no updater inside oyez.** The app reads a small signed file on `oyez.sh` saying what
+**It reverses the call below** (David, 14 December 2026, after 0.1.0 to 0.1.1 by the DMG: "I'm
+going to release a lot of updates, this flow can't work"). *update* installs the release in one
+click whoever installed oyez: Homebrew when it is on the Mac (above), else oyez itself, as
+Homebrew would, only in the simple case. Built in `core::install`.
+
+1. **The feed names the DMG**: line 1 gains `"dmg":{"url":...,"sha256":...}`, the release's
+   `oyez.dmg` on GitHub and the SHA-256 GitHub says it serves (`gh release view`'s asset digest,
+   `xtask release`). Covered by the signature like the rest. A `url` anywhere but
+   `https://github.com/xd4v/oyez/releases/download/` refuses the feed whole (as a foreign
+   `notes`); a `sha256` that is not one leaves the DMG out, and that copy opens the page as before.
+   Older copies ignore the key.
+2. ***update*** with no Homebrew: the copy must be one oyez can replace, else it says why in coral
+   with *download* (the release's page): `oyez could not update: it is not in Applications` (run
+   from Downloads or the DMG, which macOS runs from a hidden place of its own, App Translocation),
+   `oyez could not update: /Applications is not yours to change` (a Standard account, another
+   user's copy). Then, off the UI thread, said as `updating oyez to 0.4`:
+   - downloaded with the system's `curl` to `~/Library/Caches/oyez/updates/`, HTTPS only, at
+     most 512 MB and 30 minutes, gone after either way;
+   - **its SHA-256** (CommonCrypto) must be the feed's;
+   - opened read-only out of sight (`hdiutil attach -nobrowse`), its `oyez.app` copied with
+     `ditto` beside the copy running (`.oyez-update.app` in the same folder), the DMG put away;
+   - **the copy is checked, not the DMG**: `codesign --verify --deep --strict` against
+     `anchor apple generic and identifier "sh.oyez.app" and certificate leaf[subject.OU] =
+     "3HSSNU456Z"` (a Developer ID of oyez's team, as oyez), `spctl --assess --type execute`
+     (Gatekeeper), and its version must be the feed's;
+   - **swapped in one step** (`renamex_np`, `RENAME_SWAP`): a crash or a power cut leaves the old
+     app or the new one, never half of each; the old one, beside it now, is taken away. One left
+     by an update cut short is cleared at the next.
+   - Then `oyez 0.4 installed · restart`, as for Homebrew. Any failure says why in coral with
+     *download*, and nothing has changed (`the download is not the release the feed names`,
+     `the new oyez is not signed by its developer`, `Gatekeeper refused the new oyez`, curl's
+     words). A Homebrew failure offers *download* too.
+3. **The updater a bug cannot strand:** every failure keeps *download*; Homebrew copies never run
+   this code; and **each release's review runs it** (`xtask release`, after Gatekeeper's verdict:
+   `oyez's own update puts the DMG in place`) on the DMG it just made, with a release's trust, so a
+   release its own updater refuses is never published. Checked against the real v0.1.1 DMG
+   (`core/tests/install.rs`, ignored: it needs the network): downloaded, checked and in place in
+   4.6 s.
+- **No quarantine prompt:** what `curl` downloads is not marked as from the Internet, and oyez has
+  run Gatekeeper's check itself, so the new oyez opens without macOS asking.
+- **What it does not do:** ask an admin password for a folder not yours (Sparkle's one gain over
+  this, not worth a framework): that copy gets *download*. No update without your click.
+- Nothing comes in: Apple's own tools (`curl`, `hdiutil`, `ditto`, `codesign`, `spctl`) and two
+  system calls (`renamex_np`, CommonCrypto's SHA-256), as the release itself is made.
+
+## The call: oyez tells you, and Homebrew installs (12 December 2026, reversed above)
+
+~~**There is no updater inside oyez.**~~ The app reads a small signed file on `oyez.sh` saying what
 the latest version is, and says so in the status bar. Homebrew (or a download from the site)
 installs it. ~~Sparkle 2 driving the install from inside the app~~ and ~~cargo-packager's
 updater~~: weighed and not taken (David, 12 December 2026: "much safer").
@@ -141,9 +188,10 @@ MEUCIQDf...base64...
    - **Installed from the DMG on a Mac with Homebrew**: *update* runs
      `brew install --cask --force oyez-sh/tap/oyez`, said the same way, and the copy is
      Homebrew's from then on (14 December 2026, above).
-   - **Installed from the DMG, no Homebrew** (anything else): *update* opens
-     `https://github.com/xd4v/oyez/releases/latest` in the browser. Never the site: nothing the
-     app points you at depends on `oyez.sh` (David, 13 December 2026).
+   - **Installed from the DMG, no Homebrew** (anything else): oyez puts the release in place
+     itself (14 December 2026, "oyez updates itself" above). ~~*update* opens
+     `https://github.com/xd4v/oyez/releases/latest` in the browser~~, now only when it cannot.
+     Never the site: nothing the app points you at depends on `oyez.sh` (David, 13 December 2026).
 3. **A newer oyez on disk**, however it got there (the click above, a `brew upgrade` in a
    terminal, a DMG dragged over), says `oyez 0.4 installed · restart`. The app watches its own
    bundle's `Contents/Info.plist` with the vault's file watcher; it never polls.
