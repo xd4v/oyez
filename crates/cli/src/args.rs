@@ -4,6 +4,7 @@
 use std::fmt;
 
 pub use oyez_core::actions::{Action, Change};
+use oyez_core::agents::Harness;
 
 pub const HELP: &str = "oyez: your boards and tasks, from a terminal
 
@@ -58,8 +59,11 @@ pub enum Command {
     Act(Action),
     /// Serves MCP on stdin and stdout, for an agent.
     Mcp,
-    /// Sets this pane's task's copies up (`repos.yml`), and says what they lack.
-    Setup,
+    /// Sets this pane's task's copies up (`repos.yml`), and says what they lack; `starting`, the
+    /// agent that starts once it ends (`create_and_start_task`), said not started if it fails.
+    Setup {
+        starting: Option<Harness>,
+    },
     /// The banner, the agents to connect, and one to start on setting oyez up (the first task's).
     Welcome,
     /// Links a file from your checkout into this copy, and into every task's (`repos.yml`).
@@ -123,8 +127,14 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
             Command::Mcp
         }
         ["setup"] => {
-            options(&flags, "setup", &[])?;
-            Command::Setup
+            let starting = match options(&flags, "setup", &["--starting"])?.first() {
+                None => None,
+                Some((_, name)) => Some(
+                    Harness::parse(name)
+                        .ok_or_else(|| Usage(format!("`--starting` is claude, pi or codex, not `{name}`")))?,
+                ),
+            };
+            Command::Setup { starting }
         }
         ["welcome"] => {
             options(&flags, "welcome", &[])?;
@@ -317,7 +327,9 @@ mod tests {
 
     #[test]
     fn setup_and_link_set_a_task_s_copies_up() {
-        assert_eq!(command("setup"), Command::Setup);
+        assert_eq!(command("setup"), Command::Setup { starting: None });
+        assert_eq!(command("setup --starting claude"), Command::Setup { starting: Some(Harness::Claude) });
+        assert!(usage("setup --starting aider").contains("claude, pi or codex"), "{}", usage("setup --starting aider"));
         assert_eq!(command("welcome"), Command::Welcome);
         assert_eq!(command("link .env"), Command::Link(".env".into()));
         assert_eq!(command("open docs/plan.md"), Command::Open { path: "docs/plan.md".into(), line: None });

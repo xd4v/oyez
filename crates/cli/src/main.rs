@@ -48,7 +48,7 @@ fn main() -> ExitCode {
         return mcp(cli.vault.as_deref());
     }
     let done = match &cli.command {
-        Command::Setup => Some(setup(cli.vault.as_deref())),
+        Command::Setup { starting } => Some(setup(cli.vault.as_deref(), *starting)),
         Command::Welcome => Some(welcome()),
         Command::Link(file) => Some(link(cli.vault.as_deref(), file)),
         Command::Open { path, line } => Some(open(path, *line)),
@@ -421,7 +421,7 @@ fn exec(machine: &Machine, copy: &Copy, hook: &Hook) -> Ended {
 /// `oyez setup`: sets this pane's task's copies up as `repos.yml` says, before your eyes, and says
 /// what they lack; a new task's first pane runs it before your shell. A command never trusted is
 /// asked about here, and skipped where nothing can be asked. Fails when a command did.
-fn setup(vault: Option<&str>) -> Result<ExitCode, String> {
+fn setup(vault: Option<&str>, starting: Option<oyez_core::agents::Harness>) -> Result<ExitCode, String> {
     use std::io::{BufRead, IsTerminal, Write};
     let root = settings::vault_root(vault)?;
     let (machine, copies, mut trouble) = task_copies(&root)?;
@@ -463,7 +463,8 @@ fn setup(vault: Option<&str>) -> Result<ExitCode, String> {
     let trusted = |copy: &Copy, hook: &Hook| trust.trusts_setup(&copy.repo, &hook.cmd);
     let mut out = std::io::stdout().lock();
     let repos_file = oyez_core::paths::tilde(&root.join(oyez_core::repos_file::FILE), home().as_deref());
-    let task = Setup { copies: &copies, trouble: &trouble, repos_file: &repos_file };
+    let starting = starting.map(oyez_core::agents::Harness::title);
+    let task = Setup { copies: &copies, trouble: &trouble, repos_file: &repos_file, starting };
     let done = setup::run(&task, &ink, trusted, ask, |copy, hook| exec(&machine, copy, hook), lacks, &mut out)
         .map_err(|e| format!("cannot write: {e}"))?;
     Ok(if done.failed > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
