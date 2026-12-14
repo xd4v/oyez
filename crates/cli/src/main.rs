@@ -13,6 +13,7 @@ use oyez_core::agents::{self, Detail, Report};
 use oyez_core::board::Hook;
 use oyez_core::callers::{self, Secret};
 use oyez_core::date::today;
+use oyez_core::install::{self, Trust};
 use oyez_core::json::Json;
 use oyez_core::machine::Machine;
 use oyez_core::protocol::{Reply, Request, Sent};
@@ -29,6 +30,9 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("status") {
         status(&args[1..]);
         return ExitCode::SUCCESS;
+    }
+    if args.first().map(String::as_str) == Some(install::COMMAND) {
+        return install_release(&args[1..]);
     }
     let cli = match args::parse(&args) {
         Ok(cli) => cli,
@@ -614,6 +618,25 @@ const STATUS_TIMEOUT: Duration = Duration::from_millis(200);
 /// what its agent is doing. Outside a task's pane, or with no app running, it does nothing, at
 /// once, silently: the hooks are global. What is wrong is said on stderr, never as a failure.
 /// At a turn's start, what the app answers (its task's news) is printed for the harness to read.
+/// `oyez install-release`: this release's own updater (`core::install`) put to the DMG of a
+/// release after it, with a release's trust, as each release's review asks every release before it
+/// (`xtask release --upgrades`). Exit 1 on any refusal, never 2, which says a command unknown.
+fn install_release(args: &[String]) -> ExitCode {
+    let scratch = std::env::temp_dir().join(format!("oyez-install-release-{}", std::process::id()));
+    let installed = install::asked(args).and_then(|asked| {
+        install::install_from(&asked.dmg, &asked.sha256, asked.version, &asked.app, &Trust::release(), &scratch)
+            .map_err(|why| format!("oyez could not update: {why}"))
+    });
+    let _ = std::fs::remove_dir_all(&scratch);
+    match installed {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn status(args: &[String]) {
     let Some((word, flags)) = args.split_first() else {
         eprintln!("oyez status: say working, waiting or done");
