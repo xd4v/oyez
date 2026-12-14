@@ -96,9 +96,10 @@ pub fn steps(hooks: &[Hook], places: &[Place]) -> Vec<Step> {
         .collect()
 }
 
-/// The last `TAIL_LINES` lines of `output`, within `TAIL_BYTES`, as text.
+/// The last `TAIL_LINES` lines of `output`, within `TAIL_BYTES`, as text: as a terminal shows it
+/// (`plain`), what results and agents read.
 pub fn tail(output: &[u8]) -> String {
-    let text = String::from_utf8_lossy(output);
+    let text = plain(&String::from_utf8_lossy(output));
     let lines: Vec<&str> = text.trim_end_matches('\n').lines().collect();
     let mut kept = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
     if kept.len() > TAIL_BYTES {
@@ -106,6 +107,45 @@ pub fn tail(output: &[u8]) -> String {
         kept.drain(..cut);
     }
     kept
+}
+
+/// What a terminal's output says as text: its escapes (colours, titles, the cursor's moves) left
+/// out, a line written over after a carriage return (a progress bar) only as it was left.
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // Where the line being written starts in `out`: a carriage return writes over it.
+    let mut line = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                // A control sequence: its parameters, up to its final byte.
+                Some('[') => while chars.next().is_some_and(|c| !('\x40'..='\x7e').contains(&c)) {},
+                // A string (a title, a link, a folder): up to its bell or its string terminator.
+                Some(']' | 'P' | '_' | '^') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                // A character set chosen: its one byte more.
+                Some('(' | ')' | '*' | '+') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\r' => out.truncate(line),
+            '\n' => {
+                out.push('\n');
+                line = out.len();
+            }
+            c if c.is_control() && c != '\t' => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Runs `steps` in order, `told` after each, stopping at the first that does not go ok: the rest
@@ -131,8 +171,26 @@ const HELD: usize = 4 * TAIL_BYTES;
 /// does not hold the hooks up.
 const OUTPUT_WAIT: Duration = Duration::from_secs(1);
 
+/// Where a hook's output goes as it comes, besides its tail: a pane's terminal, so many columns
+/// wide.
+#[derive(Clone)]
+pub struct Watch {
+    pub columns: u16,
+    pub out: std::sync::Arc<dyn Fn(&[u8]) + Send + Sync>,
+}
+
+/// How wide a hook's terminal is when no pane watches it.
+const COLUMNS: u16 = 100;
+
 /// Runs one hook to its end, or stops it (its whole process group) at the runner's timeout.
 pub fn run_one(step: Step, runner: &Runner) -> Ran {
+    run_watched(step, runner, None)
+}
+
+/// As `run_one`, its output written to `watch` as it comes. It writes to a terminal of its own, as
+/// in a pane (its colours, a progress bar drawn in place), with no input: one that asks has no
+/// answer, and no terminal of its own to ask from, so it fails rather than waits.
+pub fn run_watched(step: Step, runner: &Runner, watch: Option<&Watch>) -> Ran {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -144,6 +202,18 @@ pub fn run_one(step: Step, runner: &Runner) -> Ran {
         let why = format!("{} is not there", dir.display());
         return done(step, Outcome::NotStarted(why), String::new());
     }
+    let columns = watch.map_or(COLUMNS, |watch| watch.columns);
+    let (reading, writing) = match crate::process::terminal(columns) {
+        Ok(terminal) => terminal,
+        Err(e) => return done(step, Outcome::NotStarted(format!("cannot make it a terminal: {e}")), String::new()),
+    };
+    let (out, err) = match (writing.try_clone(), writing.try_clone()) {
+        (Ok(out), Ok(err)) => (out, err),
+        (Err(e), _) | (_, Err(e)) => {
+            return done(step, Outcome::NotStarted(format!("cannot make it a terminal: {e}")), String::new());
+        }
+    };
+    drop(writing);
     let mut command = Command::new(&runner.shell);
     command
         .args(&runner.shell_args)
@@ -153,38 +223,43 @@ pub fn run_one(step: Step, runner: &Runner) -> Ran {
         // never the hook's: it gets the secret its run is handed, or none (decisions.md §10).
         .env_remove(crate::callers::SECRET_ENV)
         .env_remove(crate::socket::PANE_ENV)
+        // A terminal that draws colours, and nothing paged: no one is there to page.
+        .env("TERM", "xterm-256color")
+        .env("PAGER", "cat")
+        .env("GIT_PAGER", "cat")
         .envs(runner.env.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err))
         // A group of its own: stopping it stops all it started.
         .process_group(0);
     if let Some(repo) = &step.place.repo {
         command.env("REPO", repo);
     }
-    let mut child = match crate::process::spawn(&mut command) {
+    let spawned = crate::process::spawn(&mut command);
+    // The terminal's other end is the hook's alone: once it and all it started are gone, its
+    // output ends.
+    drop(command);
+    let mut child = match spawned {
         Ok(child) => child,
         Err(e) => {
             let why = format!("cannot start {} in {}: {e}", runner.shell.display(), dir.display());
             return done(step, Outcome::NotStarted(why), String::new());
         }
     };
-    // Its output and its errors, as they come, the last of them held.
+    // Its output, as it comes, watched; the last of it held.
     let held = Arc::new(Mutex::new(std::collections::VecDeque::<u8>::new()));
-    let (read_all, readers_done) = mpsc::channel();
-    let pipes: Vec<Box<dyn Read + Send>> = [
-        child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
-        child.stderr.take().map(|err| Box::new(err) as Box<dyn Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let readers = pipes.len();
-    for mut pipe in pipes {
-        let (held, read_all) = (held.clone(), read_all.clone());
+    let (read_all, reader_done) = mpsc::channel();
+    {
+        let (held, watch) = (held.clone(), watch.cloned());
+        let mut reading = reading;
         std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
-            while let Ok(read @ 1..) = pipe.read(&mut chunk) {
+            // A terminal whose other end is closed says so as an error: its end.
+            while let Ok(read @ 1..) = reading.read(&mut chunk) {
+                if let Some(watch) = &watch {
+                    (watch.out)(&chunk[..read]);
+                }
                 let mut held = held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 held.extend(&chunk[..read]);
                 let over = held.len().saturating_sub(HELD);
@@ -210,12 +285,7 @@ pub fn run_one(step: Step, runner: &Runner) -> Ran {
     };
     // What it left running in its group goes with it, so its output ends.
     stop_group(group);
-    let deadline = std::time::Instant::now() + OUTPUT_WAIT;
-    for _ in 0..readers {
-        if readers_done.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).is_err() {
-            break;
-        }
-    }
+    let _ = reader_done.recv_timeout(OUTPUT_WAIT);
     let output: Vec<u8> = held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().copied().collect();
     done(step, outcome, tail(&output))
 }
@@ -275,22 +345,48 @@ impl Prepared {
     /// Runs hook `at`, in every place, stopping at the first failure: how each went. Blocks while
     /// it runs (up to `TIMEOUT` a place): on a thread of its own.
     pub fn run_hook(&self, at: usize) -> Vec<Ran> {
-        self.run_hook_with(at, &[])
+        self.run_hook_with(at, &[], None)
     }
 
     /// As `run_hook`, its programs handed `handed` too: what is this run's alone (its secret).
-    pub fn run_hook_with(&self, at: usize, handed: &[(String, String)]) -> Vec<Ran> {
+    /// Watched, it is written there as its pane shows it (`hook_run`): its heading, then in each
+    /// place its command, its output as it comes and how it ended; a line's gap after it passed.
+    pub fn run_hook_with(&self, at: usize, handed: &[(String, String)], watch: Option<&Watch>) -> Vec<Ran> {
         let Some(hook) = self.hooks.get(at) else { return Vec::new() };
-        let steps = steps(std::slice::from_ref(hook), &self.places);
-        match &self.runner {
-            Some(runner) => {
-                let mut runner = runner.clone();
-                runner.env.extend_from_slice(handed);
-                run_all(steps, &runner, |_| {})
+        let say = |text: &str| {
+            if let Some(watch) = watch {
+                (watch.out)(text.as_bytes());
             }
+        };
+        let title = hook.title();
+        say(&crate::hook_run::heading(at + 1, self.hooks.len(), &title));
+        let Some(runner) = &self.runner else {
             // No shell: it could not start, and never passes for having run nowhere.
-            None => vec![not_started(hook, "this Mac has no shell to run hooks in")],
+            let ran = not_started(hook, "this Mac has no shell to run hooks in");
+            say(&crate::hook_run::ended(&title, &ran));
+            return vec![ran];
+        };
+        let mut runner = runner.clone();
+        runner.env.extend_from_slice(handed);
+        let several = self.places.len() > 1;
+        let columns = watch.map_or(COLUMNS, |watch| watch.columns).into();
+        let mut ran: Vec<Ran> = Vec::with_capacity(self.places.len());
+        for step in steps(std::slice::from_ref(hook), &self.places) {
+            // The first failure stops the rest.
+            if ran.iter().any(|done| done.outcome != Outcome::Ok) {
+                ran.push(Ran { step, outcome: Outcome::NotRun, duration: Duration::ZERO, tail: String::new() });
+                continue;
+            }
+            let repo = step.place.repo.as_deref().filter(|_| several);
+            say(&crate::hook_run::command(&step.command, repo, columns));
+            let done = run_watched(step.clone(), &runner, watch);
+            say(&crate::hook_run::ended(&title, &done));
+            ran.push(done);
         }
+        if ran.iter().all(|done| done.outcome == Outcome::Ok) {
+            say(crate::hook_run::GAP);
+        }
+        ran
     }
 }
 
@@ -397,6 +493,15 @@ mod tests {
             said,
             [("cargo test", "api"), ("cargo test", "web"), ("gh pr create", "api"), ("gh pr create", "web")]
         );
+    }
+
+    #[test]
+    fn a_terminal_s_output_reads_as_the_text_it_shows() {
+        assert_eq!(plain("\x1b[1m\x1b[32mCompiling\x1b[0m oyez\r\n"), "Compiling oyez\n", "colours");
+        assert_eq!(plain("Building [=> ] 1/3\rBuilding [==>] 3/3\r\ndone"), "Building [==>] 3/3\ndone", "a bar");
+        assert_eq!(plain("\x1b]0;title\x07a\x1b]8;;https://x\x1b\\b\x1b]8;;\x1b\\"), "ab", "titles, links");
+        assert_eq!(plain("\x1b(Ba\tb\x07\x1b[2K\x1b[1Gc"), "a\tbc", "a charset, a bell, a line cleared");
+        assert_eq!(plain("one\ntwo\r"), "one\n", "a line left empty");
     }
 
     #[test]

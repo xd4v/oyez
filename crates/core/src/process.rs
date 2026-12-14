@@ -22,6 +22,43 @@ pub fn spawn(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
 
+/// A terminal for a program to write to, `columns` wide: the end oyez reads, and the end the
+/// program writes to (its output and its errors). Both close on `exec`, made so holding
+/// `spawning`: no other child keeps them open (a program's output would never end).
+pub fn terminal(columns: u16) -> io::Result<(std::fs::File, std::os::fd::OwnedFd)> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    #[repr(C)]
+    struct WinSize {
+        rows: u16,
+        columns: u16,
+        x_pixels: u16,
+        y_pixels: u16,
+    }
+    unsafe extern "C" {
+        fn openpty(main: *mut i32, other: *mut i32, name: *mut u8, termios: *const u8, size: *const WinSize) -> i32;
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+    }
+    const F_SETFD: i32 = 2;
+    const FD_CLOEXEC: i32 = 1;
+    let size = WinSize { rows: 24, columns, x_pixels: 0, y_pixels: 0 };
+    let (mut main, mut other) = (-1, -1);
+    let _spawning = spawning();
+    // SAFETY: two descriptors written by `openpty`, owned from here on; no name or modes asked.
+    let made = unsafe { openpty(&mut main, &mut other, std::ptr::null_mut(), std::ptr::null(), &size) };
+    if made != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptors `openpty` just made, each owned once.
+    let (main, other) = unsafe { (std::fs::File::from_raw_fd(main), OwnedFd::from_raw_fd(other)) };
+    for fd in [std::os::fd::AsRawFd::as_raw_fd(&main), std::os::fd::AsRawFd::as_raw_fd(&other)] {
+        // SAFETY: a flag set on a descriptor owned above.
+        if unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok((main, other))
+}
+
 /// `command` run to its end with no input, its output and errors gathered.
 pub fn output(command: &mut Command) -> io::Result<Output> {
     spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?.wait_with_output()

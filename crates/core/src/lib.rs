@@ -29,6 +29,7 @@ pub mod goto;
 pub mod highlight;
 pub mod histories;
 pub mod history;
+pub mod hook_run;
 pub mod hook_trust;
 pub mod hooks;
 pub mod ink;

@@ -1153,7 +1153,7 @@ impl Workspace {
         let pass = crate::socket_server::admit(origin, cx);
         let running = crate::own_thread::spawn("oyez-hooks", move || {
             let handed: Vec<(String, String)> = pass.iter().map(|pass| pass.env()).collect();
-            let ran = prepared.run_hook_with(at, &handed);
+            let ran = prepared.run_hook_with(at, &handed, None);
             drop(pass);
             ran
         });
