@@ -96,6 +96,21 @@ fn mix(seed: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// What a pane is for, shown beside its handle in grey: the name given it (⌘R, an agent's
+/// `name`), else the program running in it, else its agent's (`claude` for one shell integration
+/// does not see); nothing when it runs nothing.
+pub fn what_for(name: Option<&str>, running: Option<&str>, agent: Option<&str>) -> Option<String> {
+    let name = name.map(str::trim).filter(|name| !name.is_empty());
+    name.or_else(|| running.and_then(program)).or(agent).map(String::from)
+}
+
+/// The program a command line runs: its first word, its folder dropped, the variables set before
+/// it skipped (`CLAUDE_CONFIG_DIR=… claude --resume 5f1c` runs `claude`).
+pub fn program(line: &str) -> Option<&str> {
+    let word = line.split_whitespace().find(|word| !word.contains('='))?;
+    Some(word.rsplit('/').next().unwrap_or(word))
+}
+
 /// The handle at `index` of every one there could be.
 fn handle(index: usize) -> String {
     let (first, rest) = (index / 350, index % 350);
@@ -137,6 +152,28 @@ mod tests {
 
     fn every() -> impl Iterator<Item = String> {
         (0..COUNT).map(handle)
+    }
+
+    #[test]
+    fn a_command_line_runs_its_first_word_its_folder_and_variables_dropped() {
+        assert_eq!(program("nodemon app.js"), Some("nodemon"));
+        assert_eq!(program("/usr/local/bin/nodemon app.js"), Some("nodemon"));
+        assert_eq!(program("CLAUDE_CONFIG_DIR=/Users/me/.claude-x claude --resume 5f1c"), Some("claude"));
+        assert_eq!(program("  pi  "), Some("pi"));
+        assert_eq!((program(""), program("   "), program("A=1 B=2")), (None, None, None));
+    }
+
+    #[test]
+    fn a_pane_is_for_the_name_given_else_what_runs_else_its_agent() {
+        assert_eq!(what_for(Some("dev server"), Some("nodemon app.js"), None).as_deref(), Some("dev server"));
+        assert_eq!(
+            what_for(Some("  "), Some("nodemon app.js"), None).as_deref(),
+            Some("nodemon"),
+            "an empty name is none"
+        );
+        assert_eq!(what_for(None, Some("cargo test --workspace"), Some("claude")).as_deref(), Some("cargo"));
+        assert_eq!(what_for(None, None, Some("pi")).as_deref(), Some("pi"));
+        assert_eq!(what_for(None, None, None), None, "a shell at its prompt: the handle alone");
     }
 
     #[test]
