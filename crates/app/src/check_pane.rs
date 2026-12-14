@@ -70,7 +70,7 @@ impl CheckPane {
 
     /// Its tab: the hook, after a coral dot.
     pub fn face(&self) -> pane::Face {
-        pane::Face { label: self.title.clone(), dot: Some(DotState::Failed), unsaved: false }
+        pane::Face { handle: None, label: self.title.clone(), dot: Some(DotState::Failed), unsaved: false }
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {

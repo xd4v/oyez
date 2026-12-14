@@ -1,18 +1,33 @@
 //! What every pane shares (decisions.md §6 Space): its header, one line of meta text over a
 //! hairline, a terminal's or a file's; and how a file pane's editor draws.
 
-use gpui::{Div, InteractiveElement, ParentElement, SharedString, Styled, div, px, relative};
+use gpui::{
+    Div, HighlightStyle, InteractiveElement, ParentElement, SharedString, Styled, StyledText, div, px, relative,
+};
 
 use crate::dot::DotState;
 use crate::theme::{colour, layout, space, text};
 
 /// What a tab shows of itself in its pane's strip (`oyez-tabs`): its label, its agent's dot,
-/// and whether a file in it has changes not saved (`drag.rs*`).
+/// and whether a file in it has changes not saved (`drag.rs*`). A terminal's label is what it is
+/// for, after its handle and in grey (`oyez-pane-names`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Face {
+    pub handle: Option<SharedString>,
     pub label: SharedString,
     pub dot: Option<DotState>,
     pub unsaved: bool,
+}
+
+impl Face {
+    /// The tab's name in words: its handle and what it is for (`tamo claude`), else its label.
+    pub fn said(&self) -> SharedString {
+        match (&self.handle, self.label.is_empty()) {
+            (Some(handle), true) => handle.clone(),
+            (Some(handle), false) => format!("{handle} {}", self.label).into(),
+            (None, _) => self.label.clone(),
+        }
+    }
 }
 
 /// A pane's header row, its contents to add: quiet meta text, padded, over a hairline.
@@ -39,6 +54,18 @@ pub fn name(label: impl Into<SharedString>) -> Div {
         .max_w(px(layout::TAB_LABEL_MOST))
         .truncate()
         .child(label.into())
+}
+
+/// A terminal's name, in its tab or its header: its handle, then what it is for in grey
+/// (`oyez-pane-names`), cut as one name is, what it is for first.
+pub fn named(handle: SharedString, what_for: Option<SharedString>) -> Div {
+    let label: SharedString = match &what_for {
+        Some(what_for) => format!("{handle} {what_for}").into(),
+        None => handle.clone(),
+    };
+    let grey = HighlightStyle { color: Some(colour::TEXT_SECONDARY.into()), ..HighlightStyle::default() };
+    let text = StyledText::new(label.clone()).with_highlights(what_for.map(|_| (handle.len()..label.len(), grey)));
+    div().debug_selector(|| "pane-name".into()).min_w_0().max_w(px(layout::TAB_LABEL_MOST)).truncate().child(text)
 }
 
 /// A pane's `copied`, said in its header for a moment (`COPIED_SAID`) once a selection let go of

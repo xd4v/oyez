@@ -148,6 +148,8 @@ pub struct TerminalView {
     /// What the header says: the program, or your shell, unless the pane was named.
     title: SharedString,
     name: Option<SharedString>,
+    /// Its handle (`pane_handles`), given by its space.
+    handle: Option<SharedString>,
     /// The header's field while the pane is being named.
     renaming: Option<(Entity<InputState>, Vec<Subscription>)>,
     /// One of two or more tabs in its pane: the strip is its header, and it draws none.
@@ -410,6 +412,7 @@ impl TerminalView {
             running_ticks: 0,
             title,
             name: None,
+            handle: None,
             renaming: None,
             in_strip: false,
             text_size: terminal::TEXT_SIZE,
@@ -532,10 +535,43 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Its handle (`pane_handles`): what its tab and header lead with.
+    pub fn set_handle(&mut self, handle: Option<String>, cx: &mut Context<Self>) {
+        self.handle = handle.map(SharedString::from);
+        cx.notify();
+    }
+
+    /// How it is said to an agent: its handle, then what it is for, a command whole (`fabu cargo
+    /// test --workspace`), a run's after it ended.
+    pub fn listed_name(&self) -> String {
+        let Some(handle) = &self.handle else { return self.header_name().to_string() };
+        let name = self.name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        let line = self.running.as_ref().and_then(|(_, _, running)| running.line.as_deref());
+        let run = self.run.as_ref().map(|run| run.command.as_str());
+        let agent = self.agent.as_ref().and_then(|agent| agent.harness.as_deref());
+        match name.or(line).or(run).or(agent) {
+            Some(what_for) => format!("{handle} {what_for}"),
+            None => handle.to_string(),
+        }
+    }
+
+    /// What it is for, beside its handle in grey: the name given it, else what runs in it, else its
+    /// agent; `None` at its prompt.
+    fn what_for(&self) -> Option<SharedString> {
+        let running = self.running.as_ref().and_then(|(_, _, running)| running.line.as_deref());
+        let run = self.run.as_ref().filter(|run| run.ended.is_none()).map(|run| run.command.as_str());
+        let agent = self.agent.as_ref().and_then(|agent| agent.harness.as_deref());
+        oyez_core::pane_handles::what_for(self.name.as_deref(), running.or(run), agent).map(SharedString::from)
+    }
+
     /// Turns the header into a field for naming the pane: Return or clicking away keeps the name,
     /// Escape leaves it as it was.
     pub fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.name.clone().unwrap_or_else(|| self.title.clone());
+        // What it is for, beside its handle; without one, its whole name.
+        let current = match &self.handle {
+            Some(_) => self.name.clone().or_else(|| self.what_for()).unwrap_or_default(),
+            None => self.name.clone().unwrap_or_else(|| self.title.clone()),
+        };
         let input = cx.new(|cx| InputState::new(window, cx));
         // Selected, so typing replaces it.
         input.update(cx, |input, cx| {
@@ -596,10 +632,16 @@ impl TerminalView {
         }
     }
 
-    /// What its tab shows: the header's name, and its agent's dot.
+    /// What its tab shows: its handle and what it is for, else the header's name; and its agent's
+    /// dot.
     pub fn face(&self) -> crate::pane::Face {
+        let label = match &self.handle {
+            Some(_) => self.what_for().unwrap_or_default(),
+            None => self.header_name(),
+        };
         crate::pane::Face {
-            label: self.header_name(),
+            handle: self.handle.clone(),
+            label,
             dot: self.agent.as_ref().map(DotState::of_agent),
             unsaved: false,
         }
@@ -788,8 +830,15 @@ impl TerminalView {
         (self.header_name().to_string(), self.header_right().map(|(words, _)| words))
     }
 
-    /// The header's name: one you gave the pane, else the agent in it, else its program.
+    /// The header's name: its handle and what it is for (`tamo claude`); without a handle, one you
+    /// gave the pane, else the agent in it, else its program.
     fn header_name(&self) -> SharedString {
+        if let Some(handle) = &self.handle {
+            return match self.what_for() {
+                Some(what_for) => format!("{handle} {what_for}").into(),
+                None => handle.clone(),
+            };
+        }
         let harness = self.agent.as_ref().and_then(|agent| agent.harness.as_deref());
         let run = self.run.as_ref().map(|run| SharedString::from(run.command.clone()));
         self.name.clone().or(run).unwrap_or_else(|| {
@@ -1382,7 +1431,13 @@ impl Render for TerminalView {
             match self.rename_field(cx) {
                 Some(field) => header.child(field),
                 // At the right: what its agent is doing, else the command running at the prompt.
-                None => header.child(crate::pane::name(self.header_name())).children(self.header_right_element()),
+                None => {
+                    let name = match &self.handle {
+                        Some(handle) => crate::pane::named(handle.clone(), self.what_for()),
+                        None => crate::pane::name(self.header_name()),
+                    };
+                    header.child(name).children(self.header_right_element())
+                }
             }
         });
         let body = div()
@@ -2204,6 +2259,21 @@ mod tests {
         let told = told.borrow();
         assert_eq!(told.len(), 1, "told once, not every frame: {told:?}");
         assert_eq!(told[0].as_ref().and_then(|running| running.line.as_deref()), Some("cargo test"));
+    }
+
+    #[gpui::test]
+    fn what_runs_shows_beside_its_handle_and_goes_when_it_ends(cx: &mut TestAppContext) {
+        let script = "printf ready; sleep 0.3; printf '\\033]133;C;cmdline_url=/usr/local/bin/nodemon%%20app.js\\007'; \
+                      sleep 0.6; printf '\\033]133;D;0\\007'; sleep 5";
+        let (view, cx) = pane(script, "ready", cx);
+        view.update(cx, |view, cx| view.set_handle(Some("rizu".into()), cx));
+        let face = |view: &Entity<TerminalView>, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.face());
+        assert!(wait_for(&view, cx, |view, cx| face(view, cx).label == "nodemon"), "{:?}", face(&view, cx));
+        assert_eq!(face(&view, cx).handle.as_deref(), Some("rizu"));
+        assert_eq!(view.read_with(cx, |view, _| view.header_words().0), "rizu nodemon");
+        assert!(wait_for(&view, cx, |view, cx| face(view, cx).label.is_empty()), "ended: its handle alone");
+        view.update(cx, |view, cx| view.set_name(Some("dev server".into()), cx));
+        assert_eq!(face(&view, cx).label.as_ref(), "dev server");
     }
 
     #[gpui::test]

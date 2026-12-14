@@ -418,7 +418,7 @@ impl DiffPane {
             Some(Loaded { branch, base: None, .. }) => format!("diff \u{b7} {branch}"),
             None => "diff".to_string(),
         };
-        pane::Face { label: label.into(), dot: None, unsaved: false }
+        pane::Face { handle: None, label: label.into(), dot: None, unsaved: false }
     }
 
     /// What its header says at the right: `since you looked | whole branch`.

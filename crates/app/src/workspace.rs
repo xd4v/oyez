@@ -3777,7 +3777,8 @@ mod tests {
             agents.report_with(&task("drag-cards"), PaneId(0), Report::Working, claude, now, cx).unwrap();
         });
         let sent = ask_live(&workspace, send(), cx).borrow().clone();
-        let who = Some(Ok(Reply::Sent { agent: "Claude Code".into(), pane: PaneId(0) }));
+        let handle = terminal.read_with(cx, |t, _| t.face().handle.unwrap());
+        let who = Some(Ok(Reply::Sent { agent: format!("{handle} claude"), pane: PaneId(0) }));
         assert_eq!(sent, who, "who got it, and where");
         let typed =
             until(cx, &|cx| terminal.read_with(cx, |t, _| t.screen_text()).contains("/quality-check and report"));

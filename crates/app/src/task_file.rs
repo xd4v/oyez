@@ -249,7 +249,7 @@ impl TaskFileView {
 
     /// What its tab shows: the file's name. It saves itself, so it is never unsaved for long.
     pub fn face(&self) -> pane::Face {
-        pane::Face { label: self.title(), dot: None, unsaved: false }
+        pane::Face { handle: None, label: self.title(), dot: None, unsaved: false }
     }
 
     /// What its header says at the right: an agent's edit clashing with yours, and the choice;

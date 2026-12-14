@@ -123,7 +123,12 @@ impl Render for TabPreview {
             .text_color(colour::TEXT)
             .whitespace_nowrap()
             .children(self.face.dot.map(|state| dot(state, id, cx.reduce_motion())))
-            .child(self.face.label.clone())
+            .child(match self.face.handle.clone() {
+                Some(handle) => {
+                    crate::pane::named(handle, (!self.face.label.is_empty()).then(|| self.face.label.clone()))
+                }
+                None => div().child(self.face.label.clone()),
+            })
     }
 }
 
@@ -192,6 +197,12 @@ pub struct SpaceView {
 }
 
 /// A tab closed, where it goes back, and what it comes back as.
+/// What chooses a new pane's handle: the clock, so two spaces opened alike differ, and the pane.
+fn handle_seed(pane: PaneId) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    (now.as_nanos() as u64) ^ pane.0.rotate_left(32)
+}
+
 struct ClosedTab {
     closed: Closed,
     reopens: Reopens,
@@ -591,7 +602,7 @@ impl SpaceView {
 
     /// Tells the diff and a hook's output which agent what they send goes to, by its tab's name.
     fn tell_diff_its_agent(&self, cx: &mut Context<Self>) {
-        let agent = self.agent_pane(cx).and_then(|pane| self.face(pane, cx)).map(|face| face.label);
+        let agent = self.agent_pane(cx).and_then(|pane| self.face(pane, cx)).map(|face| face.said());
         let senders: Vec<FilePane> = self.files.values().cloned().collect();
         for file in senders {
             match file {
@@ -660,7 +671,7 @@ impl SpaceView {
         let pane = self.agent_pane(cx)?;
         let terminal = self.panes.get(&pane)?;
         terminal.update(cx, |terminal, _| terminal.send_message(note));
-        Some((self.face(pane, cx).map_or_else(|| format!("pane {}", pane.0).into(), |face| face.label), pane))
+        Some((self.face(pane, cx).map_or_else(|| format!("pane {}", pane.0).into(), |face| face.said()), pane))
     }
 
     /// A message for the space's agent, from `oyez send`: who got it and where, or why nobody did.
@@ -1411,7 +1422,8 @@ impl SpaceView {
     fn pane_line(&self, pane: PaneId, cx: &App) -> String {
         let said = match (self.panes.get(&pane), self.files.get(&pane)) {
             (Some(terminal), _) => {
-                let (name, right) = terminal.read(cx).header_words();
+                let terminal = terminal.read(cx);
+                let (name, right) = (terminal.listed_name(), terminal.header_words().1);
                 right.map_or(name.clone(), |right| format!("{name} \u{b7} {right}"))
             }
             (None, Some(FilePane::Task(_))) => "the task's file".to_string(),
@@ -1540,6 +1552,7 @@ impl SpaceView {
         }
         let text_size = self.text_size;
         let name = self.layout.name(pane).map(String::from);
+        let handle = self.layout.give_handle(pane, handle_seed(pane)).to_string();
         if let Some(cwd) = &cwd {
             self.opened_in.insert(pane, cwd.clone());
         }
@@ -1549,6 +1562,7 @@ impl SpaceView {
             let mut terminal = TerminalView::restored(program, cwd, env, restore, first, window, cx);
             terminal.set_text_size(text_size, cx);
             terminal.set_name(name, cx);
+            terminal.set_handle(Some(handle), cx);
             if let Some(tasks) = tasks {
                 terminal.set_tasks(tasks);
             }
@@ -1696,8 +1710,8 @@ impl SpaceView {
         }
     }
 
-    /// Its terminal panes as search reads them: each pane's number, its name (a renamed tab's,
-    /// else its agent's, else `shell`), and what reads its text off the UI thread.
+    /// Its terminal panes as search reads them: each pane's number, its name (its handle and what
+    /// it is for, `search::pane_name_with`), and what reads its text off the UI thread.
     pub fn terminal_readers(&self, cx: &App) -> Vec<(u64, Arc<str>, oyez_terminal::session::Reader)> {
         self.layout
             .tabs()
@@ -1705,7 +1719,11 @@ impl SpaceView {
             .filter_map(|pane| {
                 let reader = self.panes.get(&pane)?.read(cx).reader()?;
                 let agent = self.agents.get(&pane).and_then(|agent| agent.harness.as_deref());
-                Some((pane.0, oyez_core::search::pane_name(self.layout.name(pane), agent), reader))
+                Some((
+                    pane.0,
+                    oyez_core::search::pane_name_with(self.layout.handle(pane), self.layout.name(pane), agent),
+                    reader,
+                ))
             })
             .collect()
     }
@@ -1760,6 +1778,9 @@ impl SpaceView {
             return;
         }
         let reopens = self.reopens(pane, cx);
+        if !in_view {
+            self.layout.release(pane);
+        }
         if in_view {
             let Some(closed) = self.layout.close_tab(pane) else { return };
             if let Some(reopens) = reopens.filter(|_| !self.runs.get(&pane).is_some_and(|entry| entry.made)) {
@@ -2261,10 +2282,16 @@ impl SpaceView {
         let draggable = renaming.is_none();
         let label: AnyElement = match renaming {
             Some(field) => div().w(px(layout::TAB_RENAME_WIDTH)).child(field).into_any_element(),
-            None => {
-                let unsaved = if face.unsaved { "*" } else { "" };
-                crate::pane::name(format!("{}{unsaved}", face.label)).into_any_element()
-            }
+            None => match face.handle.clone() {
+                Some(handle) => {
+                    let what_for = (!face.label.is_empty()).then(|| face.label.clone());
+                    crate::pane::named(handle, what_for).into_any_element()
+                }
+                None => {
+                    let unsaved = if face.unsaved { "*" } else { "" };
+                    crate::pane::name(format!("{}{unsaved}", face.label)).into_any_element()
+                }
+            },
         };
         let dragged = self.dragging_tab == Some(tab);
         let indicator = match self.drop {
@@ -3395,6 +3422,48 @@ mod tests {
         settle(cx);
         let face = space.read_with(cx, |space, cx| space.face(tab, cx)).unwrap();
         assert_eq!(face.label.as_ref(), "logs");
+        let handle = space.read_with(cx, |space, _| space.layout.handle(tab).map(SharedString::from));
+        assert!(handle.is_some() && face.handle == handle, "what it is for named, never its handle");
+    }
+
+    #[gpui::test]
+    fn every_terminal_tab_gets_a_handle_of_its_own_shown_in_its_tab(cx: &mut TestAppContext) {
+        let (space, cx) = space(cx);
+        cx.simulate_keystrokes("cmd-t cmd-d");
+        settle(cx);
+        let handles: Vec<String> = space.read_with(cx, |space, _| {
+            space.layout.tabs().iter().filter_map(|tab| space.layout.handle(*tab).map(String::from)).collect()
+        });
+        assert_eq!(handles.len(), 3, "{handles:?}");
+        assert!(handles.iter().all(|h| oyez_core::pane_handles::is_handle(h)), "{handles:?}");
+        let mut unique = handles.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), 3, "{handles:?}");
+        let tab = PaneId(focused(&space, cx));
+        let face = space.read_with(cx, |space, cx| space.face(tab, cx)).unwrap();
+        let given = space.read_with(cx, |space, _| space.layout.handle(tab).unwrap().to_string());
+        assert_eq!(face.handle.as_deref(), Some(given.as_str()));
+        assert_eq!(face.label.as_ref(), "", "a shell at its prompt: its handle alone");
+    }
+
+    #[gpui::test]
+    fn a_space_saved_before_handles_gives_each_terminal_one_and_keeps_its_name(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+        let mut layout = Layout::default();
+        let (shell, file) = (layout.new_tab(), layout.new_tab());
+        layout.rename(shell, "server");
+        layout.focus(shell);
+        let panes = [(file, SavedPane { task_file: true, ..SavedPane::default() })].into();
+        space_file::save(&vault.0, &task(), &SavedSpace { layout, panes, arrange: None }).unwrap();
+        let (space, cx) = saved_space(cx, &vault.0, &vault.0);
+        let (handles, face) = space.read_with(cx, |space, cx| {
+            let handles: Vec<Option<String>> =
+                [PaneId(0), shell, file].iter().map(|tab| space.layout.handle(*tab).map(String::from)).collect();
+            (handles, space.face(shell, cx).unwrap())
+        });
+        assert!(handles[0].is_some() && handles[1].is_some(), "{handles:?}");
+        assert_eq!(handles[2], None, "a file's path is its handle");
+        assert_eq!(face.label.as_ref(), "server", "beside its handle, in grey");
     }
 
     #[gpui::test]
@@ -3494,6 +3563,7 @@ mod tests {
         let after = space.read_with(cx, |space, _| space.layout.clone());
         assert_eq!(after.root(), before.root(), "ratios included");
         assert_eq!(after.names(), before.names(), "under its name");
+        assert_eq!(after.handles(), before.handles(), "and its handle");
         let every_tab_runs = space.read_with(cx, |space, _| after.tabs().iter().all(|t| space.panes.contains_key(t)));
         assert!(every_tab_runs);
         cx.simulate_keystrokes("cmd-shift-t");
@@ -3829,10 +3899,11 @@ mod tests {
         use oyez_core::agents::{Detail, Report};
         let claude = Detail { harness: Some("claude".into()), command: Some("cargo test".into()), ..Detail::default() };
         let (name, right) = said(cx, Report::Working, claude);
-        assert_eq!(name, "Claude Code");
+        let handle = terminal.read_with(cx, |terminal, _| terminal.face().handle.unwrap());
+        assert_eq!(name, format!("{handle} claude"), "its handle, then its agent");
         assert!(right.as_deref().is_some_and(|right| right.starts_with("running cargo test \u{b7} ")), "{right:?}");
         let asks = Detail { message: Some("Claude needs your permission to use Bash".into()), ..Detail::default() };
-        assert_eq!(said(cx, Report::NeedsYou, asks), ("Claude Code".into(), Some("needs permission".into())));
+        assert_eq!(said(cx, Report::NeedsYou, asks), (format!("{handle} claude"), Some("needs permission".into())));
         // Typing or choosing answers nothing; Enter answers its prompt, and it runs what it asked to.
         cx.update(|window, cx| window.focus(&terminal.focus_handle(cx), cx));
         let header = |cx: &mut VisualTestContext| terminal.read_with(cx, |terminal, _| terminal.header_words()).1;
@@ -4839,7 +4910,9 @@ mod tests {
         space_file::save(&vault.0, &task(), &saved).unwrap();
 
         let (space, cx) = saved_space(cx, &vault.0, &vault.0);
-        assert!(space.read_with(cx, |space, _| space.layout == layout), "tree, ratio, name and focus");
+        let back = space.read_with(cx, |space, _| space.layout.clone());
+        let kept = |layout: &Layout| (layout.root().clone(), layout.names().clone(), layout.focused());
+        assert_eq!(kept(&back), kept(&layout), "tree, ratio, name and focus");
         let terminal = |pane| space.read_with(cx, |space, _| space.panes[&pane].clone());
         let (left_view, right_view) = (terminal(PaneId(0)), terminal(right));
         let folder = |view: &Entity<TerminalView>, cx: &mut VisualTestContext| {
