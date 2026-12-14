@@ -308,7 +308,41 @@ impl TerminalView {
         if let Some(pid) = session.as_ref().ok().and_then(Session::pid) {
             crate::test_support::ends_with_the_test(pid);
         }
+        TerminalView::over(session, title, window, cx)
+    }
 
+    /// A pane with no program, showing what it is fed (`Session::fed`, `feeder`): a column's run
+    /// of hooks, each of its programs on a terminal of its own. `restore`, what it showed before,
+    /// first. No cursor: nothing types into it.
+    pub fn fed(restore: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) -> TerminalView {
+        let mut shown = restore;
+        shown.extend_from_slice(b"\x1b[?25l");
+        let session = Session::fed(Options {
+            program: None,
+            working_directory: None,
+            env: HashMap::new(),
+            size: GridSize { columns: 80, lines: 24 },
+            cell_width: 7,
+            cell_height: terminal::ROW_HEIGHT as u16,
+            scrollback: terminal::SCROLLBACK,
+            restore: shown,
+            palette: terminal::PALETTE,
+        });
+        TerminalView::over(Ok(session), SharedString::default(), window, cx)
+    }
+
+    /// What writes into it, when it has no program (`fed`).
+    pub fn feeder(&self) -> Option<oyez_terminal::session::Feeder> {
+        self.session.as_ref().ok()?.feeder()
+    }
+
+    /// A pane over `session`, its header saying `title` until it is named.
+    fn over(
+        session: Result<Session, String>,
+        title: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TerminalView {
         let wakeups = session.as_ref().ok().map(|session| {
             let wakeup = session.wakeup();
             cx.spawn(async move |this, cx| {
