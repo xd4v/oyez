@@ -1034,3 +1034,22 @@ fn check_fails_while_a_file_is_wrong_and_says_where_in_its_json_too() {
     fs::write(vault.0.join("repos.yml"), "github.com/acme/api:\n  setup:\n    - npm ci\n").unwrap();
     assert_eq!(vault.ok(&["check"]), "every file reads as written\n");
 }
+
+#[test]
+fn install_release_says_why_it_refuses_and_never_exits_as_an_unknown_command() {
+    // Exit 2 is how a release's review knows an `oyez` older than the command: this one is never 2.
+    let vault = Vault::new();
+    let (code, _, err) = vault.oyez(&["install-release"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("usage: oyez install-release"), "{err}");
+    let dir = std::env::temp_dir().join(format!("oyez-install-release-{}", std::process::id()));
+    fs::create_dir_all(dir.join("oyez.app")).unwrap();
+    let dmg = dir.join("oyez.dmg");
+    fs::write(&dmg, "not the release").unwrap();
+    let app = dir.join("oyez.app");
+    let (dmg, app) = (dmg.to_string_lossy().into_owned(), app.to_string_lossy().into_owned());
+    let (code, _, err) = vault.oyez(&["install-release", &dmg, &"0".repeat(64), "0.4.0", &app]);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(code, 1);
+    assert_eq!(err.trim(), "oyez could not update: the download is not the release the feed names");
+}

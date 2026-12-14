@@ -90,6 +90,18 @@ Homebrew would, only in the simple case. Built in `core::install`.
    release its own updater refuses is never published. Checked against the real v0.1.1 DMG
    (`core/tests/install.rs`, ignored: it needs the network): downloaded, checked and in place in
    4.6 s.
+4. **Every past release's updater is asked too** (David, 14 December 2026: "This can't break,
+   else we're fucked"). The code that runs is the one in the copies already out, not this
+   release's: `oyez install-release <dmg> <sha256> <version> <path to oyez.app>` (not in the help)
+   runs a release's own updater, with a release's trust, and `xtask release --upgrades` runs each
+   past release's on the new DMG, in a folder of its own, beside its check that old copies read
+   new files. A refusal stops the release. A release older than the command (0.1.0, 0.1.1) answers
+   `unknown command` (exit 2; the command itself never exits 2) and is said, not asked: from the
+   release after the first that has it, every release is checked by every updater before it.
+- **To try it before a release** (a development build only): `OYEZ_SHOW_UPDATE=real` announces a
+  real release out with its DMG (`core::updates::TRY_WITH`, v0.1.1), and `OYEZ_UPDATE_AS=itself`
+  takes the copy as a download on a Mac without Homebrew, so *update* puts the real signed
+  release in place of the development bundle it runs from, and *restart* opens it.
 - **No quarantine prompt:** what `curl` downloads is not marked as from the Internet, and oyez has
   run Gatekeeper's check itself, so the new oyez opens without macOS asking.
 - **What it does not do:** ask an admin password for a folder not yours (Sparkle's one gain over

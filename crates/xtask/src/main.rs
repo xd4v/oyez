@@ -309,7 +309,8 @@ fn step(label: &str, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(),
 }
 
 /// `cargo xtask release --upgrades`: each release out, its `oyez` (downloaded once, kept in
-/// `~/Library/Caches/oyez-release/`), reads what this version writes and moves a task in it; and
+/// `~/Library/Caches/oyez-release/`), reads what this version writes and moves a task in it, and
+/// its own updater puts this version's DMG in place (the code its copies out there run); and
 /// the app the review made keeps the last release's designated requirement, so macOS keeps the
 /// permissions it gave. After `cargo xtask release`, from the same commit.
 fn check_upgrades() -> Result<(), String> {
@@ -324,10 +325,16 @@ fn check_upgrades() -> Result<(), String> {
     };
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("no home folder")?;
     let cache = home.join("Library/Caches/oyez-release");
+    let out = target(&root).join("universal/release");
+    let sha256 = made_here(&out, git(&root, &["rev-parse", "HEAD"])?.trim(), version)
+        .ok_or("no DMG made from this commit: cargo xtask release first, this reads what it made")?;
     for older in &past {
         let kept = past_release(&cache, &older.to_string())?;
         step(&format!("oyez {older} reads and moves a task in what {version} writes"), &mut || {
             old_reads_new(&kept.join("oyez"))
+        })?;
+        step(&format!("oyez {older}'s own update puts {version}'s DMG in place"), &mut || {
+            past_updater_installs(&kept.join("oyez"), &out, &sha256, version, older)
         })?;
     }
     step(&format!("macOS keeps the permissions it gave {last}"), &mut || {
@@ -347,6 +354,42 @@ fn check_upgrades() -> Result<(), String> {
             )
         })
     })
+}
+
+/// The updater of the release `older` (its `oyez install-release`) puts the DMG in `out` in place
+/// of a copy of the app made, in a folder of its own, with a release's trust: what each of its
+/// copies out there will do. A release older than the command is said, not asked.
+fn past_updater_installs(
+    oyez: &Path,
+    out: &Path,
+    sha256: &str,
+    version: &str,
+    older: &oyez_core::updates::Version,
+) -> Result<(), String> {
+    let dir = out.join("past-updater");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let copy = dir.join(oyez_core::install::APP);
+    let app = out.join(oyez_core::install::APP);
+    let copied = Command::new("ditto").arg(&app).arg(&copy).status().map_err(|e| format!("ditto: {e}"))?;
+    if !copied.success() {
+        return Err(format!("ditto {} failed", app.display()));
+    }
+    let ran = Command::new(oyez)
+        .args([oyez_core::install::COMMAND, &out.join(release::DMG).to_string_lossy(), sha256, version])
+        .arg(&copy)
+        .output()
+        .map_err(|e| format!("{}: {e}", oyez.display()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ran = ran?;
+    let said = String::from_utf8_lossy(&ran.stderr);
+    match upgrades::updater_answered(ran.status.code().unwrap_or(-1), &said)? {
+        true => Ok(()),
+        false => {
+            println!("release: oyez {older} is older than its updater could be asked: not checked");
+            Ok(())
+        }
+    }
 }
 
 /// `cargo xtask release --published`: once it is out, what users get is this release. The cask's

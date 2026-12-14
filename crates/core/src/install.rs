@@ -245,6 +245,33 @@ fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
     }
 }
 
+/// `oyez install-release <dmg> <sha256> <version> <app>`: what each release's review asks every
+/// release before it, so a release no copy out there could install is never published
+/// (`xtask release --upgrades`). Not in the help: it is for that check alone.
+pub const COMMAND: &str = "install-release";
+
+/// What `oyez install-release` was given: the DMG, its SHA-256, its version, and the copy to put it
+/// in place of, which must be an `oyez.app`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    pub dmg: PathBuf,
+    pub sha256: String,
+    pub version: Version,
+    pub app: PathBuf,
+}
+
+/// Reads `oyez install-release`'s arguments; why not, as its usage.
+pub fn asked(args: &[String]) -> Result<Asked, String> {
+    let usage = || format!("usage: oyez {COMMAND} <dmg> <sha256> <version> <path to {APP}>");
+    let [dmg, sha256, version, app] = args else { return Err(usage()) };
+    let version = Version::parse(version).ok_or_else(usage)?;
+    let app = PathBuf::from(app);
+    if app.file_name().is_none_or(|name| name != APP) {
+        return Err(usage());
+    }
+    Ok(Asked { dmg: dmg.into(), sha256: sha256.clone(), version, app })
+}
+
 /// The SHA-256 of the file at `path`, in lowercase hex, by the system's CommonCrypto.
 pub fn sha256(path: &Path) -> std::io::Result<String> {
     // `CC_SHA256_CTX`, as `<CommonCrypto/CommonDigest.h>` declares it.
@@ -321,6 +348,38 @@ mod tests {
             "anchor apple generic and identifier \"sh.oyez.app\" and certificate leaf[subject.OU] = \"3HSSNU456Z\""
         );
         assert!(trust.gatekeeper);
+    }
+
+    fn args(given: &[&str]) -> Vec<String> {
+        given.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn install_release_reads_a_dmg_its_sha256_its_version_and_the_copy() {
+        let given = args(&["/t/oyez.dmg", "ABCD", "0.4.0", "/t/updater/oyez.app"]);
+        assert_eq!(
+            asked(&given),
+            Ok(Asked {
+                dmg: "/t/oyez.dmg".into(),
+                sha256: "ABCD".into(),
+                version: Version::parse("0.4.0").unwrap(),
+                app: "/t/updater/oyez.app".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn install_release_refuses_anything_else_with_its_usage() {
+        let usage = "usage: oyez install-release <dmg> <sha256> <version> <path to oyez.app>";
+        for given in [
+            args(&[]),
+            args(&["/t/oyez.dmg", "ABCD", "0.4.0"]),
+            args(&["/t/oyez.dmg", "ABCD", "v0.4.0", "/t/oyez.app"]),
+            args(&["/t/oyez.dmg", "ABCD", "0.4.0", "/Applications/Safari.app"]),
+            args(&["/t/oyez.dmg", "ABCD", "0.4.0", "/t/oyez.app", "more"]),
+        ] {
+            assert_eq!(asked(&given), Err(usage.to_string()), "{given:?}");
+        }
     }
 
     #[test]
