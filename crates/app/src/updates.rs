@@ -34,7 +34,7 @@ pub enum Line {
     Answer(String),
     /// In the quiet tone: up to date or not reached (asked), updating, installed, not yet.
     Quiet(String),
-    /// In coral: a feed refused, Homebrew failing, or a restart.
+    /// In coral: a feed refused, Homebrew failing, or a restart that could not start.
     Failed(String),
     /// A newer oyez on disk, Homebrew done: `oyez 0.4 installed · restart`.
     Installed(Version),
@@ -56,6 +56,21 @@ struct State {
     checking: Option<bool>,
     /// Where the pointer is on a release out: what it brings shows while it is on either.
     pointer: Pointer,
+    /// oyez is restarting: quitting, the new one opened once it is gone.
+    restarting: bool,
+}
+
+impl State {
+    /// *restart* clicked: whether to start it, which is not while one is on its way, so a double
+    /// click opens one new oyez.
+    fn begin_restart(&mut self) -> bool {
+        !std::mem::replace(&mut self.restarting, true)
+    }
+
+    /// The restart could not start: oyez stays, and it can be tried again.
+    fn restart_failed(&mut self) {
+        self.restarting = false;
+    }
 }
 
 /// Whether the pointer is on the status bar's `is out · update`, and on the card above it, in
@@ -328,12 +343,18 @@ fn restart(to: Version, cx: &mut App) {
 
 /// Quits, the new oyez opened once this one is gone; what stops it is said, and it stays.
 fn restart_now(cx: &mut App) {
+    if !cx.global_mut::<State>().begin_restart() {
+        return;
+    }
     let reopening = cx.background_executor().spawn(async { reopen_when_gone() });
     cx.spawn(async move |cx| {
         let reopening = reopening.await;
         cx.update(|cx| match reopening {
             Ok(()) => crate::away::leave(crate::away::Leave::Quit, cx),
-            Err(why) => set_line(Some(Line::Failed(format!("oyez could not restart: {why}"))), cx),
+            Err(why) => {
+                cx.global_mut::<State>().restart_failed();
+                set_line(Some(Line::Failed(format!("oyez could not restart: {why}"))), cx);
+            }
         });
     })
     .detach();
@@ -372,11 +393,8 @@ pub fn quiet_element(window: &Window, cx: &App) -> Option<gpui::AnyElement> {
         Line::Failed(_) => return None,
         Line::Quiet(words) | Line::Answer(words) => return Some(said.child(words).into_any_element()),
         Line::Installed(to) => {
-            let link = link("update-restart", "restart", colour::YOU).hover(|link| link.text_color(colour::YOU_HOVER));
-            return Some(fact_then(
-                said.child(core::installed_said(to)),
-                link.on_click(move |_, _, cx| restart(to, cx)),
-            ));
+            let restart = you_link("update-restart", "restart").on_click(move |_, _, cx| restart(to, cx));
+            return Some(fact_then(said.child(core::installed_said(to)), restart));
         }
         Line::RestartAsks { said: what, .. } => {
             let anyway = link("update-restart-anyway", "restart anyway?", colour::FAILED);
@@ -399,16 +417,7 @@ pub fn quiet_element(window: &Window, cx: &App) -> Option<gpui::AnyElement> {
         .on_hover(|on: &bool, window, cx| point(window, Over::Line, *on, cx))
         .child(said.child(words))
         .child(div().text_color(colour::QUIET).child("\u{b7}"))
-        .child(
-            div()
-                .id("update-oyez")
-                .debug_selector(|| "update-oyez".into())
-                .cursor_pointer()
-                .text_color(colour::YOU)
-                .hover(|link| link.text_color(colour::YOU_HOVER))
-                .on_click(move |_, _, cx| update(to, cx))
-                .child("update"),
-        )
+        .child(you_link("update-oyez", "update").on_click(move |_, _, cx| update(to, cx)))
         // Above the line, its right edge a little past the line's.
         .children(card.map(|card| {
             let corner =
@@ -437,6 +446,11 @@ fn fact_then(said: gpui::Div, action: gpui::Stateful<gpui::Div>) -> gpui::AnyEle
 /// A word of the status bar's line to click, in `tone`.
 fn link(id: &'static str, words: &'static str, tone: gpui::Rgba) -> gpui::Stateful<gpui::Div> {
     div().id(id).debug_selector(move || id.into()).cursor_pointer().text_color(tone).child(words)
+}
+
+/// A word of the status bar's line you act on: blue, lighter under the pointer.
+fn you_link(id: &'static str, words: &'static str) -> gpui::Stateful<gpui::Div> {
+    link(id, words, colour::YOU).hover(|link| link.text_color(colour::YOU_HOVER))
 }
 
 /// The pointer came onto `over` or left it, in `window`: redrawn when what shows changed.
@@ -718,5 +732,14 @@ mod tests {
         assert_eq!(on_restart(to, counts(0, 2, 0)), None, "waiting, they come back waiting");
         assert_eq!(on_restart(to, counts(2, 1, 0)), Some(Line::RestartAsks { to, said: "2 agents working".into() }));
         assert_eq!(on_restart(to, counts(0, 0, 1)), Some(Line::RestartAsks { to, said: "1 hook running".into() }));
+    }
+
+    #[test]
+    fn a_restart_clicked_twice_opens_one_new_oyez() {
+        let mut state = State::default();
+        assert!(state.begin_restart(), "the first click restarts");
+        assert!(!state.begin_restart(), "a second before oyez quits does nothing");
+        state.restart_failed();
+        assert!(state.begin_restart(), "one that could not start can be tried again");
     }
 }
