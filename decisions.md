@@ -749,6 +749,7 @@ All in this folder, as HTML, and nothing else: no image of a mockup is committed
 | `oyez-done-timeline`, `oyez-done-range` | a board's done tasks by day, and its range menu |
 | `oyez-tip-rules` | shortcut hints, and their rules |
 | `oyez-setup` | a new task's first pane: its setup, what its copies lack |
+| `oyez-hooks-pane` | a column's hooks in a pane of the task: a run going, passed, failed, its tab and foot (proposed, `hooks-run-in-a-pane`) |
 | `oyez-move-confirm-script` | a hook of several lines asked about: every line of it, as written |
 | `oyez-settings-boards` | how moves, agents and the diff go: hooks confirmed, layouts, `## Implementation`, folds |
 | `oyez-settings-shortcuts` | shortcuts, our keys; changing one (press keys, cancel) |
