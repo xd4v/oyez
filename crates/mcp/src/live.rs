@@ -47,6 +47,9 @@ pub fn wrote(app: Option<&App>, here: Option<&str>, root: &std::path::Path, path
     let _ = app.call(request, ANSWER_WAIT);
 }
 
+/// Said when a live tool is called from outside an oyez pane: it has no task of its own.
+const NOT_IN_PANE: &str = "the live tools work from an oyez pane: run the agent in a task's pane";
+
 /// How long a request waits for the app beyond what it asks to wait for: its UI answers within 5 s.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
 
@@ -141,9 +144,7 @@ pub(crate) const TOOLS: [Tool; 8] = [
 /// Calls a live tool: what the app said, or why it could not be done.
 pub(crate) fn call(name: &str, arguments: &Json, here: Option<&str>, app: Option<&App>) -> Result<String, String> {
     let task = |named: Option<String>| -> Result<TaskId, String> {
-        let task = named
-            .or_else(|| here.map(String::from))
-            .ok_or_else(|| "the live tools work from an oyez pane: run the agent in a task's pane".to_string())?;
+        let task = named.or_else(|| here.map(String::from)).ok_or_else(|| NOT_IN_PANE.to_string())?;
         TaskId::parse(&task).map_err(|e| format!("`{task}`: {e}"))
     };
     let request = match name {
@@ -215,7 +216,7 @@ pub(crate) fn start(here: Option<&str>, app: Option<&App>, new: &str) -> Result<
 
 /// The pane's task and the pane, for a request from it.
 fn from_pane(here: Option<&str>, app: Option<&App>) -> Result<(TaskId, Option<PaneId>), String> {
-    let here = here.ok_or("the live tools work from an oyez pane: run the agent in a task's pane")?;
+    let here = here.ok_or(NOT_IN_PANE)?;
     let task = TaskId::parse(here).map_err(|e| format!("`{here}`: {e}"))?;
     Ok((task, app.and_then(|app| app.pane)))
 }
