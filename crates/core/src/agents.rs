@@ -141,6 +141,16 @@ pub fn starting(agent: Option<&Agent>) -> Result<(Harness, String), &'static str
     Ok((harness, start_line(harness, var)))
 }
 
+/// What the agent that asked hears of the one it started in `task`: where, and, when its setup
+/// runs first, that it starts once that ends.
+pub fn started_words(harness: Harness, task: &TaskId, pane: PaneId, after_setup: bool) -> String {
+    let agent = harness.title();
+    match after_setup {
+        true => format!("{agent} starts in {task} \u{b7} pane {} once its copies are set up", pane.0),
+        false => format!("started {agent} in {task} \u{b7} pane {}", pane.0),
+    }
+}
+
 /// What an agent said last (`oyez status working | waiting | done`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Report {
@@ -991,6 +1001,20 @@ mod tests {
         assert_eq!(profiles("claude --resume {session}"), [], "the default");
         assert_eq!(profiles("HOME=/tmp CODEX_HOME=/x codex resume {session}"), [], "only those ahead of the rest");
         assert_eq!(profiles("mytool CODEX_HOME=/x"), [], "an argument is not a profile");
+    }
+
+    #[test]
+    fn a_started_agent_is_said_where_and_when() {
+        let t = task("fix-auth");
+        assert_eq!(
+            started_words(Harness::Claude, &t, PaneId(0), false),
+            "started Claude Code in fix-auth \u{b7} pane 0"
+        );
+        assert_eq!(
+            started_words(Harness::Pi, &t, PaneId(2), true),
+            "pi starts in fix-auth \u{b7} pane 2 once its copies are set up",
+            "not started yet: its setup runs first"
+        );
     }
 
     #[test]

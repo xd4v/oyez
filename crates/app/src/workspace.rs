@@ -1408,38 +1408,28 @@ impl Workspace {
             Err(why) => return answer(Err(Refusal::failed(why))),
         };
         if self.spaces.contains_key(&new) || self.starting.contains(&new) || self.to_start.contains_key(&new) {
-            return answer(Err(Refusal::failed(format!(
-                "the space of `{new}` is open already: start its agent there"
-            ))));
+            return answer(Err(open_already(&new)));
         }
         let to_start = ToStart { harness, line, answer };
-        let vault = self.model.read(cx).vault();
-        if vault.find(&new).is_ok() {
-            self.to_start.insert(new.clone(), to_start);
-            return self.start_space(new, window, cx);
-        }
         let root = self.model.read(cx).root().to_path_buf();
-        let boards: Vec<String> = vault.boards().map(|board| board.name().to_string()).collect();
+        let work = self.machine.work.clone();
+        let boards: Vec<String> = self.model.read(cx).vault().boards().map(|board| board.name().to_string()).collect();
         let id = new.clone();
-        let read = cx.background_executor().spawn(async move {
-            boards.iter().find_map(|board| {
-                let path = task_path(board, &id);
-                std::fs::read_to_string(root.join(&path)).ok().map(|contents| (path, contents))
-            })
-        });
+        // Off the UI thread: its file, written a moment ago, perhaps not yet seen by the watcher.
+        let read = cx.background_executor().spawn(async move { just_created(&root, &work, &boards, &id) });
         cx.spawn_in(window, async move |this, cx| {
             let found = read.await;
             let _ = this.update_in(cx, |workspace, window, cx| {
-                if let Some((path, contents)) = found {
+                let (path, contents) = match found {
+                    Ok(found) => found,
+                    Err(why) => return (to_start.answer)(Err(Refusal::failed(why))),
+                };
+                if workspace.model.read(cx).vault().find(&new).is_err() {
                     workspace.model.update(cx, |model, cx| model.created(path, contents, cx));
                 }
-                if workspace.model.read(cx).vault().find(&new).is_err() {
-                    return (to_start.answer)(Err(Refusal::failed(format!("there is no task `{new}` in this vault"))));
-                }
                 // Opened meanwhile, by you: its first pane is yours.
-                if workspace.spaces.contains_key(&new) {
-                    let why = format!("the space of `{new}` is open already: start its agent there");
-                    return (to_start.answer)(Err(Refusal::failed(why)));
+                if workspace.spaces.contains_key(&new) || workspace.starting.contains(&new) {
+                    return (to_start.answer)(Err(open_already(&new)));
                 }
                 workspace.to_start.insert(new.clone(), to_start);
                 workspace.start_space(new, window, cx);
@@ -2427,13 +2417,7 @@ impl Workspace {
                     answer(match space.read(cx).started() {
                         Some(pane) => {
                             workspace.note = Some(Note::Done { said: format!("{agent} started {task}"), failed: None });
-                            let text = match setup {
-                                true => format!(
-                                    "{agent} starts in {task} \u{b7} pane {} once its copies are set up",
-                                    pane.0
-                                ),
-                                false => format!("started {agent} in {task} \u{b7} pane {}", pane.0),
-                            };
+                            let text = oyez_core::agents::started_words(harness, &task, pane, setup);
                             Ok(oyez_core::protocol::Reply::Said { text })
                         }
                         None => Err(oyez_core::protocol::Refusal::failed(format!(
@@ -2785,6 +2769,32 @@ impl Render for Workspace {
 fn board_beside(boards: &[&str], current: &str, down: bool) -> Option<usize> {
     let at = boards.iter().position(|board| *board == current)?;
     if down { (at + 1 < boards.len()).then_some(at + 1) } else { at.checked_sub(1) }
+}
+
+/// Said when an agent is asked for in a task whose space is open: its panes are yours.
+fn open_already(task: &TaskId) -> oyez_core::protocol::Refusal {
+    oyez_core::protocol::Refusal::failed(format!("the space of `{task}` is open already: start its agent there"))
+}
+
+/// The file of `task`, an agent is asked to start in (`create_and_start_task`), as its board
+/// holds it: read whatever the watcher has seen, and only if the task was never opened (its
+/// folder under `work` not yet made), so no task of yours is ever started this way. Disk.
+fn just_created(root: &Path, work: &Path, boards: &[String], task: &TaskId) -> Result<(PathBuf, String), String> {
+    for board in boards {
+        let path = task_path(board, task);
+        let contents = match std::fs::read_to_string(root.join(&path)) {
+            Ok(contents) => contents,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("`{task}` could not be read: {e}")),
+        };
+        if task_folder::dir(work, board, task).exists() {
+            return Err(format!(
+                "`{task}` was opened before, and only a task just created starts its agent this way: open it with \u{2318}P and start one there"
+            ));
+        }
+        return Ok((path, contents));
+    }
+    Err(format!("there is no task `{task}` in this vault"))
 }
 
 /// An agent asked to start in a task's space as it opens (`create_and_start_task`): which, the
@@ -4135,6 +4145,14 @@ mod tests {
             "/Users/me/my claude|start",
             "in its caller's profile, told start"
         );
+        // A task opened before (its folder made) is yours: never started this way, closed or not.
+        std::fs::create_dir_all(root_work(&vault).join("b/export-md")).unwrap();
+        let opened = Request::Start { task: task("drag-cards"), caller: Some(PaneId(0)), new: task("export-md") };
+        let refused = ask_live(&workspace, opened, cx);
+        assert!(until(cx, &|_| refused.borrow().is_some()));
+        let why = refused.borrow().clone().unwrap().unwrap_err().message;
+        assert!(why.contains("only a task just created"), "{why}");
+        assert!(workspace.read_with(cx, |w, _| !w.spaces.contains_key(&task("export-md"))), "not opened");
         // A task there is no file for starts nothing.
         let none = Request::Start { task: task("drag-cards"), caller: Some(PaneId(0)), new: task("nope") };
         let refused = ask_live(&workspace, none, cx);
