@@ -4078,14 +4078,16 @@ mod tests {
     }
 
     /// A stand-in `claude` first on its panes' `PATH`: it writes its profile and its arguments to
-    /// `started` in its task's folder, so no real agent is started.
+    /// `started` in its task's folder, so no real agent is started. It writes beside it and moves it
+    /// there, so `started` appears whole: a redirect makes it empty before `printf` writes.
     fn fake_claude(vault: &TempDir, cx: &mut VisualTestContext) {
         use std::os::unix::fs::PermissionsExt;
         let bin = vault.0.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let claude = bin.join("claude");
-        std::fs::write(&claude, "#!/bin/sh\nprintf '%s|%s' \"$CLAUDE_CONFIG_DIR\" \"$*\" > \"$TASK_DIR/started\"\n")
-            .unwrap();
+        let script = "#!/bin/sh\nprintf '%s|%s' \"$CLAUDE_CONFIG_DIR\" \"$*\" > \"$TASK_DIR/.started\"\n\
+                      mv \"$TASK_DIR/.started\" \"$TASK_DIR/started\"\n";
+        std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
         let start = crate::shell::ShellStart {
