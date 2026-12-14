@@ -26,9 +26,9 @@ a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
 /* The hooks pane: a terminal (12 px on 20 px rows, 16 px in), oyez's lines in it marked violet. */
 .term{flex:1;min-height:0;overflow:hidden;padding:16px;font-size:12px;line-height:20px;color:var(--text)}
 .l{white-space:pre-wrap;min-height:20px}
-/* A step's heading: its place and name in violet, its command quieter, cut at the pane's width. */
-.h{display:flex;gap:2ch;white-space:pre;color:var(--automation)}
-.h .c{color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;min-width:0}
+/* A step's heading: its place and name in violet; under it, its command quieter, cut at the pane's width. */
+.h{color:var(--automation)}
+.c{flex:none;color:var(--text-secondary);white-space:pre;overflow:hidden;text-overflow:ellipsis}
 .ok{color:var(--automation)}
 .x{color:var(--failed)}
 .bar{color:var(--automation)}
@@ -76,13 +76,15 @@ a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
 
 <section class="pane"><div class="tabs" role="tablist"><span class="tab" role="tab" aria-selected="false">check-output-sent-once.md</span><span class="tab on" role="tab" aria-selected="true"><span class="dot automating"></span>done hooks</span></div>
 <div class="term">
-<div class="h"><span>▍ 1 of 6 · bring main in</span><span class="c">git merge --no-edit main || { git merge --abort; echo "conflicts with main, so merge main into this branch, resolve, and sign off again" &gt;&amp;2; exit 1; }</span></div>
+<div class="l h">▍ 1 of 6 · bring main in</div>
+<div class="c"><span class="bar">▍</span> git merge --no-edit main || { git merge --abort; echo "conflicts with main, so merge main into this branch, resolve, and sign off again" &gt;&amp;2; exit 1; }</div>
 <div class="l">Merge made by the 'ort' strategy.</div>
 <div class="l"> crates/app/src/space_view.rs | 14 ++++++++------</div>
 <div class="l"> 1 file changed, 8 insertions(+), 6 deletions(-)</div>
 <div class="l ok">▍ ✓ bring main in · 0.4s</div>
 <div class="l"> </div>
-<div class="h"><span>▍ 2 of 6 · check</span><span class="c">cargo xtask check --since main</span></div>
+<div class="l h">▍ 2 of 6 · check</div>
+<div class="c"><span class="bar">▍</span> cargo xtask check --since main</div>
 <div class="l">check: fmt</div>
 <div class="l">check: fmt: ok, 0.6s</div>
 <div class="l">check: clippy</div>
@@ -96,7 +98,8 @@ a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
 <div class="l">check: test -p oyez-app: ok, 30.2s</div>
 <div class="l ok">▍ ✓ check · 41s</div>
 <div class="l"> </div>
-<div class="h"><span>▍ 3 of 6 · land on main</span><span class="c">m="$(git worktree list | head -1 | cut -d' ' -f1)"; for i in 1 2 3; do out="$(git -C "$m" merge --ff-only -q "$TASK_BRANCH" 2&gt;&amp;1)" &amp;&amp; exit 0; done</span></div>
+<div class="l h">▍ 3 of 6 · land on main</div>
+<div class="c"><span class="bar">▍</span> m="$(git worktree list | head -1 | cut -d' ' -f1)"; for i in 1 2 3; do out="$(git -C "$m" merge --ff-only -q "$TASK_BRANCH" 2&gt;&amp;1)" &amp;&amp; exit 0; done</div>
 <div class="l">main moved on while this was checked, bringing it in and checking again</div>
 <div class="l">check: fmt</div>
 <div class="l">check: fmt: ok, 0.5s</div>
@@ -127,21 +130,23 @@ a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
 <h2 class="cap">it passed: the task stays in done, the pane until you close it (proposed)</h2>
 <section class="pane" style="height: 480px; border: 1px solid var(--hairline)"><div class="tabs" role="tablist"><span class="tab" role="tab" aria-selected="false">check-output-sent-once.md</span><span class="tab on" role="tab" aria-selected="true">done hooks</span></div>
 <div class="term" style="display: flex; flex-direction: column; justify-content: flex-end">
-<div class="l">check: test -p oyez-app: ok, 11.4s</div>
 <div class="l ok">▍ ✓ land on main · 26s</div>
 <div class="l"> </div>
-<div class="h"><span>▍ 4 of 6 · push</span><span class="c">GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=1" git -C "$(git worktree list | head -1 | cut -d' ' -f1)" push</span></div>
+<div class="l h">▍ 4 of 6 · push</div>
+<div class="c"><span class="bar">▍</span> GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=1" git -C "$(git worktree list | head -1 | cut -d' ' -f1)" push</div>
 <div class="l">To github.com-xd4v:xd4v/oyez.git</div>
 <div class="l">   88b9ea4..c41e07d  main -&gt; main</div>
 <div class="l ok">▍ ✓ push · 2.3s</div>
 <div class="l"> </div>
-<div class="h"><span>▍ 5 of 6 · install in Applications</span><span class="c">cd "$(git worktree list | head -1 | cut -d' ' -f1)" &amp;&amp; cargo xtask install</span></div>
+<div class="l h">▍ 5 of 6 · install in Applications</div>
+<div class="c"><span class="bar">▍</span> cd "$(git worktree list | head -1 | cut -d' ' -f1)" &amp;&amp; cargo xtask install</div>
 <div class="l">   <span class="a2">Compiling</span> oyez-app v0.4.2 (crates/app)</div>
 <div class="l">    <span class="a2">Finished</span> `release` profile [optimized] target(s) in 1m 12s</div>
 <div class="l">installed /Applications/oyez.app</div>
 <div class="l ok">▍ ✓ install in Applications · 1m 24s</div>
 <div class="l"> </div>
-<div class="h"><span>▍ 6 of 6 · clean its build</span><span class="c">cargo clean</span></div>
+<div class="l h">▍ 6 of 6 · clean its build</div>
+<div class="c"><span class="bar">▍</span> cargo clean</div>
 <div class="l">     <span class="a2">Removed</span> 48213 files, 6.1GiB total</div>
 <div class="l ok">▍ ✓ clean its build · 3.8s</div>
 </div>
@@ -229,9 +234,11 @@ a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
 </div></section>
 <section class="pane" style="border: 1px solid var(--hairline)"><div class="tabs"><span class="tab on">zsh</span><span style="margin-left: auto; padding: 0 12px; display: flex; align-items: center">to match</span></div>
 <div class="term">
-<div class="h"><span>▍ 1 of 2 · api</span><span class="c">ln -sf "$MAIN_CHECKOUT/.env" .env</span></div>
+<div class="l h">▍ 1 of 2 · api</div>
+<div class="c"><span class="bar">▍</span> ln -sf "$MAIN_CHECKOUT/.env" .env</div>
 <div class="l ok">▍ ✓ api · 0.0s</div>
-<div class="h"><span>▍ 2 of 2 · web</span><span class="c">npm install</span></div>
+<div class="l h">▍ 2 of 2 · web</div>
+<div class="c"><span class="bar">▍</span> npm install</div>
 <div class="l">added 412 packages in 9s</div>
 <div class="l ok">▍ ✓ web · 9.2s</div>
 </div></section>
@@ -242,7 +249,7 @@ a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
 <h2 class="cap">rules</h2>
 <ul style="margin: 0; padding-left: 18px; font-size: 12px; color: var(--text-secondary); max-width: 110ch">
 <li style="margin-bottom: 6px">A move whose column has hooks opens one pane for the run, beside the agent's, the keyboard left where it was: its own pane with room, else a tab of the pane next to it. Its tab is the column's name, <span style="color: var(--text)">done hooks</span>, with the task's dot: violet while it runs, coral when a step failed, none once all passed.</li>
-<li style="margin-bottom: 6px">Each step starts on a heading oyez writes in violet, <span class="ok">▍ 2 of 6 · check</span>, its command after it in grey, cut at the pane's width as it starts (whole in board.yml, and in the confirmation). Its output follows, a real terminal's, colours kept, 10,000 lines at most. Its end is one line: <span class="ok">▍ ✓ check · 41s</span>, or <span class="x">× check failed · exit 101 · 53s</span> after the violet bar.</li>
+<li style="margin-bottom: 6px">Each step starts on a heading oyez writes in violet, <span class="ok">▍ 2 of 6 · check</span>, its command on the line under it in grey, after the violet bar, cut at the pane's width as it starts (whole in board.yml, and in the confirmation). Its output follows, a real terminal's, colours kept, 10,000 lines at most. Its end is one line: <span class="ok">▍ ✓ check · 41s</span>, or <span class="x">× check failed · exit 101 · 53s</span> after the violet bar.</li>
 <li style="margin-bottom: 6px">The foot says where the task is and what is left: <span style="color: var(--text)">moving to done · 3 more: …</span> and the running step with its time, the card's words; then <span style="color: var(--text)">in done</span> or <span style="color: var(--text)">back in review</span>. A failure's foot has the three actions, blue text, none solid: send to the agent ⌘L (once, then grey), copy (the step's name, command and output), retry ⌘↵ (from the step that failed; it goes on in the same pane, under a <span class="ok">▍ retry from check</span> line).</li>
 <li style="margin-bottom: 6px">A run that passed stays with its ✓ lines until ⌘W or the task's next move (proposed; the other way: it folds away a few seconds after, as an agent's run pane does). A failed one stays until ⌘W, which lets the failure go, a retry that passes, or the next move, which replaces it. A running or failed run is kept with the space and comes back after a relaunch.</li>
 <li>The pane is read only: a hook has no terminal to answer, so no caret.</li>
