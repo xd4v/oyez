@@ -19,10 +19,36 @@ Homebrew's upgrade, the keys) and `app/src/updates.rs` (the signature by the Sec
 the daily check of a release, **Check for updates** in the app menu and the palette, the status
 bar's line and *update*), and Settings › General (`oyez-settings-general`: the switch, kept in
 `settings.json` as `general.check_updates`, and the version with *check now* and how this copy
-updates). Until restart is built, an update Homebrew installed says
-`oyez 0.4 installed, from your next launch`; one Homebrew had not yet says
-`Homebrew has no oyez 0.4 yet: try again later`, read from the bundle's `Info.plist` on disk.
+updates). One Homebrew had not yet says `Homebrew has no oyez 0.4 yet: try again later`, read
+from the bundle's `Info.plist` on disk.
 - **Task:** `oyez/app-updates` (M6.2).
+
+**Built (14 December 2026, `oyez/app-updates-itself`):** Homebrew whenever it is on the Mac, and
+restart in one click (David, after 0.1.0 to 0.1.1: "clicking update opens github, then the user
+needs to place the DMG file again in the applications folder ... this flow can't work").
+- **A download on a Mac with Homebrew** (`/opt/homebrew/bin/brew` or `/usr/local/bin/brew`, the
+  prefixes Homebrew supports) is moved to Homebrew by its next *update*:
+  `brew install --cask --force oyez-sh/tap/oyez`, the same app at the same path (its identifier,
+  so its settings, permissions and agents' hooks, kept), Homebrew's from then on. Said as an
+  upgrade is, `updating oyez to 0.4`. Settings › General says `Downloaded: the next update moves
+  it to Homebrew, then updates run brew upgrade --cask oyez.` A `brew` found only on the login
+  shell's `PATH` is not looked for: a prefix Homebrew does not support, and a shell started at
+  every launch to find it.
+- **`brew` is run by its path** (`/opt/homebrew/bin/brew upgrade --cask oyez`), still in the
+  login shell for its environment: a Homebrew whose `shellenv` was never added to the shell's
+  rc (common on a fresh install) updates all the same.
+- **`oyez 0.4 installed · restart`**: *restart* quits oyez and opens it again from its bundle,
+  the new version. With an agent working or a hook running (as ⌘Q asks, any vault), the line asks
+  first, `2 agents working · restart anyway?`, *restart anyway?* in coral; it goes back after 10 s.
+  The new oyez is opened by a small `sh` started at the click, waiting on a pipe whose other end
+  oyez holds: the system closing it as oyez exits is what runs `open -n`, nothing polled
+  (`core::updates::when_gone`).
+- **Restart cannot keep agents working:** their terminals live in the app's process (§6, "Nothing
+  stops them but quitting ... installing a new oyez end[s] them"). They come back as at any launch
+  (Settings › Agents › Bring agents back at launch, or as their space opens). Keeping them across
+  a restart waits on the helper process of `docs/plans/background-agents.md`'s D.
+- Not built: the bundle watcher of step 3 below (a `brew upgrade` run in a terminal is not seen
+  until the next launch), and *show output* on a failed update.
 
 ## The call: oyez tells you, and Homebrew installs
 
@@ -112,7 +138,10 @@ MEUCIQDf...base64...
      and the line says `updating oyez to 0.4`. A brew that fails says
      `oyez could not update: <brew's last line> · show output` in coral; the click shows its whole
      output in the file reader.
-   - **Installed from the DMG** (anything else): *update* opens
+   - **Installed from the DMG on a Mac with Homebrew**: *update* runs
+     `brew install --cask --force oyez-sh/tap/oyez`, said the same way, and the copy is
+     Homebrew's from then on (14 December 2026, above).
+   - **Installed from the DMG, no Homebrew** (anything else): *update* opens
      `https://github.com/xd4v/oyez/releases/latest` in the browser. Never the site: nothing the
      app points you at depends on `oyez.sh` (David, 13 December 2026).
 3. **A newer oyez on disk**, however it got there (the click above, a `brew upgrade` in a
