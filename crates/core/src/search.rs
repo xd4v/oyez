@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn a_task_is_found_by_its_title_and_body_each_line_said_where() {
-        let doc = Doc::new(card("pane-layout", "monom-core", "review", 1), PANE_LAYOUT);
+        let doc = Doc::new(card("pane-layout", "native-app", "review", 1), PANE_LAYOUT);
         let results = search(std::slice::from_ref(&doc), "worktree");
         assert_eq!(results.found.len(), 1);
         let found = &results.found[0];
@@ -580,9 +580,9 @@ mod tests {
         };
         let docs = [
             Doc::new(card("old", "infra", "todo", 1), &task("Old", 1)),
-            Doc::new(card("signed", "monom-core", "done", 9), &task("Signed", 1)),
-            Doc::new(card("new", "monom-core", "in-progress", 5), &task("New", 5)),
-            Doc::new(card("other", "monom-core", "todo", 7), &task("Other", 0)),
+            Doc::new(card("signed", "native-app", "done", 9), &task("Signed", 1)),
+            Doc::new(card("new", "native-app", "in-progress", 5), &task("New", 5)),
+            Doc::new(card("other", "native-app", "todo", 7), &task("Other", 0)),
         ];
         let results = search(&docs, "worktree");
         let names: Vec<&str> = results.found.iter().map(|found| found.name.as_str()).collect();

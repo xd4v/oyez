@@ -3036,7 +3036,7 @@ mod tests {
     #[gpui::test]
     fn a_long_name_is_cut_in_its_header_and_its_tab(cx: &mut TestAppContext) {
         let (space, cx) = space(cx);
-        let long = "cd ~/whimsicalreviews.com/docs/mockups && python3 -m http.server 8787 --bind 127.0.0.1";
+        let long = "cd ~/site/docs/mockups && python3 -m http.server 8787 --bind 127.0.0.1";
         cx.simulate_keystrokes("cmd-r");
         cx.simulate_input(long);
         cx.simulate_keystrokes("enter");

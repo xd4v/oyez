@@ -317,12 +317,12 @@ mod tests {
 
     fn vault() -> Vault {
         Vault::from_raw([
-            ("boards/monom-core/board.yml", "columns: [todo, in-progress, done]\n"),
+            ("boards/native-app/board.yml", "columns: [todo, in-progress, done]\n"),
             (
-                "boards/monom-core/undo-task-moves.md",
+                "boards/native-app/undo-task-moves.md",
                 "---\nstatus: todo\nassignee: david\n---\n\n# Undo for task moves\n",
             ),
-            ("boards/monom-core/drag.md", "---\nstatus: in-progress\ntags: [ui]\n---\n\n# Drag cards\n"),
+            ("boards/native-app/drag.md", "---\nstatus: in-progress\ntags: [ui]\n---\n\n# Drag cards\n"),
             ("boards/web/landing.md", "---\n---\n"),
         ])
     }
@@ -331,7 +331,7 @@ mod tests {
     fn boards_line_up_with_counts_per_column() {
         assert_eq!(
             boards(&vault(), false),
-            "monom-core  2 tasks  todo 1 · in-progress 1 · done 0\nweb         1 task   no status 1 · todo 0 · ongoing 0 · review 0 · done 0\n"
+            "native-app  2 tasks  todo 1 · in-progress 1 · done 0\nweb         1 task   no status 1 · todo 0 · ongoing 0 · review 0 · done 0\n"
         );
         assert_eq!(boards(&Vault::default(), false), "no boards yet: oyez board new <name>\n");
     }
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn boards_as_json() {
         let json = boards(&vault(), true);
-        assert!(json.starts_with(r#"[{"name":"monom-core","tasks":2,"columns":[{"name":"todo","tasks":1},"#), "{json}");
+        assert!(json.starts_with(r#"[{"name":"native-app","tasks":2,"columns":[{"name":"todo","tasks":1},"#), "{json}");
         assert!(json.ends_with("]\n"));
     }
 
@@ -347,7 +347,7 @@ mod tests {
     fn tasks_grouped_by_board_and_column() {
         assert_eq!(
             tasks(&vault(), None, None, false).unwrap(),
-            "monom-core\n  todo 1\n    undo-task-moves  Undo for task moves  david\n  in-progress 1\n    drag             Drag cards\n  done 0\nweb\n  no status 1\n    landing          (no title)\n  todo 0\n  ongoing 0\n  review 0\n  done 0\n"
+            "native-app\n  todo 1\n    undo-task-moves  Undo for task moves  david\n  in-progress 1\n    drag             Drag cards\n  done 0\nweb\n  no status 1\n    landing          (no title)\n  todo 0\n  ongoing 0\n  review 0\n  done 0\n"
         );
         assert_eq!(tasks(&vault(), Some("web"), Some("done"), false).unwrap(), "web\n  done 0\n");
         assert_eq!(tasks(&vault(), Some("nope"), None, false), None);
@@ -356,8 +356,8 @@ mod tests {
     #[test]
     fn tasks_as_json_are_flat_records() {
         assert_eq!(
-            tasks(&vault(), Some("monom-core"), Some("in-progress"), true).unwrap(),
-            "[{\"id\":\"drag\",\"board\":\"monom-core\",\"column\":\"in-progress\",\"status\":\"in-progress\",\"title\":\"Drag cards\",\"assignee\":null,\"tags\":[\"ui\"]}]\n"
+            tasks(&vault(), Some("native-app"), Some("in-progress"), true).unwrap(),
+            "[{\"id\":\"drag\",\"board\":\"native-app\",\"column\":\"in-progress\",\"status\":\"in-progress\",\"title\":\"Drag cards\",\"assignee\":null,\"tags\":[\"ui\"]}]\n"
         );
     }
 

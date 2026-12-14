@@ -43,14 +43,14 @@ fn vault_with_a_task() -> TempDir {
 fn create_board_writes_its_columns_and_creates_the_vault_if_needed() {
     let dir = TempDir::new();
     let root = dir.0.join("vault");
-    let (path, columns) = ops::create_board(&root, &Vault::default(), "monom-core", None).unwrap();
+    let (path, columns) = ops::create_board(&root, &Vault::default(), "native-app", None).unwrap();
     assert_eq!(columns, ["todo", "ongoing", "review", "done"]);
     assert_eq!(fs::read_to_string(path).unwrap(), "columns: [todo, ongoing, review, done]\n");
     let vault = Vault::load(&root).unwrap();
-    assert_eq!(vault.board("monom-core").unwrap().config().columns, ["todo", "ongoing", "review", "done"]);
+    assert_eq!(vault.board("native-app").unwrap().config().columns, ["todo", "ongoing", "review", "done"]);
 
-    assert!(invalid(ops::create_board(&root, &vault, "monom-core", None)).contains("already"));
-    assert!(invalid(ops::create_board(&root, &vault, "Monom Core", None)).contains("lowercase"));
+    assert!(invalid(ops::create_board(&root, &vault, "native-app", None)).contains("already"));
+    assert!(invalid(ops::create_board(&root, &vault, "Native App", None)).contains("lowercase"));
     assert!(invalid(ops::create_board(&root, &vault, "b", Some(&["x".into(), "x".into()]))).contains("twice"));
 }
 

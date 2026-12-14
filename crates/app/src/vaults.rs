@@ -797,12 +797,12 @@ mod tests {
         let known = |name: &str, path: &str| KnownVault { name: name.into(), path: path.into() };
         let known = [
             known("personal", "/Users/me/oyez"),
-            known("whimsical", "/Users/me/Work/whimsical-vault"),
+            known("team", "/Users/me/Work/team-vault"),
             known("oss", "/Users/me/Code/oss-vault"),
         ];
         let live = |path: &Path| match path.to_str() {
             Some("/Users/me/oyez") => Some(Live { working: 3, waiting: 4 }),
-            Some("/Users/me/Work/whimsical-vault") => Some(Live { working: 0, waiting: 1 }),
+            Some("/Users/me/Work/team-vault") => Some(Live { working: 0, waiting: 1 }),
             _ => None,
         };
         let rows = menu_rows(&known, &live, Some(Path::new("/Users/me/oyez")));
@@ -812,7 +812,7 @@ mod tests {
             shown,
             [
                 ("personal", 7, None, true),
-                ("whimsical", 1, Some("\u{2303}\u{2318}2"), false),
+                ("team", 1, Some("\u{2303}\u{2318}2"), false),
                 ("oss", 0, Some("\u{2303}\u{2318}3"), false),
             ],
             "`oyez-vault-menu`: its name, a dot an agent, its key; the current one checked"
@@ -834,8 +834,8 @@ mod tests {
 
     #[test]
     fn a_request_goes_to_the_vault_it_names_or_the_only_one() {
-        let open = [PathBuf::from("/a/personal"), PathBuf::from("/b/whimsical")];
-        assert_eq!(route(&open, Some(Path::new("/b/whimsical"))), Ok(1));
+        let open = [PathBuf::from("/a/personal"), PathBuf::from("/b/team")];
+        assert_eq!(route(&open, Some(Path::new("/b/team"))), Ok(1));
         assert_eq!(route(&open, Some(Path::new("/a/personal/"))), Ok(0), "a trailing slash is the same folder");
         let unknown = route(&open, Some(Path::new("/c/oss"))).unwrap_err();
         assert!(unknown.message.contains("/c/oss"), "{}", unknown.message);

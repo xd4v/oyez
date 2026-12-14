@@ -15,19 +15,19 @@
 ## What the mockups decide
 
 - **A vault is a set of boards with its own folder and its own git**, as §4 describes one; a Mac
-  can hold several (`personal` in `~/oyez`, `whimsical` cloned from the team's remote, `oss`).
+  can hold several (`personal` in `~/oyez`, `team` cloned from the team's remote, `oss`).
   The window shows one at a time.
 - **The switcher** sits at the top of the sidebar, above the boards: the current vault's name and
   a chevron, in grey. A blue dot beside it says another vault has something waiting on you
-  (its title names it: `whimsical: 1 waiting on you`).
-- **Its menu** (`vaults`): one row per vault, the name over its folder (`~/Work/whimsical-vault ·
+  (its title names it: `team: 1 waiting on you`).
+- **Its menu** (`vaults`): one row per vault, the name over its folder (`~/Work/team-vault ·
   git` when it syncs), on the right its agents working (lime dot, count) and waiting on you (blue
   dot, count), and a check on the current one. Then a hairline, **Add vault…** and **Show in
   Finder**, a hairline, and the hint `⌃⌘1 ⌃⌘2 ⌃⌘3 to switch` (the design drew ⌃1, which tabs own;
   changed in the mockup to the decided keys).
 - **Add a vault** is a sheet like the first run's: **Clone** a team's vault from git (the remote),
   **Open folder** (a vault already on this Mac), or **New vault** (an empty folder, with git);
-  then its **name**, with the folder it will use beside it (`whimsical`, `~/Work/whimsical-vault`).
+  then its **name**, with the folder it will use beside it (`team`, `~/Work/team-vault`).
   Cancel, or **Add vault** (⌘↵).
 - **The status bar counts the current vault** (`3 agents working · 4 waiting on you` match
   `personal`'s row); other vaults reach you through the switcher's dot.

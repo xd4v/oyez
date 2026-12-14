@@ -497,10 +497,10 @@ mod tests {
     #[test]
     fn typing_narrows_a_select_to_the_options_holding_it() {
         let options: Vec<SharedString> =
-            ["no repo", "github.com/WhimsicalCode/data", "github.com/WhimsicalCode/website"].map(Into::into).to_vec();
+            ["no repo", "github.com/acme/data", "github.com/acme/website"].map(Into::into).to_vec();
         assert_eq!(matching(&options, ""), [0, 1, 2], "nothing typed: all");
         assert_eq!(matching(&options, "data"), [1]);
-        assert_eq!(matching(&options, "WHIMSICAL"), [1, 2], "letters in any case");
+        assert_eq!(matching(&options, "ACME"), [1, 2], "letters in any case");
         assert!(matching(&options, "zzz").is_empty());
     }
 
@@ -508,7 +508,7 @@ mod tests {
     fn typing_in_a_select_narrows_its_list_and_return_picks(cx: &mut gpui::TestAppContext) {
         // David, 9 December 2026: typing data shows the repo, Return takes it.
         let options: Vec<SharedString> =
-            ["no repo", "github.com/WhimsicalCode/data", "github.com/WhimsicalCode/website"].map(Into::into).to_vec();
+            ["no repo", "github.com/acme/data", "github.com/acme/website"].map(Into::into).to_vec();
         let (select, cx) = cx.add_window_view(|_, cx| Select::new("repo", options, 0, cx));
         cx.update(|window, cx| window.focus(&select.read(cx).focus.clone(), cx));
         let shown = |cx: &mut gpui::VisualTestContext| {
@@ -539,7 +539,7 @@ mod tests {
                 div().w(px(160.)).child(self.0.clone())
             }
         }
-        let options: Vec<SharedString> = ["no repo", "github.com/WhimsicalCode/mcp-server"].map(Into::into).to_vec();
+        let options: Vec<SharedString> = ["no repo", "github.com/acme/mcp-server"].map(Into::into).to_vec();
         let (narrow, cx) = cx.add_window_view(|_, cx| Narrow(cx.new(|cx| Select::new("repo", options, 0, cx))));
         let select = narrow.read_with(cx, |narrow, _| narrow.0.clone());
         select.update(cx, |select, cx| select.set_open(true, cx));
