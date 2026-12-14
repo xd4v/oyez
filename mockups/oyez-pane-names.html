@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oyez · pane ids</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+body{margin:0;background:var(--ground);font-family:'JetBrains Mono',ui-monospace,monospace;-webkit-font-smoothing:antialiased}
+a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
+@keyframes breathe{0%,100%{opacity:.3}50%{opacity:1}}
+@keyframes blink{50%{opacity:0}}
+.dot{width:6px;height:6px;border-radius:50%;flex:none;display:inline-block}
+.thinking{background:var(--agent);animation:breathe 2.4s ease-in-out infinite}
+.waiting{background:var(--you)}
+.caret{display:inline-block;width:7px;height:14px;vertical-align:-2px;animation:blink 1.1s steps(1) infinite}
+.term{margin:0;padding:16px;font:inherit;font-size:12px;line-height:1.7;color:var(--text);white-space:pre-wrap;overflow:auto}
+.m{color:var(--text-secondary)}
+.tl{width:12px;height:12px;border-radius:50%;display:inline-block}
+.tabs{display:flex;align-items:stretch;height:34px;flex:none;background:var(--strip);border-bottom:1px solid var(--hairline);font-size:12px;color:var(--text-secondary)}
+.tab{all:unset;cursor:pointer;display:flex;align-items:center;gap:8px;padding:0 14px;border-right:1px solid var(--hairline);position:relative;white-space:nowrap}
+.tab:hover{color:var(--text)}
+.tab[aria-selected=true]{color:var(--text);background:var(--ground)}
+.tab[aria-selected=true]::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:var(--ground)}
+.hold{text-decoration:underline 1px var(--you);text-underline-offset:4px;cursor:pointer}
+.bar{display:flex;align-items:center;gap:4px 16px;padding:8px 16px;border-top:1px solid var(--hairline);font-size:12px;white-space:nowrap}
+.goes{margin-left:auto;min-width:0;display:inline-flex;align-items:center;gap:8px;color:var(--text-secondary)}.goes b{font-weight:var(--regular);color:var(--text)}
+.window{display:flex;flex-direction:column;background:var(--ground);border:1px solid var(--hairline);color:var(--text);font-size:14px;line-height:1.5}
+.cap{margin:0 0 8px;color:var(--text-secondary)}
+.runs{color:var(--text-secondary)}
+@media (prefers-reduced-motion:reduce){.thinking,.caret{animation:none}}
+</style>
+</head>
+<body>
+<div style="width: 1440px; height: 900px; display: flex; flex-direction: column; background: var(--ground); color: var(--text); font-size: 14px; line-height: 1.5">
+<header style="height: 40px; flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 16px; padding: 0 12px 0 20px; border-bottom: 1px solid var(--hairline); font-size: 12px"><span aria-hidden="true" style="display: flex; gap: 8px"><span class="tl" style="background: #ff5f57"></span><span class="tl" style="background: #febc2e"></span><span class="tl" style="background: #28c840"></span></span><span style="width: 4px"></span><span style="display: flex; gap: 12px; margin-left: 4px"><a href="oyez-board.html" style="color: var(--text-secondary)">monom-core</a><span aria-hidden="true" style="color: var(--quiet)">/</span><span>Drag tasks between columns</span></span></header>
+<div style="flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--hairline); min-height: 0">
+
+<section style="display: flex; flex-direction: column; background: var(--ground); min-height: 0">
+<div class="tabs" role="tablist"><button type="button" role="tab" class="tab draft" data-draft="a pane goes by its id; beside it, in grey, what it is for: the name you gave it, else what runs" aria-selected="true"><span class="dot thinking"></span>tamo<span class="runs">claude</span></button><button type="button" role="tab" class="tab" aria-selected="false">rizu<span class="runs">nodemon</span></button><span style="margin-left: auto; padding: 0 16px; display: flex; align-items: center">thinking</span></div>
+<pre class="term" style="flex: 1; min-height: 0"><span class="m">$</span> claude "Drag tasks between columns"
+
+<span class="m">read</span>   src/board/column.rs
+<span class="m">edit</span>   src/board/drag.rs  <span class="m">+38 −2</span>
+
+<span class="m">oyez</span> run  cargo test board::drag
+<span class="m">        fabu, beside this one</span>
+<span class="m">oyez</span> wait_for_exit  fabu  <span class="m">failed · exit 101</span>
+
+One test failed in <span class="hold">fabu</span>: drops_on_its_own_column
+expects the order kept, and the hit test reads the
+column under the card itself. Skipping the card's own
+rect when the drag starts.
+
+<span class="m">edit</span>   src/board/drag.rs  <span class="m">+6 −1</span>
+
+<span style="color: var(--agent)">thinking</span> <span class="m">· hit test</span> <span class="caret" style="background: var(--agent)"></span></pre>
+</section>
+
+<div style="display: grid; grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); gap: 1px; min-height: 0">
+<section style="display: flex; flex-direction: column; background: var(--ground); min-height: 0">
+<div class="tabs" role="tablist"><button type="button" role="tab" class="tab" aria-selected="false">doka</button><button type="button" role="tab" class="tab" aria-selected="true">fabu</button><span style="margin-left: auto; padding: 0 16px; display: flex; align-items: center; color: var(--failed)">failed · exit 101</span></div>
+<pre class="term" style="flex: 1; min-height: 0"><span class="m">$</span> cargo test board::drag
+    Finished `test` profile in 4.1s
+     Running unittests src/lib.rs
+
+running 7 tests
+test board::drag::drops_on_a_column ... ok
+test board::drag::escape_puts_it_back ... ok
+test board::drag::drops_on_its_own_column ... FAILED
+
+failures:
+    assertion `left == right` failed
+      left: [b, a, c]
+     right: [a, b, c]
+
+test result: FAILED. 6 passed; 1 failed
+<span class="m">$</span> <span class="caret"></span></pre>
+</section>
+<section style="display: flex; flex-direction: column; background: var(--ground); min-height: 0">
+<div class="tabs" role="tablist"><button type="button" role="tab" class="tab" aria-selected="true"><span class="dot waiting"></span>zofi<span class="runs">pi</span></button><span style="margin-left: auto; padding: 0 16px; display: flex; align-items: center">needs you</span></div>
+<pre class="term" style="flex: 1; min-height: 0"><span class="m">$</span> pi
+
+The drop-target highlight now uses the column
+hairline, as the board does. Anything else?
+
+<span style="color: var(--you)">›</span> have a look at the failing test in fabu<span class="caret" style="background: var(--text)"></span></pre>
+</section>
+</div>
+
+</div>
+<footer class="bar">
+<span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>1 agent working</span>
+<span aria-hidden="true" style="color: var(--quiet)">·</span>
+<a href="#" style="display: inline-flex; align-items: center; gap: 8px"><span class="dot waiting"></span>1 waiting on you</a>
+<span class="goes draft" data-draft="the status bar while ⌘ is over a pane's name">go to <b>fabu</b></span>
+</footer>
+</div>
+
+<div style="box-sizing: border-box; width: 1440px; padding: 64px 48px 80px; border-top: 1px solid var(--hairline); color: var(--text-secondary); font-size: 12px; line-height: 1.6">
+<p style="margin: 0 0 4px; font-size: 14px; color: var(--text)">pane ids</p>
+<p style="margin: 0 0 32px; max-width: 720px">A pane goes by its id, four letters made up to be said (never a real word); beside it, in grey, is what it is for: the name you gave it, else what runs in it. Every new pane gets an id as it opens, two letters apart from every other in the space; agents' panes too, their dot and <span style="color: var(--text)">claude</span> or <span style="color: var(--text)">pi</span> beside saying what they are. An id is free again once its pane can no longer come back with ⇧⌘T. Above: ⌘ held over <span style="color: var(--text)">fabu</span> in the agent's reply; pi's prompt holds the id as you would type it.</p>
+
+<p class="cap">one pane over time: what runs comes and goes, the id stays; a name you give it stays too</p>
+<div style="width: 1040px; display: flex; gap: 24px; margin-bottom: 40px">
+<div style="flex: 1"><div class="window"><div class="tabs" role="tablist" style="border-bottom: 0"><button type="button" role="tab" class="tab" aria-selected="true">rizu</button></div></div><p class="cap" style="margin: 8px 0 0">opened: its shell</p></div>
+<div style="flex: 1"><div class="window"><div class="tabs" role="tablist" style="border-bottom: 0"><button type="button" role="tab" class="tab" aria-selected="true">rizu<span class="runs">nodemon</span></button></div></div><p class="cap" style="margin: 8px 0 0">nodemon running</p></div>
+<div style="flex: 1"><div class="window"><div class="tabs" role="tablist" style="border-bottom: 0"><button type="button" role="tab" class="tab" aria-selected="true">rizu</button></div></div><p class="cap" style="margin: 8px 0 0">nodemon stopped: the id alone</p></div>
+<div style="flex: 1"><div class="window"><div class="tabs" role="tablist" style="border-bottom: 0"><button type="button" role="tab" class="tab" aria-selected="true">rizu<span class="runs">dev server</span></button></div></div><p class="cap" style="margin: 8px 0 0">named with ⌘R: kept, whatever runs</p></div>
+</div>
+
+<p class="cap">a space's strip: agents and programs beside their ids; <span style="color: var(--text)">dev server</span> named with ⌘R; a file keeps its file's name</p>
+<div class="window" style="width: 1040px; margin-bottom: 40px"><div class="tabs" role="tablist" style="border-bottom: 0"><button type="button" role="tab" class="tab" aria-selected="false"><span class="dot thinking"></span>tamo<span class="runs">claude</span></button><button type="button" role="tab" class="tab" aria-selected="false">rizu<span class="runs">nodemon</span></button><button type="button" role="tab" class="tab" aria-selected="false">doka</button><button type="button" role="tab" class="tab" aria-selected="true">fabu<span class="runs">cargo</span></button><button type="button" role="tab" class="tab" aria-selected="false" style="color: var(--text)"><span class="dot waiting"></span>zofi<span class="runs">pi</span></button><button type="button" role="tab" class="tab" aria-selected="false">nivu</button><button type="button" role="tab" class="tab" aria-selected="false">kalu<span class="runs">dev server</span></button><button type="button" role="tab" class="tab" aria-selected="false">drag-cards.md</button></div></div>
+
+<p class="cap">⌘L on a terminal tab: its address, its task's id then its id, so pasted anywhere it names one pane; typed by hand, the id alone is enough</p>
+<div class="window" style="width: 1040px; margin-bottom: 40px"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>1 agent working</span><span aria-hidden="true" style="color: var(--quiet)">·</span><a href="#" style="display: inline-flex; align-items: center; gap: 8px"><span class="dot waiting"></span>1 waiting on you</a><span class="goes">copied <b>drag-cards/fabu</b></span></footer></div>
+
+<p class="cap">⌘L on a file tab: its whole path</p>
+<div class="window" style="width: 1040px; margin-bottom: 40px"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>1 agent working</span><span aria-hidden="true" style="color: var(--quiet)">·</span><a href="#" style="display: inline-flex; align-items: center; gap: 8px"><span class="dot waiting"></span>1 waiting on you</a><span class="goes">copied <b>~/vault/boards/monom-core/drag-cards.md</b></span></footer></div>
+
+<p class="cap">more ids, as they would come</p>
+<div class="window" style="width: 1040px"><div class="tabs" role="tablist" style="border-bottom: 0"><button type="button" role="tab" class="tab" aria-selected="false">bezo</button><button type="button" role="tab" class="tab" aria-selected="false">mivo</button><button type="button" role="tab" class="tab" aria-selected="false">sova</button><button type="button" role="tab" class="tab" aria-selected="false">gadi</button><button type="button" role="tab" class="tab" aria-selected="false">rufo</button><button type="button" role="tab" class="tab" aria-selected="false">tezi</button><button type="button" role="tab" class="tab" aria-selected="false">voba</button><button type="button" role="tab" class="tab" aria-selected="false">lusa</button><button type="button" role="tab" class="tab" aria-selected="false">dimu</button><button type="button" role="tab" class="tab" aria-selected="false">feki</button><button type="button" role="tab" class="tab" aria-selected="false">pozi</button><button type="button" role="tab" class="tab" aria-selected="false">neba</button></div></div>
+</div>
+</body>
+</html>
