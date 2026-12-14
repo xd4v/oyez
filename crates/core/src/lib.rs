@@ -46,6 +46,7 @@ pub mod news;
 pub mod notify;
 pub mod ops;
 pub mod output;
+pub mod pane_handles;
 pub mod pasted;
 pub mod paths;
 pub mod process;
