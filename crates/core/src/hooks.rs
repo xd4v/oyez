@@ -171,12 +171,15 @@ const HELD: usize = 4 * TAIL_BYTES;
 /// does not hold the hooks up.
 const OUTPUT_WAIT: Duration = Duration::from_secs(1);
 
+/// What takes a hook's output as it comes, on its reader's thread.
+pub type Out = std::sync::Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 /// Where a hook's output goes as it comes, besides its tail: a pane's terminal, so many columns
 /// wide.
 #[derive(Clone)]
 pub struct Watch {
     pub columns: u16,
-    pub out: std::sync::Arc<dyn Fn(&[u8]) + Send + Sync>,
+    pub out: Out,
 }
 
 /// How wide a hook's terminal is when no pane watches it.

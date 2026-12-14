@@ -90,6 +90,11 @@ pub fn passed_foot(to: &str, count: usize, took: Duration) -> String {
     format!("in {to} \u{b7} {passed} \u{b7} {}", crate::date::clock(took))
 }
 
+/// Its foot once the rest were cancelled, asked about: `in done · the rest not run`.
+pub fn cancelled_foot(to: &str) -> String {
+    format!("in {to} \u{b7} the rest not run")
+}
+
 /// Its foot once a step failed: where the task is, `back in review` when the failure took it
 /// back, else `in done` (moved on since, or nowhere to go back to).
 pub fn failed_foot(to: &str, back: Option<&str>) -> String {
@@ -187,5 +192,6 @@ mod tests {
         assert_eq!(passed_foot("review", 1, Duration::from_millis(3100)), "in review \u{b7} passed \u{b7} 3.1s");
         assert_eq!(failed_foot("done", Some("review")), "back in review");
         assert_eq!(failed_foot("done", None), "in done", "moved on since: where it stayed");
+        assert_eq!(cancelled_foot("done"), "in done \u{b7} the rest not run");
     }
 }
