@@ -128,7 +128,8 @@ copy still lacks named (§5).
 
 - Agents run in real terminal panes. You type `claude`, `codex` or `pi` and use them exactly as
   you do today. oyez never starts or prompts one of its own accord (§3); setting up a new vault,
-  it starts the one you pick, on a prompt it shows you first.
+  it starts the one you pick, on a prompt it shows you first, and an agent you ask to start the
+  task it creates starts one like itself there, through a tool you approve each time.
 - A long command an agent runs pops into its own pane after 10 seconds, with a timer, and goes
   `quiet 1m` when it stops printing: slow keeps printing, stuck goes quiet (§6).
 - Close the app, come back: the layout, the folders, each agent's session and what each shell
@@ -533,7 +534,7 @@ surface, it is a bug.
 | "checks run first", "a failing check stops the move"                                     | 9 and 10 December 2026 (§9)                                    | the task moves at once; its checks run after; one that fails takes it back |
 | a teams plan, "teams will pay for a hosted relay later", "free for solo use"             | 11 December 2026 (David)                                       | free for individuals; nothing about paid plans                             |
 | Grille, the speaker-grille icon with a lit lens; a lime dot in the icon or the logotype  | 9 December 2026, Cell (§2)                                     | the box's icon, its `O.` black on bone                                     |
-| the app starting an agent, telling it its task, a Claude Code tab with ⌥⌘T               | 6 December 2026 (revamp item 2, §3)                            | you type `claude`, `codex` or `pi`; oyez never starts or prompts one of its own accord (the first run's welcome starts the one you pick, its prompt shown first: 12 December 2026) |
+| the app starting an agent, telling it its task, a Claude Code tab with ⌥⌘T               | 6 December 2026 (revamp item 2, §3)                            | you type `claude`, `codex` or `pi`; oyez never starts or prompts one of its own accord (the first run's welcome starts the one you pick, its prompt shown first: 12 December 2026; an agent you ask starts one like itself in the task it creates, through a tool you approve: 14 December 2026) |
 | a command log, a summary and commands list at sign-off                                   | 5 December 2026 (revamp item 3, §8)                            | what runs is shown, never kept; the task file is the record                |
 | saved views and filters                                                                  | 5 December 2026 (revamp item 11, §6)                           | `1 waiting on you` and ⇧⌘U                                                 |
 | a "ready for review" notification                                                        | 6 December 2026 (§7)                                           | a turn over is a banner like any (`pi finished`)                           |
