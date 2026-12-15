@@ -379,6 +379,10 @@ pub fn restart_asks_said(counts: crate::live::Counts) -> String {
     crate::live::Counts { waiting: 0, ..counts }.line()
 }
 
+/// The notices of everything a bundle ships, in its `Contents/Resources/` (`xtask::licences`
+/// writes them, About opens them).
+pub const LICENCES_FILE: &str = "licences.txt";
+
 /// The app bundle the executable at `exe` runs in (`<app>.app/Contents/MacOS/<exe>`); `None`
 /// outside one (`cargo run`).
 pub fn bundle_of(exe: &Path) -> Option<&Path> {

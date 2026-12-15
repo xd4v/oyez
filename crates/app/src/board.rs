@@ -993,7 +993,10 @@ fn header(
         .border_b(px(layout::HAIRLINE))
         .border_color(colour::HAIRLINE)
         .child(
+            // Filling the header up to its buttons: room for the field while it is renamed.
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .gap(px(layout::COLUMN_HEADER_GAP))
                 .text_color(colour::TEXT_SECONDARY)
@@ -1918,7 +1921,8 @@ mod tests {
         let (_view, said, cx) = with_qa(cx, &vault);
         click(cx, "column-more-1");
         click(cx, "column-menu-Rename");
-        assert!(cx.debug_bounds("column-rename-field").is_some(), "its name a field, in place");
+        let field = cx.debug_bounds("column-rename-field").expect("its name a field, in place");
+        assert!(field.size.width > px(0.), "a field you can see, to type in: {field:?}");
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("doing");
         cx.simulate_keystrokes("escape");

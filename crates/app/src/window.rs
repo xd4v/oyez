@@ -713,8 +713,11 @@ fn breadcrumb(
             let count = board_view.task_count();
             let tasks = oyez_core::words::count(count, "task");
             let count_selector = format!("crumb-count-{count}");
-            // Its name, renamed where it is said, as a task's title is.
+            // Its name, renamed where it is said, as a task's title is: the row fills the bar, so
+            // the field has room.
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .gap(px(layout::BREADCRUMB_GAP))
                 .child(title.clone())
@@ -1440,7 +1443,8 @@ mod tests {
             redraw(cx);
         };
         click_name(cx);
-        assert!(bounds(cx, "crumb-title-field").is_some(), "a click: its name a field, in place");
+        let field = bounds(cx, "crumb-title-field").expect("a click: its name a field, in place");
+        assert!(field.size.width > px(0.), "a field you can see, to type in: {field:?}");
         cx.simulate_input("nope");
         cx.simulate_keystrokes("escape");
         redraw(cx);
