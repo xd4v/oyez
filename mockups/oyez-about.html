@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oyez · about</title>
+<link rel="stylesheet" href="tokens.css">
+<!--
+  The About window (oyez menu › About oyez, or About oyez in ⇧⌘P), at medium volume
+  (positioning.md §8; David, 15 December 2026): asked for, as `oyez --help` is, so it says what
+  --help says. The box once at the top, its two lines, then the licences. Its own window, fixed in
+  size, centred; asked again, the same one comes forward; ⌘W or Esc closes it.
+  The box is its master's outlines (brand/oyez/assets/Logos/oyez-box-bone.svg): a bone slab with
+  the letters drawn over it, the letters an SVG in the ground's colour, 50 units in from each side
+  and 36 from the top and bottom, as in the master. 460 by 325: the title bar's 40 (no hairline),
+  the box 412 by 136, then 24 between each part and around them (theme.rs `ABOUT_*`).
+-->
+<style>
+body{margin:0;background:var(--strip);font-family:'JetBrains Mono',ui-monospace,monospace;-webkit-font-smoothing:antialiased}
+a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
+.tl{width:12px;height:12px;border-radius:50%;display:inline-block}
+</style>
+</head>
+<body>
+<div style="width: 556px; box-sizing: border-box; padding: 48px">
+<div style="width: 460px; box-sizing: border-box; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden; box-shadow: 0 0 0 1px var(--border), 0 20px 50px rgba(0,0,0,.5); background: var(--ground); color: var(--text)">
+<div style="height: 40px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 20px"><span class="tl" style="background: #ff5f57"></span><span class="tl" style="background: var(--border)"></span><span class="tl" style="background: var(--border)"></span></div>
+<div style="display: flex; flex-direction: column; gap: 24px; padding: 0 24px 24px; font-size: 14px; line-height: 1.5">
+<div role="img" aria-label="OYEZ." style="width: 412px; height: 136px; box-sizing: border-box; padding: 28.4px 39.5px; background: var(--bone)">
+<svg viewBox="16 0 422 100" width="333" height="79" style="display: block"><circle cx="66" cy="50" r="37" fill="none" stroke="var(--ground)" stroke-width="26"/><polygon points="112,0 143,0 160,30 177,0 208,0 173,58 173,100 147,100 147,58" fill="var(--ground)"/><polygon points="220,0 300,0 300,26 246,26 246,37 292,37 292,63 246,63 246,74 300,74 300,100 220,100" fill="var(--ground)"/><polygon points="312,0 396,0 396,26 350,74 396,74 396,100 312,100 312,74 358,26 312,26" fill="var(--ground)"/><circle cx="423" cy="85" r="15" fill="var(--ground)"/></svg>
+</div>
+<div style="display: flex; flex-direction: column">
+<div style="display: flex; align-items: baseline"><span style="font-weight: 600">NEVER LEAVE AN AGENT WAITING.</span><span style="margin-left: auto; color: var(--text-secondary)">0.2.0</span></div>
+<span>Your agents work. You decide.</span>
+</div>
+<div style="display: flex; padding-top: 16px; border-top: 1px solid var(--hairline); font-size: 12px"><a href="#">licences</a></div>
+</div>
+</div>
+</div>
+</body>
+</html>

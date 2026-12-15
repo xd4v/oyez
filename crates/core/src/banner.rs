@@ -24,14 +24,17 @@ pub struct Terminal {
     pub colour: Option<String>,
 }
 
+/// What the box is followed by, under it: the headline, then the close. Said the same in About
+/// (decisions.md §2 About).
+pub const HEADLINE: &str = "NEVER LEAVE AN AGENT WAITING.";
+pub const CLOSE: &str = "Your agents work. You decide.";
+
 /// The lines `oyez --help` opens with (`positioning.md` §8, `brand/oyez/assets/Terminal/`): the
 /// box 80 columns wide, or 40 in a narrower terminal, then the headline in bold with `version`
 /// at the 80th column, then the close; under 40 columns ` OYEZ. ` in reverse video; with
 /// `TERM=dumb`, the words alone. In bone where the terminal has true colour, else in its own
 /// text colour; never lime, blue, coral or violet.
 pub fn header(terminal: &Terminal, version: &str) -> Vec<String> {
-    const HEADLINE: &str = "NEVER LEAVE AN AGENT WAITING.";
-    const CLOSE: &str = "Your agents work. You decide.";
     const BOLD: &str = "\u{1b}[1m";
     const REVERSE: &str = "\u{1b}[7m";
     const BONE: &str = "\u{1b}[38;2;236;232;223m";

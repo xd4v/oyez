@@ -5,8 +5,8 @@ The brand is loud where its job is to be noticed, and silent where the person is
 | Volume | Where | What's allowed | Its job |
 | --- | --- | --- | --- |
 | **Loud** | Website hero and sections, launch posts, the 30-second film, social cards, stickers | `display-xl`/`display-l` capitals, full-bleed type, the box large, bone cards | Get noticed, get picked |
-| **Medium** | GitHub README, the top of `oyez --help` | The box or the terminal banner once, then plain mono | Be recognised, like a sign on the front door |
-| **Quiet** | App icon, the weekly "what you shipped" card, the About window | A small box as a sign-off. The work is the hero | Sign off |
+| **Medium** | GitHub README, the top of `oyez --help`, the About window | The box or the terminal banner once, then plain mono | Be recognised, like a sign on the front door |
+| **Quiet** | App icon, the weekly "what you shipped" card | A small box as a sign-off. The work is the hero | Sign off |
 | **Silent** | The app window, everyday command output | Product tokens only. No wordmark, no capitals, no Archivo | Get out of the way |
 
 ## The four feelings

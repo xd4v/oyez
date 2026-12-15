@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::earlier::Kept;
 use crate::task::{Task, TaskId};
 use crate::vault::{self, Vault};
 
@@ -46,6 +47,13 @@ pub enum At {
         name: Arc<str>,
         nth: usize,
     },
+    /// A line a terminal pane drew over and no longer shows (`core::earlier`): its pane, named as
+    /// a terminal line's is, and when it left the screen.
+    Earlier {
+        pane: u64,
+        name: Arc<str>,
+        left: SystemTime,
+    },
 }
 
 impl At {
@@ -55,7 +63,16 @@ impl At {
             At::Title => "title".into(),
             At::Body(line) => format!("body :{line}"),
             At::Section(name, line) => format!("{name} :{line}"),
-            At::Terminal { name, .. } => name.to_string(),
+            At::Terminal { name, .. } | At::Earlier { name, .. } => name.to_string(),
+        }
+    }
+
+    /// When a line a pane drew over showed, as its row says it on the right (`2h ago`): it is no
+    /// longer on screen. None for any other line.
+    pub fn age(&self, now: SystemTime) -> Option<String> {
+        match self {
+            At::Earlier { left, .. } => Some(crate::date::ago(now.duration_since(*left).unwrap_or_default())),
+            _ => None,
         }
     }
 }
@@ -80,12 +97,14 @@ pub struct Doc {
     terminals: Vec<Pane>,
 }
 
-/// A terminal pane's text as search reads it: its number, its name, and its lines, oldest first.
+/// A terminal pane's text as search reads it: its number, its name, its lines, oldest first, and
+/// those it drew over (`core::earlier`), oldest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pane {
     pub pane: u64,
     pub name: Arc<str>,
     pub lines: Vec<String>,
+    pub earlier: Vec<Kept>,
 }
 
 /// What a terminal pane with a handle is called in search: as its tab says it (`tamo claude`);
@@ -140,24 +159,38 @@ impl Doc {
         Doc { card, title, lines, terminals: Vec::new() }
     }
 
-    /// The task with its terminal panes' text, found after its file's.
-    pub fn with_terminals(self, terminals: Vec<Pane>) -> Doc {
+    /// The task with its terminal panes' text, found after its file's. A line a pane drew over
+    /// that it still shows (scrolled into its history, or drawn again) is found once, where it
+    /// shows: sorted out here, as search opens, not at each keystroke.
+    pub fn with_terminals(self, mut terminals: Vec<Pane>) -> Doc {
+        for pane in &mut terminals {
+            if pane.earlier.is_empty() {
+                continue;
+            }
+            let shown: HashSet<&str> = pane.lines.iter().map(|line| line.trim_end()).collect();
+            let earlier = std::mem::take(&mut pane.earlier);
+            pane.earlier = earlier.into_iter().filter(|line| !shown.contains(line.text.trim_end())).collect();
+        }
         Doc { terminals, ..self }
     }
 
     /// The lines that have `needle`, in order: its file's, then its terminals', each terminal
-    /// line said with its first place among its pane's.
+    /// line said with its first place among its pane's, then what each drew over.
     fn having<'a>(&'a self, needle: &'a [u8]) -> impl Iterator<Item = (At, &'a str)> + 'a {
         let file =
             self.lines.iter().filter(|(_, text)| has(text, needle)).map(|(at, text)| (at.clone(), text.as_str()));
         let terminals = self.terminals.iter().flat_map(move |pane| {
             let mut before = 0;
-            pane.lines.iter().filter_map(move |text| {
+            let shown = pane.lines.iter().filter_map(move |text| {
                 let places = marks(text, needle).len();
                 let nth = before;
                 before += places;
                 (places > 0).then(|| (At::Terminal { pane: pane.pane, name: pane.name.clone(), nth }, text.as_str()))
-            })
+            });
+            let earlier = pane.earlier.iter().filter(move |line| has(&line.text, needle)).map(move |line| {
+                (At::Earlier { pane: pane.pane, name: pane.name.clone(), left: line.left }, line.text.as_str())
+            });
+            shown.chain(earlier)
         });
         file.chain(terminals)
     }
@@ -241,6 +274,37 @@ pub struct Found {
     /// Its title, else its id.
     pub name: String,
     pub lines: Vec<Line>,
+}
+
+/// What choosing a task found opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opens {
+    Task,
+    /// Its space, this pane focused and its `nth` place of the phrase shown there.
+    Place {
+        pane: u64,
+        nth: usize,
+    },
+    /// Its space, this pane focused: what was found there is no longer on its screen.
+    Pane(u64),
+}
+
+impl Found {
+    /// Where choosing it goes: the first place a pane of it shows, else the pane that drew over
+    /// the first line found, else the task.
+    pub fn opens(&self) -> Opens {
+        let shows = self.lines.iter().find_map(|line| match line.at {
+            At::Terminal { pane, nth, .. } => Some(Opens::Place { pane, nth }),
+            _ => None,
+        });
+        let drew_over = || {
+            self.lines.iter().find_map(|line| match line.at {
+                At::Earlier { pane, .. } => Some(Opens::Pane(pane)),
+                _ => None,
+            })
+        };
+        shows.or_else(drew_over).unwrap_or(Opens::Task)
+    }
 }
 
 /// What a search found: the first tasks, and how many lines, tasks and boards in all.
@@ -373,20 +437,29 @@ pub fn kept_terminals(kept: &Path, vault: &Path, task: &TaskId) -> Vec<Pane> {
 }
 
 fn kept_terminals_where(kept: &Path, vault: &Path, task: &TaskId, wanted: impl Fn(u64) -> bool) -> Vec<Pane> {
-    let histories = crate::histories::load_where(&crate::histories::dir(kept, vault, task), wanted);
-    if histories.is_empty() {
+    let dir = crate::histories::dir(kept, vault, task);
+    let mut histories = crate::histories::load_where(&dir, &wanted);
+    let mut earlier = crate::histories::load_earlier_where(&dir, &wanted);
+    if histories.is_empty() && earlier.is_empty() {
         return Vec::new();
     }
     // Its names: a space file that cannot be read names every pane a shell.
     let saved = crate::space_file::load(vault, task).ok().flatten();
-    let mut panes: Vec<Pane> = histories
+    let ids: HashSet<u64> = histories.keys().chain(earlier.keys()).copied().collect();
+    let mut panes: Vec<Pane> = ids
         .into_iter()
-        .map(|(pane, (history, _))| {
+        .map(|pane| {
+            let history = histories.remove(&pane).map(|(history, _)| history).unwrap_or_default();
             let id = crate::space::PaneId(pane);
             let named = saved.as_ref().and_then(|saved| saved.layout.name(id));
             let handle = saved.as_ref().and_then(|saved| saved.layout.handle(id));
             let agent = saved.as_ref().and_then(|saved| saved.panes.get(&id)?.agent.as_ref()?.harness.as_deref());
-            Pane { pane, name: pane_name_with(handle, named, agent), lines: crate::histories::text(&history) }
+            Pane {
+                pane,
+                name: pane_name_with(handle, named, agent),
+                lines: crate::histories::text(&history),
+                earlier: earlier.remove(&pane).unwrap_or_default(),
+            }
         })
         .collect();
     panes.sort_by_key(|pane| pane.pane);
@@ -420,6 +493,7 @@ mod tests {
             pane,
             name: name.into(),
             lines: lines.iter().map(|line| line.to_string()).collect(),
+            earlier: Vec::new(),
         };
         let file = "# T\n\n## Spec\n\nA worktree each.\n";
         let docs = [Doc::new(card("t", "b", "review", 1), file).with_terminals(vec![
@@ -449,6 +523,67 @@ mod tests {
         let only =
             [Doc::new(card("u", "b", "todo", 1), "# U\n").with_terminals(vec![pane(5, "pi", &["no", "the worktree"])])];
         assert_eq!(search(&only, "worktree").found.len(), 1, "found by its terminal alone");
+    }
+
+    #[test]
+    fn a_task_is_found_by_what_its_panes_drew_over_after_what_they_show_with_when() {
+        use crate::earlier::{Kept, hash};
+        let left = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let said = "why does the rate limit only hit on push?";
+        let pane = Pane {
+            pane: 4,
+            name: "rizu claude".into(),
+            lines: vec!["The rate limit resets at 14:02.".into()],
+            earlier: vec![Kept { hash: hash(said), text: said.into(), left }],
+        };
+        let docs = [Doc::new(card("t", "b", "todo", 1), "# T\n").with_terminals(vec![pane])];
+        let results = search(&docs, "rate limit");
+        assert_eq!(
+            shown(&results.found[0]),
+            [("rizu claude".to_string(), "The rate limit resets at 14:02."), ("rizu claude".to_string(), said)]
+        );
+        assert_eq!(results.found[0].lines[1].at, At::Earlier { pane: 4, name: "rizu claude".into(), left });
+        assert_eq!(results.matches, 2);
+    }
+
+    #[test]
+    fn only_a_line_drawn_over_says_when_it_showed() {
+        let left = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let now = left + Duration::from_secs(2 * 3600 + 59);
+        assert_eq!(At::Earlier { pane: 0, name: "tamo pi".into(), left }.age(now).as_deref(), Some("2h ago"));
+        assert_eq!(At::Terminal { pane: 0, name: "tamo pi".into(), nth: 0 }.age(now), None, "it is on screen");
+        assert_eq!(At::Section("spec".into(), 3).age(now), None);
+    }
+
+    #[test]
+    fn a_task_found_opens_on_a_place_its_pane_shows_else_on_the_pane_that_drew_it_over() {
+        let found = |ats: Vec<At>| Found {
+            card: card("t", "b", "todo", 1),
+            name: "T".into(),
+            lines: ats.into_iter().map(|at| Line { at, text: String::new(), marks: Vec::new() }).collect(),
+        };
+        let shows = |pane, nth| At::Terminal { pane, name: "tamo pi".into(), nth };
+        let drew_over = |pane| At::Earlier { pane, name: "rizu claude".into(), left: SystemTime::UNIX_EPOCH };
+        assert_eq!(found(vec![At::Section("spec".into(), 3)]).opens(), Opens::Task);
+        assert_eq!(found(vec![drew_over(4), shows(2, 1)]).opens(), Opens::Place { pane: 2, nth: 1 }, "selected there");
+        assert_eq!(found(vec![At::Title, drew_over(4)]).opens(), Opens::Pane(4), "nothing to select: the pane");
+    }
+
+    #[test]
+    fn a_line_a_pane_shows_and_kept_from_earlier_is_found_once_where_it_shows() {
+        use crate::earlier::{Kept, hash};
+        let line = "The rate limit resets at 14:02.";
+        let pane = Pane {
+            pane: 4,
+            name: "tamo pi".into(),
+            lines: vec![line.into()],
+            earlier: vec![Kept { hash: hash(line), text: line.into(), left: SystemTime::UNIX_EPOCH }],
+        };
+        let docs = [Doc::new(card("t", "b", "todo", 1), "# T\n").with_terminals(vec![pane])];
+        let results = search(&docs, "rate limit");
+        assert_eq!(shown(&results.found[0]), [("tamo pi".to_string(), line)]);
+        assert!(matches!(results.found[0].lines[0].at, At::Terminal { .. }), "where it shows: ↵ selects it");
+        assert_eq!(results.matches, 1);
     }
 
     #[test]
@@ -491,11 +626,43 @@ mod tests {
         let cards = [card("closed", "b", "todo", 1), card("open", "b", "todo", 2)];
         let live = std::collections::HashMap::from([(
             TaskId::parse("open").unwrap(),
-            vec![Pane { pane: 0, name: "shell".into(), lines: vec!["nvm ls".into()] }],
+            vec![Pane { pane: 0, name: "shell".into(), lines: vec!["nvm ls".into()], earlier: Vec::new() }],
         )]);
         let docs = read_with_terminals(&vault, &cards, Some(&kept), &live);
         let results = search(&docs, "nvm");
         assert_eq!(results.tasks, 2, "the closed one by what it kept, the open one by what it shows");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_closed_task_is_found_by_what_its_panes_drew_over() {
+        use crate::earlier::{Kept, hash};
+        let dir = std::env::temp_dir().join(format!("oyez-search-earlier-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (vault, kept) = (dir.join("vault"), dir.join("support"));
+        let path = vault.join("boards/b/closed.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "# Closed\n").unwrap();
+        let closed = TaskId::parse("closed").unwrap();
+        let line = |text: &str| Kept { hash: hash(text), text: text.into(), left: SystemTime::UNIX_EPOCH };
+        let task_dir = crate::histories::dir(&kept, &vault, &closed);
+        crate::histories::keep(&task_dir, &[(0, b"$ cargo test".to_vec())]).unwrap();
+        crate::histories::keep_earlier(
+            &task_dir,
+            &[(0, vec![line("why only on push?")]), (7, vec![line("a pane that kept no history")])],
+        )
+        .unwrap();
+        let mut found: Vec<(u64, Vec<String>)> = kept_terminals(&kept, &vault, &closed)
+            .into_iter()
+            .map(|pane| (pane.pane, pane.earlier.into_iter().map(|line| line.text).collect()))
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [(0, vec!["why only on push?".to_string()]), (7, vec!["a pane that kept no history".to_string()])]
+        );
+        let docs = read_with_terminals(&vault, &[card("closed", "b", "done", 1)], Some(&kept), &Default::default());
+        assert_eq!(search(&docs, "only on push").tasks, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

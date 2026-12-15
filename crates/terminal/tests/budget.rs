@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{Thread, sleep};
@@ -23,16 +24,22 @@ use oyez_terminal::wakeup::Wakeup;
 const PALETTE: Palette = Palette { ansi: [0; 16], foreground: 0xffffff, background: 0, dim_foreground: 0x888888 };
 
 fn session(program: &str, args: &[&str]) -> Session {
+    session_with(program, args, GridSize { columns: 120, lines: 40 }, true)
+}
+
+fn session_with(program: &str, args: &[&str], size: GridSize, glances: bool) -> Session {
     Session::spawn(Options {
         program: Some((program.into(), args.iter().map(|a| a.to_string()).collect())),
         working_directory: None,
         env: HashMap::new(),
-        size: GridSize { columns: 120, lines: 40 },
+        size,
         cell_width: 7,
         cell_height: 20,
         scrollback: 10_000,
         restore: Vec::new(),
         palette: PALETTE,
+        glances,
+        earlier: Vec::new(),
     })
     .unwrap()
 }
@@ -169,4 +176,146 @@ fn typing_gets_through_a_flood_of_output() {
     assert_eq!(text.lines().collect::<Vec<_>>(), keys, "every key, once, in order");
     let (median, p99) = (percentile(&mut samples, 0.5), percentile(&mut samples, 0.99));
     println!("a typed line reaches the program during a flood: median {median:?}, p99 {p99:?}; none dropped");
+}
+
+/// `bytes` of 80-column lines, each different, as a build prints them (`yes` repeats one line,
+/// which a look would never copy).
+fn distinct_lines(bytes: usize) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("oyez-budget-lines-{}-{bytes}", std::process::id()));
+    let mut text = String::with_capacity(bytes + 80);
+    let mut line = 0u64;
+    while text.len() < bytes {
+        text.push_str(&format!("{line:>8} compiling crate-{:<60}\n", line * 2_654_435_761 % 1_000_003));
+        line += 1;
+    }
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// The CPU time this process has used: the sessions' reader threads and the frames taken here.
+fn cpu_time() -> Duration {
+    // SAFETY: getrusage writes one `rusage` into the zeroed value it is given.
+    let usage = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &mut usage);
+        usage
+    };
+    let time = |t: libc::timeval| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000);
+    time(usage.ru_utime) + time(usage.ru_stime)
+}
+
+/// Six panes each `cat` a file at once while a renderer takes a frame of each every 8 ms: how
+/// long until all are done, and how long each frame took.
+fn six_floods(file: &std::path::Path, glances: bool) -> (Duration, Vec<Duration>) {
+    let command = format!("cat '{}'", file.display());
+    let size = GridSize { columns: 120, lines: 40 };
+    let sessions: Vec<Session> = (0..6).map(|_| session_with("/bin/sh", &["-c", &command], size, glances)).collect();
+    let start = Instant::now();
+    let mut frames = Vec::new();
+    while sessions.iter().any(|session| session.exit_code().is_none()) {
+        sleep(Duration::from_millis(8));
+        for session in &sessions {
+            let frame = Instant::now();
+            let _ = session.frame();
+            frames.push(frame.elapsed());
+        }
+        assert!(start.elapsed() < Duration::from_secs(120), "the floods never finished");
+    }
+    (start.elapsed(), frames)
+}
+
+#[test]
+#[ignore = "a benchmark: run with --release, see the module docs"]
+fn looking_at_the_screen_through_six_floods() {
+    let file = distinct_lines(20_000_000);
+    let (mut on, mut off, mut frames_on, mut frames_off) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // The run after another pays for its panes closing: a run to warm up, thrown away, then each
+    // way first as often as the other.
+    six_floods(&file, true);
+    for pair in 0..6 {
+        for glances in [pair % 2 == 1, pair % 2 == 0] {
+            let (time, frames) = six_floods(&file, glances);
+            let (times, all) = if glances { (&mut on, &mut frames_on) } else { (&mut off, &mut frames_off) };
+            times.push(time);
+            all.extend(frames);
+        }
+    }
+    let _ = std::fs::remove_file(&file);
+    let (on, off) = (percentile(&mut on, 0.5), percentile(&mut off, 0.5));
+    let cost = on.as_secs_f64() / off.as_secs_f64() - 1.0;
+    let (p99_on, p99_off) = (percentile(&mut frames_on, 0.99), percentile(&mut frames_off, 0.99));
+    let (max_on, max_off) = (*frames_on.last().unwrap(), *frames_off.last().unwrap());
+    println!(
+        "six floods of 20 MB, median of 6: {off:?} without looking, {on:?} looking ({:+.1}%); frames p99 {p99_off:?} without, {p99_on:?} looking; slowest {max_off:?} without, {max_on:?} looking",
+        cost * 100.0
+    );
+    // On a Mac doing anything else this swings by several percent either way: it is a report, and
+    // fails only on a gross regression. The bound is `one_look_at_a_full_screen` and the reader's
+    // look every 100 ms at most (`tests/session.rs`): at most 0.5 ms of a pane's reader a second.
+    assert!(cost < 0.10, "looking costs {:.1}%", cost * 100.0);
+    let worse = p99_on.saturating_sub(p99_off);
+    assert!(worse < Duration::from_millis(5), "looking made the 99th percentile frame {worse:?} slower");
+}
+
+/// A full-screen program redrawing every row of a 120 x 40 screen, `frames` times, a millisecond
+/// apart: the most a look can cost, a small batch each, every row new.
+fn agent_redraws(frames: usize, glances: bool) -> Duration {
+    let script = format!(
+        r#"$|=1; print "\e[?1049h"; for my $f (1..{frames}) {{ print "\e[H"; for my $r (1..40) {{ printf "%-119s\r\n", "frame $f row $r " . ("x" x ($r % 50)) }} select(undef,undef,undef,0.001) }}"#
+    );
+    let session = session_with("/usr/bin/perl", &["-e", &script], GridSize { columns: 120, lines: 40 }, glances);
+    let (start, cpu) = (Instant::now(), cpu_time());
+    while session.exit_code().is_none() {
+        sleep(Duration::from_millis(8));
+        let _ = session.frame();
+        assert!(start.elapsed() < Duration::from_secs(60), "the redraws never finished");
+    }
+    cpu_time() - cpu
+}
+
+#[test]
+#[ignore = "a benchmark: run with --release, see the module docs"]
+fn looking_at_an_agent_redrawing_costs_little_cpu() {
+    const FRAMES: usize = 3000;
+    let (mut on, mut off) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        off.push(agent_redraws(FRAMES, false));
+        on.push(agent_redraws(FRAMES, true));
+    }
+    let (on, off) = (*on.iter().min().unwrap(), *off.iter().min().unwrap());
+    let per_frame = (on.saturating_sub(off)) / FRAMES as u32;
+    println!(
+        "{FRAMES} full redraws: {off:?} CPU without looking, {on:?} looking: {per_frame:?} a redraw, {:.2}% of a core at 60 redraws a second",
+        per_frame.as_secs_f64() * 60.0 * 100.0
+    );
+}
+
+#[test]
+#[ignore = "a benchmark: run with --release, see the module docs"]
+fn one_look_at_a_full_screen() {
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+    use oyez_terminal::screen::{Glance, new_term};
+
+    let mut term = new_term(200, 50, 0, VoidListener);
+    let text: String = (0..50).map(|row| format!("{row:>4} {}\r\n", "abcdefghij".repeat(19))).collect();
+    Processor::<StdSyncHandler>::new().advance(&mut term, text.trim_end().as_bytes());
+    let mut glance = Glance::default();
+    const LOOKS: u32 = 2000;
+    let start = Instant::now();
+    for _ in 0..LOOKS {
+        glance.look(&term, |_| false);
+    }
+    let new = start.elapsed() / LOOKS;
+    let known: std::collections::HashSet<u64> = glance.rows.iter().copied().collect();
+    let start = Instant::now();
+    for _ in 0..LOOKS {
+        glance.look(&term, |hash| known.contains(&hash));
+    }
+    let same = start.elapsed() / LOOKS;
+    println!("one look at 200 x 50: {new:?} every row new, {same:?} every row known");
+    // Ten looks a second at most, each holding the emulator this long: under 1 ms a second.
+    let factor: f64 = std::env::var("OYEZ_BUDGET_FACTOR").ok().and_then(|f| f.parse().ok()).unwrap_or(1.0);
+    let limit = Duration::from_micros(100).mul_f64(factor);
+    assert!(new.max(same) < limit, "a look takes {:?}, over {limit:?}", new.max(same));
 }

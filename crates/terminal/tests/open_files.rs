@@ -51,6 +51,8 @@ fn pane() -> Session {
         scrollback: 100,
         restore: Vec::new(),
         palette: PALETTE,
+        glances: true,
+        earlier: Vec::new(),
     })
     .expect("a pane starts")
 }

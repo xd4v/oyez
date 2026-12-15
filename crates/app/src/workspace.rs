@@ -493,6 +493,7 @@ impl Workspace {
         match choice {
             Choice::Go(Place::Task(task)) => self.open_task(&task, window, cx),
             Choice::Find { task, pane, phrase, nth } => self.open_task_found(task, pane, phrase, nth, window, cx),
+            Choice::Pane { task, pane } => self.open_task_at(task, pane, window, cx),
             Choice::Go(Place::Board(board)) => self.go(Location::Board(board), window, cx),
             Choice::Go(Place::Vault(path)) => crate::vaults::switch(&path, window, cx),
             Choice::Run(command) => window.dispatch_action(crate::command_action(command), cx),
@@ -2666,14 +2667,18 @@ impl Workspace {
             let (root, task) = (root.clone(), task.clone());
             async move {
                 let opened = task_folder::open(&root, &machine, &board, &task, &repos);
-                let histories = kept
-                    .map(|kept| crate::space_view::load_histories(&kept, &root, &task, std::time::SystemTime::now()))
+                let (histories, earlier) = kept
+                    .map(|kept| {
+                        let histories =
+                            crate::space_view::load_histories(&kept, &root, &task, std::time::SystemTime::now());
+                        (histories, crate::space_view::load_earlier(&kept, &root, &task))
+                    })
                     .unwrap_or_default();
-                (opened, histories)
+                (opened, histories, earlier)
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let ((loaded, env, folder), histories) = load.await;
+            let ((loaded, env, folder), histories, earlier) = load.await;
             let _ = this.update_in(cx, |workspace, window, cx| {
                 workspace.starting.remove(&task);
                 let setup = !folder.added.is_empty();
@@ -2683,7 +2688,7 @@ impl Workspace {
                 let model = workspace.model.clone();
                 let to_start = workspace.to_start.remove(&task);
                 let start = to_start.as_ref().map(|to_start| (to_start.harness, to_start.line.clone()));
-                let opened = crate::space_view::Opened { loaded, env, diff, histories, setup, start };
+                let opened = crate::space_view::Opened { loaded, env, diff, histories, earlier, setup, start };
                 let space = cx.new(|cx| SpaceView::reopen(None, store, model, opened, window, cx));
                 // The status bar reads the space, and the agents what it shows: both follow it.
                 workspace._subscriptions.push(cx.observe_in(&space, window, |workspace, _, window, cx| {
@@ -6307,6 +6312,51 @@ mod tests {
         assert!(shown, "the first place found, selected: {:?}", selected(cx));
         assert!(cx.update(|window, cx| pane.focus_handle(cx).is_focused(window)), "that pane has the keyboard");
         assert!(pane.read_with(cx, |t, _| t.find_said()).is_none(), "no find bar");
+    }
+
+    #[gpui::test]
+    fn search_finds_what_a_pane_drew_over_says_when_and_focuses_that_pane(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(FILES);
+        let (workspace, cx) = workspace(cx, &vault, None);
+        workspace.update_in(cx, |w, window, cx| w.open_task(&task("export-md"), window, cx));
+        let terminal = |cx: &mut VisualTestContext| {
+            workspace
+                .read_with(cx, |w, cx| w.space(&task("export-md")).and_then(|s| s.read(cx).focused_terminal().cloned()))
+        };
+        let ready = crate::test_support::until(|| {
+            settle(cx);
+            terminal(cx).is_some_and(|t| t.read_with(cx, |t, _| !t.tail_text(3).trim().is_empty()))
+        });
+        assert!(ready, "its shell");
+        let pane = terminal(cx).unwrap();
+        cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
+        // As a full-screen agent draws: shown for 0.7 s, drawn over, never in the history.
+        cx.simulate_input(r"printf '\033[?1049hwhy only on'; printf ' push?'; sleep 0.7; printf '\r\033[Kdone'; sleep 0.3; printf '\033[?1049l'");
+        cx.simulate_keystrokes("enter");
+        let kept = crate::test_support::until(|| {
+            settle(cx);
+            pane.read_with(cx, |t, _| t.earlier().iter().any(|line| line.text == "why only on push?"))
+        });
+        assert!(kept, "{:?}", pane.read_with(cx, |t, _| t.earlier()));
+        workspace.update_in(cx, |w, window, cx| w.open_board("b", window, cx));
+        settle(cx);
+        cx.simulate_keystrokes("cmd-shift-f");
+        cx.simulate_input("only on push");
+        let counted = (0..300).find_map(|_| {
+            settle(cx);
+            searched(&workspace, cx).filter(|counted| counted != "no matches")
+        });
+        assert_eq!(
+            counted.as_deref(),
+            Some("1 match in 1 task \u{b7} 1 board"),
+            "the typed line splits it: only what showed"
+        );
+        assert!(cx.debug_bounds("search-age-0-0").is_some(), "when it showed, on the right");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(here(&workspace, cx), Location::Space(task("export-md")));
+        assert!(cx.update(|window, cx| pane.focus_handle(cx).is_focused(window)), "that pane has the keyboard");
+        assert_eq!(pane.read_with(cx, |t, _| t.selected_text()), None, "no longer on its screen: nothing selected");
     }
 
     #[gpui::test]

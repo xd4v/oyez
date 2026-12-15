@@ -35,6 +35,7 @@ use crate::shell::ShellStart;
 use crate::theme::motion::RESIZE_SETTLE;
 use crate::theme::{colour, hex, layout, terminal, text};
 use oyez_core::agents::{self, Agent, Running};
+use oyez_core::earlier::Kept;
 use oyez_core::space::PaneId;
 use oyez_core::task::TaskId;
 use oyez_terminal::drawn;
@@ -276,6 +277,14 @@ struct ShownImage {
     decoded: Decoded<Arc<RenderImage>>,
 }
 
+/// What a pane starts with from before oyez last quit (`core::histories`): what it showed, an
+/// agent's pane none (its agent's resume redraws it), and what it drew over (`core::earlier`).
+#[derive(Default)]
+pub struct Before {
+    pub history: Vec<u8>,
+    pub earlier: Vec<Kept>,
+}
+
 impl TerminalView {
     /// A pane running `program`, or your login shell when `None`.
     #[cfg(test)]
@@ -286,11 +295,11 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> TerminalView {
-        TerminalView::restored(program, cwd, extra_env, Vec::new(), None, window, cx)
+        TerminalView::restored(program, cwd, extra_env, Before::default(), None, window, cx)
     }
 
-    /// As `new`, the pane starting with what it showed before (`core::histories`), its program's
-    /// output below: shown, never run.
+    /// As `new`, the pane starting with what it had before (`Before`): what it showed above its
+    /// program's output, shown, never run; and what it drew over, kept for search.
     ///
     /// `first`: a line run before the program, in its session, the program taking over after it
     /// (a new task's setup before your shell, `shell::Oyez`).
@@ -298,7 +307,7 @@ impl TerminalView {
         program: Option<(String, Vec<String>)>,
         cwd: Option<PathBuf>,
         extra_env: HashMap<String, String>,
-        restore: Vec<u8>,
+        before: Before,
         first: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -337,8 +346,10 @@ impl TerminalView {
             cell_width: 7,
             cell_height: terminal::ROW_HEIGHT as u16,
             scrollback: terminal::SCROLLBACK,
-            restore,
+            restore: before.history,
             palette: terminal::PALETTE,
+            glances: true,
+            earlier: before.earlier,
         })
         .map_err(|e| {
             let why = oyez_core::words::disk(&e);
@@ -368,6 +379,8 @@ impl TerminalView {
             scrollback: terminal::SCROLLBACK,
             restore: shown,
             palette: terminal::PALETTE,
+            glances: true,
+            earlier: Vec::new(),
         });
         TerminalView::over(Ok(session), SharedString::default(), window, cx)
     }
@@ -891,6 +904,11 @@ impl TerminalView {
     /// Reads the whole history: done as oyez quits.
     pub fn history(&self) -> Vec<u8> {
         self.session.as_ref().map(|session| session.reader().history()).unwrap_or_default()
+    }
+
+    /// What it drew over, kept (`core::earlier`): saved as oyez quits, beside its history.
+    pub fn earlier(&self) -> Vec<Kept> {
+        self.session.as_ref().map(|session| session.reader().earlier()).unwrap_or_default()
     }
 
     pub fn tail_text(&self, lines: usize) -> String {
@@ -2283,7 +2301,7 @@ mod tests {
             ("/bin/sh".to_string(), vec!["-c".to_string(), "echo \"handed $OYEZ_FIRST_PROMPT\"; sleep 5".to_string()]);
         cx.update(|cx| cx.set_global(ShellStart { program, env: HashMap::new(), integrated: true }));
         let (view, cx) = cx.add_window_view(|window, cx| {
-            TerminalView::restored(None, None, HashMap::new(), Vec::new(), Some("oyez setup".into()), window, cx)
+            TerminalView::restored(None, None, HashMap::new(), Before::default(), Some("oyez setup".into()), window, cx)
         });
         let handed = |view: &Entity<TerminalView>, cx: &mut VisualTestContext| {
             view.read_with(cx, |view, _| view.screen_text().contains("handed oyez setup"))

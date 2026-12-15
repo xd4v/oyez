@@ -67,25 +67,38 @@ fn a_bundle_is_assembled_signed_and_swapped_in_whole() {
     let (app_bin, oyez) = (binary(&dir.0, "oyez-app"), binary(&dir.0, "oyez"));
     let icon = dir.0.join("AppIcon.icns");
     std::fs::write(&icon, b"icns").unwrap();
+    let licences = dir.0.join("licences.txt");
+    std::fs::write(&licences, b"notices").unwrap();
     let app = dir.0.join("oyez.app");
-    bundle::make(&app, &[&app_bin, &oyez], &icon, &bundle::info_plist(IDENTIFIER, "0.1.0"), Signing::AdHoc).unwrap();
-    for part in
-        ["Contents/MacOS/oyez-app", "Contents/MacOS/oyez", "Contents/Resources/AppIcon.icns", "Contents/Info.plist"]
-    {
+    bundle::make(
+        &app,
+        &[&app_bin, &oyez],
+        &[&icon, &licences],
+        &bundle::info_plist(IDENTIFIER, "0.1.0"),
+        Signing::AdHoc,
+    )
+    .unwrap();
+    for part in [
+        "Contents/MacOS/oyez-app",
+        "Contents/MacOS/oyez",
+        "Contents/Resources/AppIcon.icns",
+        "Contents/Resources/licences.txt",
+        "Contents/Info.plist",
+    ] {
         assert!(app.join(part).is_file(), "{part}");
     }
     let app_path = app.to_str().unwrap();
     ok("codesign", &["--verify", "--strict", app_path]).unwrap();
     ok("codesign", &["--verify", "--strict", app.join("Contents/MacOS/oyez").to_str().unwrap()]).unwrap();
     // Made again over it: replaced, still whole.
-    bundle::make(&app, &[&app_bin, &oyez], &icon, &bundle::info_plist(IDENTIFIER, "0.2.0"), Signing::AdHoc).unwrap();
+    bundle::make(&app, &[&app_bin, &oyez], &[&icon], &bundle::info_plist(IDENTIFIER, "0.2.0"), Signing::AdHoc).unwrap();
     let plist = std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
     assert!(plist.contains("0.2.0"));
     ok("codesign", &["--verify", "--strict", app_path]).unwrap();
     // A build that fails leaves the bundle there as it was.
     let missing = dir.0.join("gone");
     assert!(
-        bundle::make(&app, &[&app_bin, &missing], &icon, &bundle::info_plist(IDENTIFIER, "0.3.0"), Signing::AdHoc)
+        bundle::make(&app, &[&app_bin, &missing], &[&icon], &bundle::info_plist(IDENTIFIER, "0.3.0"), Signing::AdHoc)
             .is_err()
     );
     assert!(std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap().contains("0.2.0"));
@@ -101,7 +114,7 @@ fn install_copies_the_bundle_over_the_one_there_its_signature_kept() {
     let (main, oyez) = (binary(&built, EXECUTABLE), binary(&built, "oyez"));
     let icon = dir.0.join("AppIcon.icns");
     std::fs::write(&icon, b"icns").unwrap();
-    bundle::make(&app, &[&main, &oyez], &icon, &bundle::info_plist(IDENTIFIER, "1.0.0"), Signing::AdHoc).unwrap();
+    bundle::make(&app, &[&main, &oyez], &[&icon], &bundle::info_plist(IDENTIFIER, "1.0.0"), Signing::AdHoc).unwrap();
     let applications = dir.0.join("Applications");
     std::fs::create_dir_all(applications.join("oyez.app/Contents")).unwrap();
     std::fs::write(applications.join("oyez.app/Contents/old"), b"an older build").unwrap();

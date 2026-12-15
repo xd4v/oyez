@@ -32,6 +32,7 @@ pub mod date;
 pub mod delete;
 pub mod diff;
 pub mod drafts;
+pub mod earlier;
 pub mod first_task;
 pub mod fs;
 pub mod fuzzy;
