@@ -67,8 +67,9 @@ on a big vault gets called "slow" once and never opened again.
   executors and reach the UI as events. Per-keystroke and per-frame work is O(1) or bounded.
 - **Never poll.** File watchers, socket messages and PTY output drive updates. Invalidate
   incrementally; never reload the whole vault because one task changed.
-- **No silent failures.** A failed write, sync, hook or socket call reaches the user (the status
-  bar, a pane header), never only a log line.
+- **No silent failures, and no needless ones.** A failure you must act on reaches you (the
+  status bar, a pane header), never only a log line; one oyez can fix, it fixes. Every message
+  follows `decisions.md` §16 "Messages" and goes through `say!`, into `docs/messages.md`.
 - **Bound the unbounded:** scrollback, channels, caches, the command log reader.
 - **Keep dependencies to a bare minimum.** If we can build it ourselves, we most likely should:
   our own code is smaller, fits exactly, and is tested by us. Take a crate only for what is

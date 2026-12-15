@@ -613,6 +613,16 @@ Our own readers in `core::highlight`, a line at a time, no grammar: an edit read
 - Selected text is washed in `#2A2B32`, a neutral grey: blue stays for what you can act on.
 - **Escape is never printed** (revamp item 12e): it still closes and cancels everything, but a palette (go to, commands, search) and a sheet (new task, clone a vault) close with a × at their top right, and a dialog's way out is a plain **Cancel**; an inline flow (the note composer, changing a shortcut) says a quiet **cancel**.
 
+### Messages
+An error is UI, and it costs trust: oyez says one only when you have something to do (David, 15 December 2026, `error-messages`: two coral lines said a copy was "there but is not this repo on task/x: left as it is", for copies an agent had put on another branch on purpose). Every message a person or an agent can read is in `docs/messages.md`, with an example, where it shows and when; a test keeps it whole, and keeps out the words below.
+
+1. **Only what needs you is an error.** A state that is fine, or that oyez handles itself, is said quietly or not at all; coral means you have something to do. What oyez can fix for you, it fixes, and says nothing.
+2. **Say what happened, in your words**, about what you know (the task, the pane, the skills folder), never the mechanism (worktree, rev-parse, common dir, socket).
+3. **Say what to do next**, as a sentence or a link (`try again`, `show output`); a message with no next step says why there is none.
+4. **Short:** a sentence, two at most, written as sentences (a state stays a word or two, lowercase). A folder by its name, ⌘-click away; a repo as `owner/name`; your home as `~`; what a tool printed goes behind `show output`, never in the line.
+5. **Plain, calm, specific:** no "error", "failed to", "invalid", "unexpected"; no blame; one word for one thing everywhere (a task's copy, never its worktree).
+6. **Where it shows sets its length:** the status bar is one line; a sheet a short paragraph; `oyez` on stderr and an MCP tool's answer say the same sentences, then what the tool printed.
+
 ### Terminal
 - 12 px text on 20 px rows (the mockup's 1.7 line height, rounded so every row sits on whole pixels), 16 px padding.
 - The cursor is a blue block where you type (`#7C9CFF`), blinking every 1.1 s; still when macOS reduces motion.
