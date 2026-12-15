@@ -320,8 +320,9 @@ fn column_of<'a>(vault: &'a Vault, task: &str) -> Option<&'a str> {
 /// What a move to another column of `board` sets off (`moving::hooks_said`), read as the app
 /// will read it: the board's hooks for the column, else this Mac's defaults; the hooks trusted
 /// in the vault; whether oyez asks first (Settings › Boards). Nothing when it did not
-/// change column, as the app then runs nothing. Defaults or trust that cannot be read are taken
-/// as the app takes them (none; nothing trusted) and said after, as the app says them.
+/// change column, as the app then runs nothing. Defaults that cannot be read are taken as the app
+/// takes them (none) and said after, as the app says them; trust that cannot be read is nothing
+/// trusted, each hook asked about, as the app asks.
 fn hooks_note(root: &Path, vault: &Vault, board: &str, was: Option<&str>, moved: &Task) -> Option<String> {
     let board = vault.board(board)?;
     let column = moved.status().filter(|status| board.config().columns.iter().any(|column| column == status))?;
@@ -330,16 +331,13 @@ fn hooks_note(root: &Path, vault: &Vault, board: &str, was: Option<&str>, moved:
     }
     let machine = crate::machine::Machine::here(root);
     let (hooks, defaults_unread) = crate::hooks::column_hooks(&machine.hook_defaults, board.config(), column);
-    let (trust, trust_unread) = match crate::hook_trust::load(root) {
-        Ok(trust) => (trust, None),
-        Err(why) => (Default::default(), Some(crate::hook_trust::unread(&why))),
-    };
+    let trust = crate::hook_trust::load(root).unwrap_or_default();
     // Unreadable, the Settings' defaults, as the app takes them.
     let settings = std::env::home_dir().map(|home| crate::settings::file(&home));
     let settings = settings.and_then(|path| crate::settings::load(&path).ok()).unwrap_or_default();
     let confirm = settings.boards.confirm_hooks;
     let said = crate::moving::hooks_said(board.name(), column, was, &hooks, &trust, confirm);
-    let lines: Vec<String> = std::iter::once(said).chain(defaults_unread).chain(trust_unread).collect();
+    let lines: Vec<String> = std::iter::once(said).chain(defaults_unread.map(|why| why.to_string())).collect();
     Some(lines.join("\n"))
 }
 

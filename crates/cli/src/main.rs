@@ -22,6 +22,7 @@ use oyez_core::setup::{self, Answer, Copy, Ended, Ink, Setup};
 use oyez_core::socket::{self, ClientError};
 use oyez_core::space::PaneId;
 use oyez_core::task::TaskId;
+use oyez_core::{say, words};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -409,7 +410,7 @@ fn ink() -> Ink {
 fn exec(machine: &Machine, copy: &Copy, hook: &Hook) -> Ended {
     let started = std::time::Instant::now();
     let Some((shell, args)) = machine.hooks_shell.split_first() else {
-        return Ended { exit: Err("no shell to run it in".into()), took: started.elapsed() };
+        return Ended { exit: Err(say!("this Mac has no shell to run it in")), took: started.elapsed() };
     };
     let status = std::process::Command::new(shell)
         .args(args)
@@ -418,7 +419,7 @@ fn exec(machine: &Machine, copy: &Copy, hook: &Hook) -> Ended {
         .env(oyez_core::setup::MAIN_CHECKOUT, &copy.main_checkout)
         .env(oyez_core::setup::REPO, &copy.name)
         .status();
-    let exit = status.map(|status| status.code()).map_err(|e| format!("{shell}: {e}"));
+    let exit = status.map(|status| status.code()).map_err(|e| say!("{shell} would not start: {}", words::disk(&e)));
     Ended { exit, took: started.elapsed() }
 }
 
@@ -428,11 +429,9 @@ fn exec(machine: &Machine, copy: &Copy, hook: &Hook) -> Ended {
 fn setup(vault: Option<&str>, starting: Option<oyez_core::agents::Harness>) -> Result<ExitCode, String> {
     use std::io::{BufRead, IsTerminal, Write};
     let root = settings::vault_root(vault)?;
-    let (machine, copies, mut trouble) = task_copies(&root)?;
-    let trust = oyez_core::hook_trust::load(&root).unwrap_or_else(|e| {
-        trouble.push(format!("the commands you trusted cannot be read ({e}): each is asked about"));
-        Default::default()
-    });
+    let (machine, copies, trouble) = task_copies(&root)?;
+    // What you trusted, unreadable: nothing trusted, each command asked about.
+    let trust = oyez_core::hook_trust::load(&root).unwrap_or_default();
     let ink = ink();
     let bar = setup::bar(&ink);
     let terminal = std::io::stdin().is_terminal();
@@ -450,7 +449,8 @@ fn setup(vault: Option<&str>, starting: Option<oyez_core::agents::Harness>) -> R
             "a" | "always" => {
                 let trusted = oyez_core::hook_trust::Trusted::setup(&copy.repo, &hook.cmd);
                 if let Err(e) = oyez_core::hook_trust::trust(&root, &trusted) {
-                    let _ = writeln!(out, "{bar} {}\u{d7} not kept as trusted: {e}{}", ink.failed, ink.reset);
+                    let said = say!("not kept as trusted ({e}): it is asked about next time");
+                    let _ = writeln!(out, "{bar} {}\u{d7} {said}{}", ink.failed, ink.reset);
                 }
                 Answer::Always
             }
@@ -458,20 +458,21 @@ fn setup(vault: Option<&str>, starting: Option<oyez_core::agents::Harness>) -> R
             _ => Answer::No,
         }
     };
-    let lacks = |copy: &Copy| {
-        setup::missing_in(&copy.main_checkout, &copy.dir).unwrap_or_else(|why| {
-            eprintln!("oyez setup: what {} lacks cannot be read: {why}", copy.name);
-            Vec::new()
-        })
-    };
+    // What a copy lacks, unreadable (git said no): none offered, nothing else stops.
+    let lacks = |copy: &Copy| setup::missing_in(&copy.main_checkout, &copy.dir).unwrap_or_default();
     let trusted = |copy: &Copy, hook: &Hook| trust.trusts_setup(&copy.repo, &hook.cmd);
     let mut out = std::io::stdout().lock();
     let repos_file = oyez_core::paths::tilde(&root.join(oyez_core::repos_file::FILE), home().as_deref());
     let starting = starting.map(oyez_core::agents::Harness::title);
     let task = Setup { copies: &copies, trouble: &trouble, repos_file: &repos_file, starting };
     let done = setup::run(&task, &ink, trusted, ask, |copy, hook| exec(&machine, copy, hook), lacks, &mut out)
-        .map_err(|e| format!("cannot write: {e}"))?;
+        .map_err(unwritten)?;
     Ok(if done.failed > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
+}
+
+/// This terminal would not take what oyez writes (it closed, a pipe broke).
+fn unwritten(e: std::io::Error) -> String {
+    say!("oyez could not write to this terminal: {}.", words::disk(&e))
 }
 
 /// `oyez link <file>`: links `file` of your checkout into the copy you are in (the task's only one,
@@ -481,15 +482,16 @@ fn link(vault: Option<&str>, file: &str) -> Result<ExitCode, String> {
     use std::io::Write;
     let root = settings::vault_root(vault)?;
     let (machine, copies, _) = task_copies(&root)?;
-    let cwd = std::env::current_dir().map_err(|e| format!("cannot tell where this is: {e}"))?;
+    let cwd = std::env::current_dir()
+        .map_err(|_| say!("The folder this terminal is in is gone: cd into the copy again, then run it there."))?;
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let inside = copies.iter().find(|copy| cwd.starts_with(real(&copy.dir)));
     let copy = match (inside, copies.as_slice()) {
         (Some(copy), _) | (None, [copy]) => copy,
-        (None, []) => return Err("this task has no copy of a repo".into()),
+        (None, []) => return Err(say!("This task has no copy of a repo, so there is nothing to link into.")),
         (None, _) => {
             let names: Vec<&str> = copies.iter().map(|copy| copy.name.as_str()).collect();
-            return Err(format!("run it in the copy it is for: {}", names.join(", ")));
+            return Err(say!("This task has several copies: run it in the one it is for ({}).", names.join(", ")));
         }
     };
     // Named from where you are in the copy, as the shell would.
@@ -498,30 +500,33 @@ fn link(vault: Option<&str>, file: &str) -> Result<ExitCode, String> {
     let inside =
         named.components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir));
     if !inside {
-        return Err(format!("{file}: name a file inside the repo, like .env or config/keys.json"));
+        return Err(say!("{file} is not inside the repo: name a file in it, like .env or config/keys.json."));
     }
     let file = named.to_string_lossy().into_owned();
     if !copy.main_checkout.join(&file).exists() {
-        return Err(format!("no {file} in {}", copy.main_said));
+        return Err(say!("Your checkout has no {file} ({}): name a file that is there.", copy.main_said));
     }
     let line = setup::link_line(&file);
     oyez_core::repos_file::add_setup(&root, &copy.repo, &line)?;
     let trusted = oyez_core::hook_trust::Trusted::setup(&copy.repo, &line);
-    oyez_core::hook_trust::trust(&root, &trusted).map_err(|e| format!("cannot keep it as trusted: {e}"))?;
+    // Added, and not kept as trusted: asked about the next time setup runs it, as any.
+    let untrusted = oyez_core::hook_trust::trust(&root, &trusted).err();
     let hook = Hook { name: None, cmd: line };
     let ink = ink();
     let mut out = std::io::stdout().lock();
-    let written = |out: &mut std::io::StdoutLock, text: &str| {
-        out.write_all(text.as_bytes()).map_err(|e| format!("cannot write: {e}"))
-    };
+    let written = |out: &mut std::io::StdoutLock, text: &str| out.write_all(text.as_bytes()).map_err(unwritten);
     written(&mut out, &setup::announced(&ink, copy, &hook))?;
-    out.flush().map_err(|e| format!("cannot write: {e}"))?;
+    out.flush().map_err(unwritten)?;
     let (ended, ok) = setup::ended_line(&ink, &exec(&machine, copy, &hook));
     written(&mut out, &ended)?;
     let repos_file = oyez_core::paths::tilde(&root.join(oyez_core::repos_file::FILE), home().as_deref());
     let (bar, secondary, reset) = (setup::bar(&ink), &ink.secondary, &ink.reset);
     let said = format!("{bar} {secondary}every new copy of {} links it:{reset} {repos_file}\n\n", copy.name);
     written(&mut out, &said)?;
+    if let Some(e) = untrusted {
+        let said = say!("not kept as trusted ({e}): it is asked about next time");
+        written(&mut out, &format!("{bar} {}\u{d7} {said}{reset}\n", ink.failed))?;
+    }
     Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 

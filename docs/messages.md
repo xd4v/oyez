@@ -209,3 +209,129 @@ What a git oyez ran says when it says nothing itself, or never answers: behind `
   behind `copy output`.
 - `` git counted `{behind}` commits. ``
   behind `copy output`.
+
+## Hooks and setup
+
+A column's hooks run as a task lands in it; a failure stops the move and says so at the status
+bar's left, as `oyez-check-failed` draws it, with `retry` and `move anyway`, its output in a tab
+beside the agent. A task's copies are set up by `oyez setup` in its first pane. What oyez handles
+says nothing: hooks you trusted that cannot be read are nothing trusted (each asked about, and
+the next trust starts the list fresh), and what a copy lacks that cannot be listed is none.
+
+- `Not moved to {to}:`
+  status bar, at its left, after a coral dot: the move a hook stopped, its task taken back.
+  > Not moved to done:
+- `In {to}:`
+  as above, the task left where it went (moved on since, or nowhere to go back to).
+  > In done:
+- `{title} failed`
+  status bar, coral, after the heading; also what an agent's next turn hears.
+  > cargo test failed
+- `{how} in {repo}`
+  as above, among several repos.
+  > cargo test failed in api
+- `{title} was stopped after {} minutes`
+  as above: the hook ran past its time.
+  > cargo test was stopped after 10 minutes
+- `{title} could not start: {why}`
+  as above.
+  > cargo test could not start: the api folder it runs in is not there
+- `back in {back} · {after}`
+  status bar, grey, after the failure.
+  > back in review · nothing else ran
+- `nothing else ran`
+  as above.
+- `nothing after it ran`
+  as above, hooks before it having passed.
+- `the {} folder it runs in is not there`
+  after `could not start:`.
+  > the api folder it runs in is not there
+- `{} would not start: {}`
+  after `could not start:`: your login shell would not start.
+  > zsh would not start: oyez is not allowed to write there
+- `this Mac has no shell to run hooks in`
+  after `could not start:`.
+- `it ran nowhere`
+  after `could not start:`.
+- `its run stopped short: oyez has a bug`
+  after `could not start:`: the thread running it ended without a word.
+- `Your default hooks did not run: oyez's hooks.yml cannot be read. Fix it, and they run on the next move.`
+  status bar, coral, with `copy output` (where in the file); `oyez task move`, then where. The
+  board's own hooks ran.
+- `{} cannot be read: {}`
+  behind `copy output`, after the message above.
+  > hooks.yml cannot be read: oyez is not allowed to write there
+- `{} {e}`
+  behind `copy output`, after the message above: where in the file, and what.
+  > hooks.yml line 3: `hooks` holds keys like `on_status`
+- `This hook is trusted for this move only: it could not be kept ({why}).`
+  status bar, coral, after you chose to trust a hook.
+  > This hook is trusted for this move only: it could not be kept (oyez is not allowed to write there).
+
+### What an agent hears of a move it made
+
+In an MCP tool's answer and `oyez task move`'s output (decisions.md §10).
+
+- `no hooks run for {column}`
+  > no hooks run for review
+- `{column}'s hooks run now, in order: {all}`
+  > review's hooks run now, in order: cargo test, cargo clippy
+- `{column}'s hooks run once the person confirms them in oyez, in order: {all}`
+  > done's hooks run once the person confirms them in oyez, in order: push, open the PR
+- `{column}'s hooks run in order: {all}; {one} waits for the person to confirm it in oyez`
+  > done's hooks run in order: cargo test, push; push waits for the person to confirm it in oyez
+- `{column}'s hooks run in order: {all}; {} and {last} wait for the person to confirm them in oyez`
+  > done's hooks run in order: test, push, open the PR; push and open the PR wait for the person to confirm them in oyez
+- `{when}; if one fails, the task goes back to {from}. How they end reaches your next turn.`
+  > review's hooks run now, in order: cargo test; if one fails, the task goes back to doing. How they end reaches your next turn.
+- `{when}. How they end reaches your next turn.`
+  > review's hooks run now, in order: cargo test. How they end reaches your next turn.
+
+### `oyez setup` and `oyez link`
+
+In the task's pane, each line oyez writes after a violet bar (`oyez-setup`).
+
+- `could not start: {why}`
+  `oyez setup`, coral, under a command.
+  > could not start: zsh would not start: oyez is not allowed to write there
+- `this Mac has no shell to run it in`
+  after `could not start:`.
+- `{shell} would not start: {}`
+  after `could not start:`.
+  > /bin/zsh would not start: oyez is not allowed to write there
+- `not kept as trusted ({e}): it is asked about next time`
+  `oyez setup` and `oyez link`, coral, after you answered `a` (always).
+  > not kept as trusted (the disk is full): it is asked about next time
+- `oyez could not write to this terminal: {}.`
+  `oyez`, on stderr: its terminal closed, or a pipe broke.
+  > oyez could not write to this terminal: Broken pipe.
+- `The folder this terminal is in is gone: cd into the copy again, then run it there.`
+  `oyez link`, on stderr.
+- `This task has no copy of a repo, so there is nothing to link into.`
+  `oyez link`, on stderr.
+- `This task has several copies: run it in the one it is for ({}).`
+  `oyez link`, on stderr, outside the copies.
+  > This task has several copies: run it in the one it is for (api, web).
+- `{file} is not inside the repo: name a file in it, like .env or config/keys.json.`
+  `oyez link`, on stderr.
+  > ../secrets.env is not inside the repo: name a file in it, like .env or config/keys.json.
+- `Your checkout has no {file} ({}): name a file that is there.`
+  `oyez link`, on stderr.
+  > Your checkout has no .env (~/code/api): name a file that is there.
+- `{file} line {line}: {why}`
+  `oyez setup`, after its commands: what of `repos.yml` it could not use, as `oyez check` says it.
+  > repos.yml line 3: a key that names no repo
+- `{reference}: {e}`
+  `oyez setup`, on stderr: the task it was named cannot be found.
+  > fix-auth: no task has this id
+- `The vault could not be read: {e}.`
+  `oyez setup`, on stderr.
+  > The vault could not be read: oyez is not allowed to write there.
+
+### Reasons, after a colon
+
+- `it is garbled ({e})`
+  after a message's colon, when one of oyez's own files is not JSON.
+  > it is garbled (offset 2: expected a key)
+- `a newer oyez wrote it: update this one`
+  after a message's colon, when one of oyez's own files was written by a newer oyez.

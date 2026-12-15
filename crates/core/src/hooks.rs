@@ -9,6 +9,7 @@ use crate::board::{BoardConfig, Hook};
 use crate::machine::Machine;
 use crate::task::TaskId;
 use crate::task_folder;
+use crate::words::Trouble;
 
 /// The longest a hook runs before it is stopped, and fails: a hook is a command that finishes.
 pub const TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -141,7 +142,7 @@ pub fn run_one(step: Step, runner: &Runner) -> Ran {
     let done = |step, outcome, tail| Ran { step, outcome, duration: started.elapsed(), tail };
     let dir = &step.place.dir;
     if !dir.is_dir() {
-        let why = format!("{} is not there", dir.display());
+        let why = say!("the {} folder it runs in is not there", name_of(dir));
         return done(step, Outcome::NotStarted(why), String::new());
     }
     let mut command = Command::new(&runner.shell);
@@ -165,7 +166,7 @@ pub fn run_one(step: Step, runner: &Runner) -> Ran {
     let mut child = match crate::process::spawn(&mut command) {
         Ok(child) => child,
         Err(e) => {
-            let why = format!("cannot start {} in {}: {e}", runner.shell.display(), dir.display());
+            let why = say!("{} would not start: {}", name_of(&runner.shell), crate::words::disk(&e));
             return done(step, Outcome::NotStarted(why), String::new());
         }
     };
@@ -238,16 +239,26 @@ pub fn load_defaults(path: &std::path::Path) -> Result<Option<BoardConfig>, Stri
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        Err(e) => return Err(say!("{} cannot be read: {}", name_of(path), crate::words::disk(&e))),
     };
-    BoardConfig::from_raw(&text).map(Some).map_err(|e| format!("{}: {e}", path.display()))
+    BoardConfig::from_raw(&text).map(Some).map_err(|e| say!("{} {e}", name_of(path)))
+}
+
+/// A file's name, as a message names it.
+fn name_of(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
 /// The hooks `status` runs on this Mac (`hooks_for`), the app's defaults read from `defaults`;
 /// and, when they cannot be read, why, the board's own hooks still said. Disk: off the UI thread.
-pub fn column_hooks(defaults: &Path, board: &BoardConfig, status: &str) -> (Vec<Hook>, Option<String>) {
+pub fn column_hooks(defaults: &Path, board: &BoardConfig, status: &str) -> (Vec<Hook>, Option<Trouble>) {
     let defaults = load_defaults(defaults);
-    let trouble = defaults.as_ref().err().map(|why| format!("the app's default hooks are not read: {why}"));
+    let trouble = defaults.as_ref().err().map(|why| {
+        let said = say!(
+            "Your default hooks did not run: oyez's hooks.yml cannot be read. Fix it, and they run on the next move."
+        );
+        Trouble::new(said).printed(why.clone())
+    });
     (hooks_for(board, defaults.ok().flatten().as_ref(), status), trouble)
 }
 
@@ -268,7 +279,7 @@ pub struct Prepared {
     /// How they run: `None` when this Mac has no shell to run them in.
     pub runner: Option<Runner>,
     /// What to say before any runs: unreadable defaults.
-    pub trouble: Option<String>,
+    pub trouble: Option<Trouble>,
 }
 
 impl Prepared {
@@ -289,7 +300,7 @@ impl Prepared {
                 run_all(steps, &runner, |_| {})
             }
             // No shell: it could not start, and never passes for having run nowhere.
-            None => vec![not_started(hook, "this Mac has no shell to run hooks in")],
+            None => vec![not_started(hook, &say!("this Mac has no shell to run hooks in"))],
         }
     }
 }
@@ -361,7 +372,15 @@ mod tests {
         assert_eq!(column_hooks(&dir.join("hooks.yml"), &own, "review"), (vec![hook("cargo test")], None));
         let (hooks, trouble) = column_hooks(&dir.join("bad.yml"), &own, "done");
         assert_eq!(hooks, [hook("git push")]);
-        assert!(trouble.is_some_and(|why| why.starts_with("the app's default hooks are not read: ")));
+        let trouble = trouble.expect("said");
+        assert_eq!(
+            trouble.words,
+            "Your default hooks did not run: oyez's hooks.yml cannot be read. Fix it, and they run on the next move."
+        );
+        assert!(
+            trouble.output.is_some_and(|printed| printed.starts_with("bad.yml line 1: ")),
+            "where, behind copy output"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

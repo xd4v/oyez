@@ -308,7 +308,8 @@ fn a_move_says_what_of_its_hooks_could_not_be_read() {
         .output()
         .unwrap();
     let out = String::from_utf8(out.stdout).unwrap();
-    // As the app takes them: the board's hooks, each asked about; what could not be read, said.
+    // As the app takes them: the board's hooks, each asked about (what you trusted, unreadable, is
+    // nothing trusted, said nowhere); the defaults that could not be read, said.
     assert!(
         out.contains(
             "done's hooks run once the person confirms them in oyez, in order: push, cargo test; if one fails, \
@@ -316,8 +317,9 @@ fn a_move_says_what_of_its_hooks_could_not_be_read() {
         ),
         "{out}"
     );
-    assert!(out.contains("the app's default hooks are not read: "), "{out}");
-    assert!(out.contains("the hooks you trusted are not read: "), "{out}");
+    assert!(out.contains("Your default hooks did not run: oyez's hooks.yml cannot be read."), "{out}");
+    assert!(out.contains("  hooks.yml line 1: "), "where, after it: {out}");
+    assert!(!out.contains("trusted"), "{out}");
 }
 
 #[test]

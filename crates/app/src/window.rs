@@ -212,6 +212,9 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
         let committed = committer.read(cx).trouble().map(|trouble| {
             crate::trouble::element(&trouble, "commit-trouble".into(), workspace_id, Vec::new(), window, cx)
         });
+        let worked = workspace.read(cx).trouble().map(|trouble| {
+            crate::trouble::element(&trouble, "workspace-trouble".into(), workspace_id, Vec::new(), window, cx)
+        });
         let folder_troubles: Vec<gpui::AnyElement> = folder
             .iter()
             .flat_map(|(task, folder)| {
@@ -228,7 +231,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                 })
             })
             .collect();
-        let said = [vault.trouble(), vault.problems(), workspace.read(cx).trouble(), crate::vaults::trouble(cx)]
+        let said = [vault.trouble(), vault.problems(), crate::vaults::trouble(cx)]
             .into_iter()
             .chain([space.and_then(|space| space.read(cx).trouble(cx))])
             .flatten();
@@ -269,6 +272,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                     .text_color(colour::FAILED)
                     .children(said)
                     .children(committed)
+                    .children(worked)
                     .children(folder_troubles)
                     .children(notes.clone())
                     .children(stopped_elsewhere_elements(cx))

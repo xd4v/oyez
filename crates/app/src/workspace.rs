@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnchoredPositionMode, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Task, Window, actions, anchored, deferred, div, point,
-    px,
+    ParentElement, Render, Styled, Subscription, Task, Window, actions, anchored, deferred, div, point, px,
 };
 use oyez_core::delete;
 use oyez_core::history::History;
@@ -131,7 +130,7 @@ pub struct Workspace {
     focus_on_start: Option<(TaskId, PaneId)>,
     /// What search found in a pane of a space still starting: shown there, once it has.
     find_on_start: Option<(TaskId, PaneId, String, usize)>,
-    trouble: Option<SharedString>,
+    trouble: Option<Trouble>,
     /// What the last delete came to, for the status bar.
     note: Option<Note>,
     /// The dialog asking before a task with live agents is deleted, while it is open.
@@ -477,16 +476,8 @@ impl Workspace {
     fn remember(&mut self, task: &TaskId, cx: &mut Context<Self>) {
         self.recent = goto::opened(&self.recent, task);
         let (root, recent) = (self.model.read(cx).root().to_path_buf(), self.recent.clone());
-        let writing = cx.background_executor().spawn(async move { goto::save_recent(&root, &recent) });
-        cx.spawn(async move |this, cx| {
-            if let Err(e) = writing.await {
-                let _ = this.update(cx, |workspace, cx| {
-                    workspace.trouble = Some(format!("recent tasks not kept: {e}").into());
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        // Not kept, go to's recent tasks are as they were at the next launch: nothing is yours to do.
+        cx.background_executor().spawn(async move { goto::save_recent(&root, &recent) }).detach();
     }
 
     /// What you are looking at, for the agents (decisions.md §7): the tabs shown in the space on
@@ -742,7 +733,7 @@ impl Workspace {
     }
 
     /// What went wrong saving where the window is, for the status bar.
-    pub fn trouble(&self) -> Option<SharedString> {
+    pub fn trouble(&self) -> Option<Trouble> {
         self.trouble.clone()
     }
 
@@ -979,13 +970,11 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let (prepared, trust) = preparing.await;
             let _ = this.update_in(cx, |workspace, window, cx| {
-                if let Some(why) = &prepared.trouble {
-                    workspace.trouble = Some(why.clone().into());
+                if let Some(trouble) = &prepared.trouble {
+                    workspace.trouble = Some(trouble.clone());
                 }
-                let trust = trust.unwrap_or_else(|why| {
-                    workspace.trouble = Some(oyez_core::hook_trust::unread(&why).into());
-                    Default::default()
-                });
+                // Trust that cannot be read is nothing trusted: each hook is asked about.
+                let trust = trust.unwrap_or_default();
                 let Some(moving) = workspace.moves.get_mut(&task).filter(|moving| moving.id == id) else { return };
                 moving.trust = trust;
                 // Its checks, each waiting. A column without hooks leaves another column's as they
@@ -1128,7 +1117,9 @@ impl Workspace {
             cx.spawn(async move |this, cx| {
                 if let Err(why) = keeping.await {
                     let _ = this.update(cx, |workspace, cx| {
-                        workspace.trouble = Some(format!("not trusted for next time: {why}").into());
+                        let said =
+                            oyez_core::say!("This hook is trusted for this move only: it could not be kept ({why}).");
+                        workspace.trouble = Some(Trouble::new(said));
                         cx.notify();
                     });
                 }
@@ -2439,15 +2430,8 @@ impl Workspace {
     /// Saves where the window is, so the next launch opens there (off the UI thread).
     fn save_location(&mut self, cx: &mut Context<Self>) {
         let (root, place) = (self.model.read(cx).root().to_path_buf(), self.current().clone());
-        let saving = cx.background_executor().spawn(async move { windows::save(&root, &[place]) });
-        cx.spawn(async move |this, cx| {
-            let saved = saving.await;
-            let _ = this.update(cx, |workspace, cx| {
-                workspace.trouble = saved.err().map(|e| format!("where this window is was not saved: {e}").into());
-                cx.notify();
-            });
-        })
-        .detach();
+        // Not saved, the next launch opens where it last could: nothing is yours to do.
+        cx.background_executor().spawn(async move { windows::save(&root, &[place]) }).detach();
     }
 }
 
