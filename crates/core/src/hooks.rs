@@ -142,7 +142,7 @@ pub fn run_one(step: Step, runner: &Runner) -> Ran {
     let done = |step, outcome, tail| Ran { step, outcome, duration: started.elapsed(), tail };
     let dir = &step.place.dir;
     if !dir.is_dir() {
-        let why = say!("the {} folder it runs in is not there", name_of(dir));
+        let why = say!("the {} folder it runs in is not there", crate::words::named(dir));
         return done(step, Outcome::NotStarted(why), String::new());
     }
     let mut command = Command::new(&runner.shell);
@@ -166,7 +166,7 @@ pub fn run_one(step: Step, runner: &Runner) -> Ran {
     let mut child = match crate::process::spawn(&mut command) {
         Ok(child) => child,
         Err(e) => {
-            let why = say!("{} would not start: {}", name_of(&runner.shell), crate::words::disk(&e));
+            let why = say!("{} would not start: {}", crate::words::named(&runner.shell), crate::words::disk(&e));
             return done(step, Outcome::NotStarted(why), String::new());
         }
     };
@@ -239,14 +239,9 @@ pub fn load_defaults(path: &std::path::Path) -> Result<Option<BoardConfig>, Stri
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(say!("{} cannot be read: {}", name_of(path), crate::words::disk(&e))),
+        Err(e) => return Err(say!("{} cannot be read: {}", crate::words::named(path), crate::words::disk(&e))),
     };
-    BoardConfig::from_raw(&text).map(Some).map_err(|e| say!("{} {e}", name_of(path)))
-}
-
-/// A file's name, as a message names it.
-fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+    BoardConfig::from_raw(&text).map(Some).map_err(|e| say!("{} {e}", crate::words::named(path)))
 }
 
 /// The hooks `status` runs on this Mac (`hooks_for`), the app's defaults read from `defaults`;

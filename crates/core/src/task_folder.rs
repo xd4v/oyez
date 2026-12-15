@@ -88,11 +88,6 @@ pub fn origin_of(folder: &Path) -> Option<String> {
     Some(normalize_with(&origin, ssh_alias).unwrap_or(origin))
 }
 
-/// A folder's name, as a message names it.
-fn name_of(folder: &Path) -> String {
-    folder.file_name().map_or_else(|| folder.display().to_string(), |name| name.to_string_lossy().into_owned())
-}
-
 /// Where each repo's clone is on this machine, by normalized URL.
 pub type Clones = BTreeMap<String, PathBuf>;
 
@@ -290,7 +285,7 @@ fn ensure_worktree(worktree: &Planned, branch: &str) -> Result<bool, Trouble> {
         }
         let empty = std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none());
         if !empty {
-            let name = name_of(path);
+            let name = words::named(path);
             return Err(Trouble::new(say!(
                 "The {name} folder in this task is not a copy of {repo}, so oyez left it alone. Move it away, then try again."
             ))
@@ -302,7 +297,7 @@ fn ensure_worktree(worktree: &Planned, branch: &str) -> Result<bool, Trouble> {
     // its branch as checked out there, and would refuse it.
     git::run(clone, &["worktree", "prune"]).map_err(not_made)?;
     if let Some(elsewhere) = checked_out_at(clone, branch) {
-        let name = name_of(&elsewhere);
+        let name = words::named(&elsewhere);
         return Err(Trouble::new(say!(
             "This task has no copy of {repo}: its branch, {branch}, is checked out in the {name} folder. \
              Switch that folder to another branch, then try again."
@@ -359,7 +354,7 @@ fn default_base(clone: &Path) -> String {
 /// name returned (`github.com/org/api`). A folder with no remote, or one whose origin is no
 /// address (a path on disk), is said.
 pub fn link_folder(clones_path: &Path, folder: &Path) -> Result<String, String> {
-    let name = name_of(folder);
+    let name = words::named(folder);
     let origin = git::run(folder, &["remote", "get-url", "origin"]).map_err(|_| {
         say!("The {name} folder has no remote, so it has no address a task can name. Choose a clone of a repo online.")
     })?;
@@ -372,7 +367,7 @@ pub fn link_folder(clones_path: &Path, folder: &Path) -> Result<String, String> 
 
 /// Remembers `folder` as this Mac's clone of `repo`, once its `origin` says it is that repo.
 pub fn link(clones_path: &Path, repo: &str, folder: &Path) -> Result<(), String> {
-    let (name, short) = (name_of(folder), words::repo(repo));
+    let (name, short) = (words::named(folder), words::repo(repo));
     match origin_of(folder) {
         Some(is) if is == repo => {}
         Some(is) => {
@@ -453,7 +448,7 @@ pub fn check_work_root(work: &Path, vault: &Path) -> Result<(), Trouble> {
     Err(Trouble::new(say!(
         "Task folders would go inside the {} repository, where its git would see them. \
          Set OYEZ_WORK to a folder outside it, then open oyez again.",
-        name_of(&top)
+        words::named(&top)
     ))
     .at(top))
 }
@@ -589,7 +584,7 @@ fn repair(task: &Path) -> Result<(), String> {
     let mut trouble = None;
     for copy in copies(task) {
         if let Err(printed) = crate::git::run(&copy, &["worktree", "repair"]) {
-            let name = name_of(&copy);
+            let name = words::named(&copy);
             let said = Trouble::new(say!("This task's {name} copy moved, and git could not follow it there."));
             trouble.get_or_insert(said.printed(printed).to_string());
         }

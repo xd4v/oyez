@@ -1586,7 +1586,7 @@ impl Workspace {
                         outcomes
                     }
                 });
-                report.add(&task, &lightening.await);
+                report.add(&lightening.await);
             }
             if let Some(said) = report.said() {
                 let _ = this.update(cx, |workspace, cx| {

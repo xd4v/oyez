@@ -48,6 +48,12 @@ impl std::fmt::Display for Trouble {
     }
 }
 
+/// A folder or file as a message names it: by its name (`skills`), its path a ⌘-click or a
+/// `copy output` away; a path with no name (`/`), whole.
+pub fn named(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned())
+}
+
 /// A repo as a message names it: `owner/name`, its host left out (`github.com/acme/skills` is
 /// `acme/skills`); a name with no host, as it is.
 pub fn repo(repo: &str) -> &str {
@@ -133,6 +139,12 @@ mod tests {
         let trouble = Trouble::new("acme/api could not be cloned.").printed("fatal: repository not found\nhint: x");
         assert_eq!(Trouble::read(&trouble.to_string()), trouble);
         assert_eq!(Trouble::read("Said, and nothing printed."), Trouble::new("Said, and nothing printed."));
+    }
+
+    #[test]
+    fn a_folder_is_named_by_its_name() {
+        assert_eq!(named(std::path::Path::new("/Users/me/vault/work/core/fix/skills")), "skills");
+        assert_eq!(named(std::path::Path::new("/")), "/", "no name: whole");
     }
 
     #[test]

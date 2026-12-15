@@ -190,8 +190,7 @@ pub fn board_plan(vault: &Path, work: &Path, board: &str, tasks: &[TaskId]) -> B
 pub fn drop_branches(branches: &[PathBuf], branch: &str) -> Result<(), String> {
     for git_dir in branches {
         let clone = git_dir.parent().unwrap_or(git_dir);
-        let name =
-            clone.file_name().map_or_else(|| clone.display().to_string(), |name| name.to_string_lossy().into_owned());
+        let name = crate::words::named(clone);
         let repo = |_| say!("git would not delete it in the {name} clone");
         crate::git::run(git_dir, &["worktree", "prune"]).map_err(repo)?;
         let named = format!("refs/heads/{branch}");

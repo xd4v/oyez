@@ -136,10 +136,9 @@ impl Settings {
 
 /// A vault's name until you rename it: its folder's.
 pub fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned())
+    crate::words::named(path)
 }
 
-/// This machine's settings, at `path`; the defaults when there is no file yet.
 /// Sets a settings file oyez cannot read aside, beside it as `<name>.unreadable.json` (one set
 /// aside before goes), so oyez starts from its defaults and writes a fresh one: nothing of it is
 /// lost, and you can read it back. Where it went.
@@ -150,6 +149,7 @@ pub fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
     Ok(aside)
 }
 
+/// This machine's settings, at `path`; the defaults when there is no file yet.
 pub fn load(path: &Path) -> Result<Settings, StateFileError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
