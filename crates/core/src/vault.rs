@@ -329,6 +329,9 @@ impl Vault {
     /// not there; every file it cannot use becomes a problem.
     pub fn load(root: &Path) -> io::Result<Vault> {
         let mut vault = Vault::default();
+        // This Mac's order first, so a read cut short has it too (a reload keeps the order it
+        // had); one it cannot read leaves them alphabetical, said nowhere (a convenience).
+        vault.set_order(crate::boards_order::load(root).unwrap_or_default());
         let boards = match fs::read_dir(root.join(BOARDS)) {
             Ok(boards) => boards,
             Err(e) if e.kind() == io::ErrorKind::NotFound && root.is_dir() => return Ok(vault),
@@ -379,8 +382,6 @@ impl Vault {
         for parsed in parse_in_parallel(root, &files) {
             vault.insert(parsed);
         }
-        // This Mac's order; one it cannot read leaves them alphabetical, said nowhere (a convenience).
-        vault.set_order(crate::boards_order::load(root).unwrap_or_default());
         Ok(vault)
     }
 
@@ -668,10 +669,12 @@ impl Vault {
         self.boards().map(|board| board.name.clone()).collect()
     }
 
-    /// The board shown at `from` let go at `slot` (the gap before the board there, the count after
-    /// the last): the boards' whole new order, to keep; `None` where it was, nothing moving.
-    pub fn move_board(&mut self, from: usize, slot: usize) -> Option<Vec<String>> {
+    /// Board `board` let go at `slot` (the gap before the board shown there, the count after the
+    /// last): the boards' whole new order, to keep; `None` where it was or gone, nothing moving.
+    /// By name, not place: a board that appears while it is dragged never moves in its stead.
+    pub fn move_board(&mut self, board: &str, slot: usize) -> Option<Vec<String>> {
         let mut order = self.board_order();
+        let from = order.iter().position(|name| name == board)?;
         let to = crate::settings::moved_to(from, slot, order.len())?;
         let board = order.remove(from);
         order.insert(to, board);
@@ -1061,12 +1064,21 @@ mod tests {
         let mut vault = boards(&["a", "b", "c"]);
         vault.set_order(vec!["gone".into(), "b".into()]);
         // b, a, c: c dragged to the top.
-        assert_eq!(vault.move_board(2, 0), Some(vec!["c".into(), "b".into(), "a".into()]));
+        assert_eq!(vault.move_board("c", 0), Some(vec!["c".into(), "b".into(), "a".into()]));
         assert_eq!(names(&vault), ["c", "b", "a"]);
-        assert_eq!(vault.move_board(1, 1), None, "let go where it was: nothing to write");
-        assert_eq!(vault.move_board(1, 2), None, "the gap after it is where it is too");
+        assert_eq!(vault.move_board("b", 1), None, "let go where it was: nothing to write");
+        assert_eq!(vault.move_board("b", 2), None, "the gap after it is where it is too");
+        assert_eq!(vault.move_board("gone", 0), None, "a board no longer there: nothing moves");
         assert_eq!(names(&vault), ["c", "b", "a"]);
-        assert_eq!(vault.move_board(0, 3), Some(vec!["b".into(), "a".into(), "c".into()]), "to the end");
+        assert_eq!(vault.move_board("c", 3), Some(vec!["b".into(), "a".into(), "c".into()]), "to the end");
+    }
+
+    #[test]
+    fn a_board_that_appears_during_a_drag_never_moves_in_its_place() {
+        let mut vault = boards(&["a", "b", "c"]);
+        // c, third, is picked up; a pull brings `aa` before it is let go, at the top.
+        vault.apply(written("boards/aa/board.yml", "columns: [todo, done]\n"));
+        assert_eq!(vault.move_board("c", 0), Some(vec!["c".into(), "a".into(), "aa".into(), "b".into()]), "c, not b");
     }
 
     #[test]

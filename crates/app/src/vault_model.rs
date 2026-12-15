@@ -654,12 +654,12 @@ impl VaultModel {
         .detach();
     }
 
-    /// The board shown at `from` let go at `slot` (the gap before the board there): every board in
-    /// its new place at once, its ⌘ key with it; this Mac's order written off the UI thread. Let
-    /// go where it was, nothing is written; an order that cannot be written goes back, said why.
-    pub fn move_board(&mut self, from: usize, slot: usize, cx: &mut Context<Self>) {
+    /// Board `board` let go at `slot` (the gap before the board shown there): every board in its
+    /// new place at once, its ⌘ key with it; this Mac's order written off the UI thread. Let go
+    /// where it was, nothing is written; an order that cannot be written goes back, said why.
+    pub fn move_board(&mut self, board: &str, slot: usize, cx: &mut Context<Self>) {
         let before = self.vault.order().to_vec();
-        let Some(order) = self.vault.move_board(from, slot) else { return };
+        let Some(order) = self.vault.move_board(board, slot) else { return };
         self.move_trouble = None;
         // No file of the vault changed (nothing to commit, no board to read again): only what
         // draws the order, which follows the model.
@@ -1335,10 +1335,10 @@ pub mod tests {
         let heard = std::rc::Rc::new(std::cell::Cell::new(false));
         let told = heard.clone();
         cx.update(|cx| cx.subscribe(&model, move |_, _: &VaultChanged, _| told.set(true)).detach());
-        model.update(cx, |model, cx| model.move_board(1, 1, cx));
+        model.update(cx, |model, cx| model.move_board("b", 1, cx));
         settle(cx);
         assert!(!vault.0.join(".oyez/boards-order.json").exists(), "let go where it was: nothing written");
-        model.update(cx, |model, cx| model.move_board(2, 0, cx));
+        model.update(cx, |model, cx| model.move_board("c", 0, cx));
         assert_eq!(order(&model, cx), ["c", "a", "b"], "before anything is written");
         assert!(!heard.get(), "no file of the vault changed: nothing to commit or read again");
         // The vault read again whole before the order is written: the screen keeps it.
@@ -1357,7 +1357,7 @@ pub mod tests {
         let state = vault.0.join(".oyez");
         std::fs::create_dir_all(&state).unwrap();
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o555)).unwrap();
-        model.update(cx, |model, cx| model.move_board(1, 0, cx));
+        model.update(cx, |model, cx| model.move_board("b", 0, cx));
         settle(cx);
         let back = order(&model, cx);
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();

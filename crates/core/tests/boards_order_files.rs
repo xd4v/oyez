@@ -62,3 +62,11 @@ fn a_board_renamed_keeps_its_place_on_disk_and_one_deleted_leaves_it() {
     boards_order::forget_board(&vault.0, "c").unwrap();
     assert_eq!(boards_order::load(&vault.0).unwrap(), ["z", "b"]);
 }
+
+#[test]
+fn the_order_is_read_however_the_boards_read_ends() {
+    // No `boards/` yet: the read ends early, as one cut short does, and still has the order.
+    let vault = TempDir::new();
+    boards_order::save(&vault.0, &order(&["b", "a"])).unwrap();
+    assert_eq!(Vault::load(&vault.0).unwrap().order(), ["b", "a"]);
+}

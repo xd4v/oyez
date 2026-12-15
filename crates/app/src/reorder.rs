@@ -42,13 +42,14 @@ impl Rows {
         self.dragging
     }
 
-    /// Where the row dragged from `from` would land, the pointer at `pointer`: among the rows
-    /// while it is over the `list`, nowhere outside it. Whether that changed.
+    /// Where the row dragged, now at `from`, would land, the pointer at `pointer`: among the rows
+    /// while it is over the `list`, nowhere outside it. Its veil follows it there (a row that came
+    /// or went meanwhile moves it). Whether either changed.
     pub fn over(&mut self, from: usize, pointer: Point<Pixels>, list: Bounds<Pixels>) -> bool {
         let middles: Vec<f32> = self.measured.borrow().iter().map(|row| f32::from(row.center().y)).collect();
         let landing = list.contains(&pointer).then(|| landing(from, f32::from(pointer.y), &middles)).flatten();
-        let changed = landing != self.landing;
-        self.landing = landing;
+        let changed = landing != self.landing || self.dragging != Some(from);
+        (self.landing, self.dragging) = (landing, Some(from));
         changed
     }
 
