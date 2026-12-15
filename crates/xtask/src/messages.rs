@@ -141,7 +141,10 @@ pub fn unmarked(source: &str, sinks: &[&str]) -> Vec<usize> {
     };
     let unmarked = |line: &str| {
         let line = line.split(" // ").next().unwrap_or(line);
-        sinks.iter().filter_map(|sink| line.find(sink).map(|at| &line[at..])).any(|after| {
+        // A sink in a pattern (`if let Err(why) = ...`) takes no words.
+        let taking = |at: &usize| !line[..*at].ends_with("let ");
+        let sunk = sinks.iter().flat_map(|sink| line.match_indices(sink).map(|(at, _)| at).filter(taking));
+        sunk.map(|at| &line[at..]).any(|after| {
             let words = after.find("format!(").or_else(|| after.find('"'));
             words.is_some_and(|at| !after[..at].ends_with("say!(") && !after.contains("say!("))
         })
@@ -190,8 +193,10 @@ mod tests {
                       git::run(dir, &[\"worktree\", \"prune\"]).map_err(repo)?;\n\
                       // Err(\"in a comment\")\n\
                       self.trouble = Some(format!(\"not saved: {e}\").into());\n\
-                      let c = Err(why); // \"quoted\" in a comment\n";
-        assert_eq!(unmarked(source, &SINKS), [1, 3, 6]);
+                      let c = Err(why); // \"quoted\" in a comment\n\
+                      if let Err(printed) = git::run(&copy, &[\"worktree\", \"repair\"]) {\n\
+                      Err(e) => Err(format!(\"{e}\")),\n";
+        assert_eq!(unmarked(source, &SINKS), [1, 3, 6, 9], "a pattern takes no words; what comes after it may");
         let printed = "eprintln!(\"oyez: {message}\");\nprintln!(\"{}\", say!(\"done\"));\n";
         assert_eq!(unmarked(printed, &PRINTED), [1]);
         assert_eq!(unmarked(printed, &SINKS), Vec::<usize>::new(), "printing is the command line's alone");
