@@ -54,6 +54,7 @@ mod test_support;
 mod theme;
 mod timeline;
 mod trash;
+mod trouble;
 mod updates;
 mod vault_git;
 mod vault_model;

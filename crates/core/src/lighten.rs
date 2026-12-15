@@ -207,43 +207,31 @@ pub struct Report {
     pub tasks: usize,
     pub copies: usize,
     pub freed: u64,
-    /// Each copy that should have gone and could not: its task and why.
-    pub failed: Vec<(TaskId, String)>,
 }
 
 impl Report {
-    /// Counts what lightening `task`'s copies came to.
-    pub fn add(&mut self, task: &TaskId, outcomes: &[Result<Outcome, String>]) {
+    /// Counts what lightening `task`'s copies came to. A copy that would not go stays as it was and
+    /// is tried again the next pass: nothing of yours is lost, nothing is yours to do.
+    pub fn add(&mut self, _task: &TaskId, outcomes: &[Result<Outcome, String>]) {
         let mut went = false;
         for outcome in outcomes {
-            match outcome {
-                Ok(Outcome::Freed(bytes)) => {
-                    (went, self.copies, self.freed) = (true, self.copies + 1, self.freed + bytes);
-                }
-                Ok(Outcome::Kept(_)) => {}
-                Err(why) => self.failed.push((task.clone(), why.clone())),
+            if let Ok(Outcome::Freed(bytes)) = outcome {
+                (went, self.copies, self.freed) = (true, self.copies + 1, self.freed + bytes);
             }
         }
         self.tasks += usize::from(went);
     }
 
-    /// The status bar's words, and what failed, in coral after them; `None` when nothing went and
-    /// nothing failed: a pass that freed nothing says nothing.
-    pub fn said(&self) -> Option<(String, Option<String>)> {
-        let failed = self.failed.first().map(|(task, why)| {
-            let more = match self.failed.len() - 1 {
-                0 => String::new(),
-                more => format!(" (and {more} more)"),
-            };
-            format!("{}'s copy stayed: {why}{more}", task.name())
-        });
+    /// The status bar's words, in grey; `None` when nothing went: a pass that freed nothing says
+    /// nothing.
+    pub fn said(&self) -> Option<String> {
         let whose = match (self.tasks, self.copies) {
-            (0, _) => return failed.map(|failed| ("no disk freed".to_string(), Some(failed))),
+            (0, _) => return None,
             (1, 1) => "a merged task's copy".to_string(),
             (1, _) => "a merged task's copies".to_string(),
             (tasks, _) => format!("{tasks} merged tasks' copies"),
         };
-        Some((format!("freed {} from {whose}", bytes_words(self.freed)), failed))
+        Some(format!("freed {} from {whose}", bytes_words(self.freed)))
     }
 }
 
@@ -332,27 +320,23 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_says_what_it_freed_and_what_stayed_that_should_have_gone() {
+    fn a_pass_says_what_it_freed_and_nothing_of_what_stays_to_try_again() {
         let mut report = Report::default();
         report.add(&task("a"), &[Ok(Outcome::Kept(Kept::NotLanded))]);
         assert_eq!(report.said(), None, "nothing went: nothing said");
         report.add(&task("b"), &[Ok(Outcome::Freed(4_120_000_000)), Ok(Outcome::Freed(10_000_000))]);
-        assert_eq!(report.said(), Some(("freed 4.1 GB from a merged task's copies".into(), None)));
+        assert_eq!(report.said().as_deref(), Some("freed 4.1 GB from a merged task's copies"));
+        // A copy that would not go stays as it was, tried again the next day: nothing of yours is
+        // lost and nothing is yours to do, so nothing is said of it.
         report.add(&task("c"), &[Ok(Outcome::Freed(43_000_000_000)), Err("locked".into())]);
         report.add(&task("d"), &[Err("git said no".into())]);
-        assert_eq!(
-            report.said(),
-            Some((
-                "freed 47 GB from 2 merged tasks' copies".into(),
-                Some("c's copy stayed: locked (and 1 more)".into())
-            ))
-        );
+        assert_eq!(report.said().as_deref(), Some("freed 47 GB from 2 merged tasks' copies"));
         let mut failed = Report::default();
         failed.add(&task("d"), &[Err("git said no".into())]);
-        assert_eq!(failed.said(), Some(("no disk freed".into(), Some("d's copy stayed: git said no".into()))));
+        assert_eq!(failed.said(), None);
         let mut one = Report::default();
         one.add(&task("e"), &[Ok(Outcome::Freed(800)), Ok(Outcome::Kept(Kept::Uncommitted))]);
-        assert_eq!(one.said(), Some(("freed 1 MB from a merged task's copy".into(), None)));
+        assert_eq!(one.said().as_deref(), Some("freed 1 MB from a merged task's copy"));
     }
 
     #[test]

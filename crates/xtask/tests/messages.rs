@@ -13,7 +13,7 @@ const NOT_MESSAGES: [(&str, &str); 2] = [
 ];
 
 /// Files whose messages are not rewritten yet (`error-messages`): each batch takes its own out.
-const NOT_YET: [&str; 66] = [
+const NOT_YET: [&str; 65] = [
     "crates/app/src/add_vault.rs",
     "crates/app/src/agents_model.rs",
     "crates/app/src/code_model.rs",
@@ -69,7 +69,6 @@ const NOT_YET: [&str; 66] = [
     "crates/core/src/sync.rs",
     "crates/core/src/task/frontmatter.rs",
     "crates/core/src/task/mod.rs",
-    "crates/core/src/task_folder.rs",
     "crates/core/src/updates.rs",
     "crates/core/src/vault.rs",
     "crates/core/src/watch.rs",

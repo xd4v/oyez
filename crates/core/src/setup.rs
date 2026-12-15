@@ -280,8 +280,13 @@ pub fn of_task(
     let (board, task) = vault.resolve(reference).map_err(|e| format!("{reference}: {e}"))?;
     let (plan, folder, _) = crate::task_folder::make(root, machine, board.name(), &task.id, &task.repos);
     let repos = crate::repos_file::load(root)?;
-    let mut trouble = folder.errors;
-    trouble.extend(folder.missing.iter().map(|repo| format!("{repo} has no checkout on this Mac: not set up")));
+    let mut trouble: Vec<String> = folder.troubles.iter().map(ToString::to_string).collect();
+    trouble.extend(folder.missing.iter().map(|repo| {
+        say!(
+            "{} is not on this Mac, so it has no copy to set up: link or clone it in the task's space.",
+            crate::words::repo(repo)
+        )
+    }));
     let file = crate::repos_file::FILE;
     trouble.extend(repos.bad.iter().map(|(line, why)| format!("{file} line {line}: {why}")));
     // A copy that could not be made has nothing to set up: said above.

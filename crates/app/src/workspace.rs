@@ -566,6 +566,17 @@ impl Workspace {
         self.after_folder_job(task.clone(), job, cx);
     }
 
+    /// Makes `task`'s folder and copies again, as opening it does: what was in the way, moved
+    /// away meanwhile, no longer is (a trouble's `try again`). Git off the UI thread.
+    pub fn remake_folder(&mut self, task: &TaskId, cx: &mut Context<Self>) {
+        let (root, machine, board, repos) = self.folder_inputs(task, cx);
+        let job = cx.background_executor().spawn({
+            let task = task.clone();
+            async move { Ok(task_folder::make(&root, &machine, &board, &task, &repos).1) }
+        });
+        self.after_folder_job(task.clone(), job, cx);
+    }
+
     /// Asks where `repo` is on this Mac (the system's folder picker), then links it.
     pub fn ask_to_link(&mut self, task: &TaskId, repo: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_for_folder(task, repo, "Link", false, window, cx);
@@ -627,7 +638,7 @@ impl Workspace {
                     Err(why) => {
                         let folder = workspace.folders.entry(task).or_default();
                         folder.cloning.clear();
-                        folder.errors.push(why);
+                        folder.troubles.push(oyez_core::words::Trouble::read(&why));
                     }
                 }
                 cx.notify();
@@ -702,28 +713,18 @@ impl Workspace {
         // join the repos offered once read, off the UI thread.
         let (clones, home) = (self.machine.clones.clone(), self.machine.found_in.clone());
         let root = self.model.read(cx).root().to_path_buf();
+        // A list of clones this Mac cannot read is as none: those in the home folder are found
+        // again. A repos.yml that cannot be read offers nothing: the status bar says why.
         let reading = cx.background_executor().spawn(async move {
             let clones = task_folder::known_clones(&clones, home.as_deref())
-                .map(|clones| clones.into_keys().collect::<Vec<_>>());
-            let listed = oyez_core::repos_file::load(&root)
-                .map(|listed| listed.repos.into_iter().map(|(repo, _)| repo).collect::<Vec<_>>());
-            (clones, listed)
+                .unwrap_or_else(|_| home.as_deref().map(task_folder::found_clones).unwrap_or_default());
+            let listed = oyez_core::repos_file::load(&root).map(|listed| listed.repos).unwrap_or_default();
+            clones.into_keys().chain(listed.into_iter().map(|(repo, _)| repo)).collect::<Vec<_>>()
         });
         let weak = sheet.downgrade();
         cx.spawn(async move |_, cx| {
-            let (clones, listed) = reading.await;
-            let _ = weak.update(cx, |sheet, cx| {
-                let mut known = Vec::new();
-                match clones {
-                    Ok(names) => known.extend(names),
-                    Err(e) => sheet.say(format!("the clones this Mac knows are unreadable, so not offered: {e}"), cx),
-                }
-                match listed {
-                    Ok(names) => known.extend(names),
-                    Err(e) => sheet.say(format!("{e}: its repos are not offered"), cx),
-                }
-                sheet.add_known(&known, cx);
-            });
+            let known = reading.await;
+            let _ = weak.update(cx, |sheet, cx| sheet.add_known(&known, cx));
         })
         .detach();
         window.focus(&sheet.focus_handle(cx), cx);
@@ -1606,9 +1607,9 @@ impl Workspace {
                 });
                 report.add(&task, &lightening.await);
             }
-            if let Some((said, failed)) = report.said() {
+            if let Some(said) = report.said() {
                 let _ = this.update(cx, |workspace, cx| {
-                    workspace.note = Some(Note::Done { said, failed });
+                    workspace.note = Some(Note::Done { said, failed: None });
                     cx.notify();
                 });
             }
@@ -1865,9 +1866,7 @@ impl Workspace {
             async move {
                 let changes = ops::rename_board(&root, &vault, &from, &to).map_err(|e| e.to_string())?;
                 // The board renamed, what is left to follow it: said, never undone.
-                let copies = oyez_core::task_folder::move_board(&work, &from, &to)
-                    .err()
-                    .map(|why| format!("its tasks' folders stayed: {why}"));
+                let copies = oyez_core::task_folder::move_board(&work, &from, &to).err();
                 let trust = oyez_core::hook_trust::rename_board(&root, &from, &to)
                     .err()
                     .map(|why| format!("the hooks you trusted on it are asked about again: {why}"));
@@ -3478,14 +3477,26 @@ mod tests {
     }
 
     #[gpui::test]
-    fn clones_this_mac_cannot_read_are_said_in_the_sheet(cx: &mut TestAppContext) {
+    fn clones_this_mac_cannot_read_are_found_again_in_the_home_folder_and_nothing_is_said(cx: &mut TestAppContext) {
         let vault = TempDir::vault(FILES);
         vault.write("clones.json", "{ not json");
+        let home = vault.0.join("home");
+        let plugin = home.join("obsidian-plugin");
+        std::fs::create_dir_all(&plugin).unwrap();
+        git(&plugin, &["init", "-q"]);
+        git(&plugin, &["remote", "add", "origin", "git@github.com:org/obsidian-plugin.git"]);
         let (workspace, cx) = workspace(cx, &vault, None);
+        workspace.update(cx, |w, _| w.machine.found_in = Some(home));
         cx.simulate_keystrokes("cmd-n");
-        settle(cx);
-        let error = workspace.read_with(cx, |w, cx| w.sheet().unwrap().read(cx).error()).unwrap_or_default();
-        assert!(error.contains("unreadable"), "{error}");
+        let offered = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |w, cx| w.sheet().unwrap().read(cx).offered().to_vec())
+        };
+        assert!(crate::test_support::until(|| {
+            settle(cx);
+            offered(cx).contains(&"github.com/org/obsidian-plugin".to_string())
+        }));
+        let said = workspace.read_with(cx, |w, cx| w.sheet().unwrap().read(cx).error());
+        assert_eq!(said, None, "nothing for you to do: nothing said");
     }
 
     #[gpui::test]
@@ -3958,6 +3969,33 @@ mod tests {
         let folder = workspace.read_with(cx, |w, _| w.folder(&task("web-task")).cloned()).expect("its folder");
         assert_eq!(folder.missing, ["github.com/org/web"]);
         assert_eq!(space.read_with(cx, |s, _| s.first_folder()), Some(root_work(&vault).join("b/web-task")));
+    }
+
+    #[gpui::test]
+    fn what_stood_where_a_copy_goes_moved_away_then_tried_again_makes_the_copy(cx: &mut TestAppContext) {
+        let vault =
+            TempDir::vault(&[("boards/b/api-task.md", "---\nstatus: todo\nrepos: [github.com/org/api]\n---\n# Api\n")]);
+        known_clone(&vault, "api");
+        let in_the_way = root_work(&vault).join("b/api-task/api");
+        std::fs::create_dir_all(&in_the_way).unwrap();
+        std::fs::write(in_the_way.join("notes.txt"), "mine\n").unwrap();
+        let (workspace, cx) = workspace(cx, &vault, None);
+        workspace.update_in(cx, |w, window, cx| w.open_task(&task("api-task"), window, cx));
+        until_started(&workspace, cx, "api-task");
+        let troubles = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |w, _| w.folder(&task("api-task")).map(|f| f.troubles.clone()).unwrap_or_default())
+        };
+        let said = troubles(cx);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].folder.as_deref(), Some(in_the_way.as_path()), "the folder, ⌘-click away");
+        std::fs::rename(&in_the_way, vault.0.join("moved-away")).unwrap();
+        workspace.update(cx, |w, cx| w.remake_folder(&task("api-task"), cx));
+        crate::test_support::until(|| {
+            settle(cx);
+            troubles(cx).is_empty()
+        });
+        assert_eq!(troubles(cx), Vec::new());
+        assert!(in_the_way.join("README").is_file(), "the copy, made");
     }
 
     #[gpui::test]

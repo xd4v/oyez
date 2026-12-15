@@ -1,12 +1,78 @@
 //! Words the app and `oyez` say, made one way everywhere.
 
-/// A message a person or an agent reads (decisions.md §16 "Messages"): `format!`, marked so
-/// `docs/messages.md` lists it, and a test holds the two together.
-#[macro_export]
-macro_rules! say {
-    ($($words:tt)+) => {
-        ::std::format!($($words)+)
-    };
+/// What needs you, said (decisions.md §16 "Messages"): what happened and what to do, in a
+/// sentence or two; the folder it names, ⌘-click away where it shows; what a tool printed, behind
+/// `show output` on screen, after the words in a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trouble {
+    pub words: String,
+    /// The folder the words name by its name.
+    pub folder: Option<std::path::PathBuf>,
+    /// What a tool printed (git, a hook), as it printed it.
+    pub output: Option<String>,
+}
+
+impl Trouble {
+    pub fn new(words: impl Into<String>) -> Trouble {
+        Trouble { words: words.into(), folder: None, output: None }
+    }
+
+    /// About `folder`, named in its words by its name.
+    pub fn at(self, folder: impl Into<std::path::PathBuf>) -> Trouble {
+        Trouble { folder: Some(folder.into()), ..self }
+    }
+
+    /// A trouble as `to_string` says it, read back: its first line the words, the lines after what
+    /// the tool printed.
+    pub fn read(said: &str) -> Trouble {
+        let (words, printed) = said.split_once('\n').unwrap_or((said, ""));
+        let printed: Vec<&str> = printed.lines().map(|line| line.strip_prefix("  ").unwrap_or(line)).collect();
+        Trouble::new(words).printed(printed.join("\n"))
+    }
+
+    /// With what a tool printed: nothing when it printed nothing.
+    pub fn printed(self, output: impl Into<String>) -> Trouble {
+        let output = output.into();
+        Trouble { output: (!output.trim().is_empty()).then_some(output), ..self }
+    }
+}
+
+/// In a terminal: the words, then what the tool printed, each of its lines indented.
+impl std::fmt::Display for Trouble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.words)?;
+        for line in self.output.iter().flat_map(|output| output.trim_end().lines()) {
+            write!(f, "\n  {line}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A repo as a message names it: `owner/name`, its host left out (`github.com/acme/skills` is
+/// `acme/skills`); a name with no host, as it is.
+pub fn repo(repo: &str) -> &str {
+    match repo.split_once('/') {
+        Some((host, path)) if host.contains('.') && path.contains('/') => path,
+        _ => repo,
+    }
+}
+
+/// Why the disk said no, in plain words: what a person can do something about (the disk full,
+/// not allowed there), else what the system said, without its number.
+pub fn disk(e: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::StorageFull => say!("the disk is full"),
+        ErrorKind::PermissionDenied => say!("oyez is not allowed to write there"),
+        ErrorKind::ReadOnlyFilesystem => say!("the disk is read-only"),
+        _ => {
+            let said = e.to_string();
+            match said.rfind(" (os error ") {
+                Some(number) => said[..number].to_string(),
+                None => said,
+            }
+        }
+    }
 }
 
 /// A count and its noun, the noun plural but for one: `1 task`, `3 tasks`, `0 changes`. Every
@@ -40,6 +106,41 @@ mod tests {
         assert_eq!(count(3, "task"), "3 tasks");
         assert_eq!(count(0, "change"), "0 changes");
         assert_eq!(count(1_u64, "commit"), "1 commit", "whatever kind of number counts them");
+    }
+
+    #[test]
+    fn a_trouble_in_a_terminal_says_its_words_then_what_the_tool_printed() {
+        let trouble = Trouble::new("This task's copy of acme/api could not be made.")
+            .printed("fatal: a branch named 'x' already exists\nhint: try again\n");
+        assert_eq!(
+            trouble.to_string(),
+            "This task's copy of acme/api could not be made.\n  fatal: a branch named 'x' already exists\n  hint: try again"
+        );
+        assert_eq!(Trouble::new("Said.").printed("  \n").output, None, "nothing printed, nothing to show");
+    }
+
+    #[test]
+    fn a_trouble_said_in_a_terminal_reads_back_as_it_was() {
+        let trouble = Trouble::new("acme/api could not be cloned.").printed("fatal: repository not found\nhint: x");
+        assert_eq!(Trouble::read(&trouble.to_string()), trouble);
+        assert_eq!(Trouble::read("Said, and nothing printed."), Trouble::new("Said, and nothing printed."));
+    }
+
+    #[test]
+    fn a_repo_is_named_by_its_owner_and_name() {
+        assert_eq!(repo("github.com/acme/skills"), "acme/skills");
+        assert_eq!(repo("gitlab.com/group/sub/api"), "group/sub/api", "a group's path whole");
+        assert_eq!(repo("acme/skills"), "acme/skills");
+        assert_eq!(repo("/some/path"), "/some/path", "no host: as written");
+    }
+
+    #[test]
+    fn the_disk_s_no_is_said_plainly() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(disk(&Error::from(ErrorKind::StorageFull)), "the disk is full");
+        assert_eq!(disk(&Error::from(ErrorKind::PermissionDenied)), "oyez is not allowed to write there");
+        assert_eq!(disk(&Error::from(ErrorKind::ReadOnlyFilesystem)), "the disk is read-only");
+        assert_eq!(disk(&Error::from_raw_os_error(5)), "Input/output error", "the system's words, its number gone");
     }
 
     #[test]

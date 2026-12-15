@@ -200,6 +200,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
     // Where a link under ⌘ goes, said in place of the branch.
     crate::pointed::redraws(cx);
     let status: Slot = Box::new(move |window, cx| {
+        let workspace_id = workspace.entity_id();
         let space = match workspace.read(cx).current() {
             Location::Space(task) => workspace.read(cx).space(task).cloned(),
             Location::Board(_) | Location::BoardFile(_) | Location::Done(_) | Location::ReposFile(_) => None,
@@ -207,8 +208,23 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
         let vault = model.read(cx);
         let here = workspace.read(cx).current().task().cloned();
         let folder = here.and_then(|task| workspace.read(cx).folder(&task).cloned().map(|folder| (task, folder)));
-        let folder_errors: Vec<SharedString> =
-            folder.iter().flat_map(|(_, folder)| folder.errors.iter().cloned().map(SharedString::from)).collect();
+        // What stands in the way of the task's folder: each with `try again`, which makes it again.
+        let folder_troubles: Vec<gpui::AnyElement> = folder
+            .iter()
+            .flat_map(|(task, folder)| {
+                folder.troubles.iter().enumerate().map(|(at, trouble)| {
+                    let (workspace, task) = (workspace.clone(), task.clone());
+                    let again = crate::trouble::Action {
+                        label: "try again",
+                        act: std::rc::Rc::new(move |_, cx| {
+                            workspace.update(cx, |workspace, cx| workspace.remake_folder(&task, cx))
+                        }),
+                    };
+                    let selector = format!("folder-trouble-{at}");
+                    crate::trouble::element(trouble, selector, workspace_id, vec![again], window, cx)
+                })
+            })
+            .collect();
         let said = [
             vault.trouble(),
             vault.problems(),
@@ -219,8 +235,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
         ]
         .into_iter()
         .chain([space.and_then(|space| space.read(cx).trouble(cx))])
-        .flatten()
-        .chain(folder_errors);
+        .flatten();
         let repos = folder.map(|(task, folder)| repo_lines(&workspace, &task, &folder)).unwrap_or_default();
         // Not a failure: quiet, beside what was just done.
         let unassigned = vault.unassigned().map(|why| div().text_color(colour::TEXT_SECONDARY).child(why));
@@ -257,6 +272,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                     .gap(px(layout::STATUS_BAR_GAP))
                     .text_color(colour::FAILED)
                     .children(said)
+                    .children(folder_troubles)
                     .children(notes.clone())
                     .children(stopped_elsewhere_elements(cx))
                     .children(crash_notice(cx))
@@ -632,7 +648,7 @@ fn repo_lines(workspace: &Entity<Workspace>, task: &TaskId, folder: &Folder) -> 
                 .debug_selector(move || selector)
                 .flex()
                 .gap(px(layout::BREADCRUMB_GAP))
-                .child(SharedString::from(format!("{repo} is not on this Mac")))
+                .child(SharedString::from(oyez_core::say!("{} is not on this Mac", oyez_core::words::repo(repo))))
                 .child(action("link", "link a folder"))
                 .child(action("clone", "clone"))
                 .into_any_element(),
@@ -2973,6 +2989,26 @@ mod tests {
         assert!(status.contains(&missing.origin));
         assert!(bounds(cx, "link-github.com/org/nowhere-at-all").is_some(), "link a folder");
         assert!(bounds(cx, "clone-github.com/org/nowhere-at-all").is_some(), "clone");
+    }
+
+    #[gpui::test]
+    fn what_stands_in_a_task_s_folder_s_way_is_said_with_try_again(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[("boards/alpha/one.md", "---\nstatus: todo\nrepos: [nonsense]\n---\n# One\n")]);
+        let cx = open(cx, &vault);
+        let row = bounds(cx, "row-one").expect("a task");
+        cx.simulate_click(row.center(), Modifiers::default());
+        crate::test_support::until(|| {
+            redraw(cx);
+            bounds(cx, "folder-trouble-0").is_some()
+        });
+        let status = bounds(cx, "status-bar").unwrap();
+        let said = bounds(cx, "folder-trouble-0").expect("said in the status bar");
+        assert!(status.contains(&said.origin));
+        let again = bounds(cx, "folder-trouble-0-try-again").expect("what to do, beside it");
+        assert!(bounds(cx, "folder-trouble-0-copy-output").is_none(), "no tool printed anything");
+        cx.simulate_click(again.center(), Modifiers::default());
+        redraw(cx);
+        assert!(bounds(cx, "folder-trouble-0").is_some(), "made again, and still in the way: said again");
     }
 
     /// Presses on `row`, drags it onto `onto`, and lets go there.

@@ -555,19 +555,20 @@ pub fn write_board_move(
 }
 
 /// A task's folder under `work` moved from board `from`'s to `to`'s, and its saved space with it:
-/// what could not be, said. Git: off the UI thread.
+/// what could not follow, said. Git: off the UI thread.
 pub fn follow_folder(root: &Path, work: &Path, from: &str, to: &str, id: &TaskId) -> Result<(), String> {
-    let moved = crate::task_folder::move_task(work, from, to, id)
-        .map_err(|why| format!("its folder stayed on {from}: {why}"))?;
-    if !moved {
+    if !crate::task_folder::move_task(work, from, to, id)? {
         return Ok(());
     }
-    // Its panes' folders as the system says them (`/private/var`), or as oyez was given them.
+    // Its panes' folders as the system says them (`/private/var`), or as oyez was given them. A
+    // space whose file could not be told reopens in its task folder, as one with none saved does:
+    // nothing is lost and nothing is yours to do.
     let real = work.canonicalize().ok().filter(|real| real != work);
     for work in std::iter::once(work).chain(real.as_deref()) {
         let (old, new) = (crate::task_folder::dir(work, from, id), crate::task_folder::dir(work, to, id));
-        crate::space_file::folder_moved(root, id, &old, &new)
-            .map_err(|why| format!("its space reopens in its task folder: {why}"))?;
+        if crate::space_file::folder_moved(root, id, &old, &new).is_err() {
+            break;
+        }
     }
     Ok(())
 }
