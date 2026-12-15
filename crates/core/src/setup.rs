@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::agents::Harness;
 use crate::board::Hook;
 
 /// What a setup command is given beside your login shell's environment: this Mac's checkout of
@@ -114,6 +115,8 @@ pub struct Setup<'a> {
     pub copies: &'a [Copy],
     pub trouble: &'a [String],
     pub repos_file: &'a str,
+    /// The agent that starts once it ends (`oyez setup --starting`), said not started when it fails.
+    pub starting: Option<&'a str>,
 }
 
 /// What a setup came to: how many commands failed.
@@ -150,7 +153,7 @@ pub fn ended_line(ink: &Ink, ended: &Ended) -> (String, bool) {
         Ok(Some(0)) => None,
         Ok(Some(code)) => Some(format!("exit {code} \u{b7} {took}")),
         Ok(None) => Some(format!("stopped by a signal \u{b7} {took}")),
-        Err(why) => Some(format!("could not start: {why}")),
+        Err(why) => Some(say!("could not start: {why}")),
     };
     match failure {
         None => (format!("{bar} {secondary}\u{2713} {took}{reset}\n"), true),
@@ -174,7 +177,7 @@ pub fn run(
     mut lacks: impl FnMut(&Copy) -> Vec<String>,
     out: &mut dyn Write,
 ) -> std::io::Result<Done> {
-    let Setup { copies, trouble, repos_file } = setup;
+    let Setup { copies, trouble, repos_file, starting } = setup;
     let Ink { secondary, failed, reset, .. } = ink;
     let bar = bar(ink);
     let mut done = Done::default();
@@ -218,6 +221,9 @@ pub fn run(
         }
     }
     if done.failed > 0 {
+        if let Some(agent) = starting {
+            after.push_str(&format!("{bar} {failed}\u{d7} {agent} not started: the setup did not finish{reset}\n"));
+        }
         after.push_str(&format!("{bar} {secondary}run the setup again:{reset} oyez setup\n"));
     }
     // How it works, every time a task's copies are set up: the command, and the file to open.
@@ -240,6 +246,17 @@ pub fn run(
     Ok(done)
 }
 
+/// What a new task's first pane runs before your shell, `oyez` the one beside the app: its setup,
+/// when its copies were just made, then its agent when one was asked for (`start`, its harness and
+/// the line that starts it), only once the setup ends well.
+pub fn first_line(oyez: &str, setup: bool, start: Option<(Harness, &str)>) -> Option<String> {
+    match (setup, start) {
+        (true, Some((harness, start))) => Some(format!("{oyez} setup --starting {} && {start}", harness.name())),
+        (true, None) => Some(format!("{oyez} setup")),
+        (false, start) => start.map(|(_, start)| start.to_string()),
+    }
+}
+
 /// The setup line that links `file` from your checkout into a copy: what `oyez link` adds.
 pub fn link_line(file: &str) -> String {
     let word = crate::quote::shell_word(file);
@@ -259,14 +276,19 @@ pub fn of_task(
     reference: &str,
     home: Option<&std::path::Path>,
 ) -> Result<(Vec<Copy>, Vec<String>), String> {
-    let vault = crate::vault::Vault::load(root).map_err(|e| format!("cannot read the vault: {e}"))?;
-    let (board, task) = vault.resolve(reference).map_err(|e| format!("{reference}: {e}"))?;
+    let vault = crate::vault::Vault::load(root).map_err(|e| say!("The vault could not be read: {e}."))?;
+    let (board, task) = vault.resolve(reference).map_err(|e| say!("{reference}: {e}"))?;
     let (plan, folder, _) = crate::task_folder::make(root, machine, board.name(), &task.id, &task.repos);
     let repos = crate::repos_file::load(root)?;
-    let mut trouble = folder.errors;
-    trouble.extend(folder.missing.iter().map(|repo| format!("{repo} has no checkout on this Mac: not set up")));
+    let mut trouble: Vec<String> = folder.troubles.iter().map(ToString::to_string).collect();
+    trouble.extend(folder.missing.iter().map(|repo| {
+        say!(
+            "{} is not on this Mac, so it has no copy to set up: link or clone it in the task's space.",
+            crate::words::repo(repo)
+        )
+    }));
     let file = crate::repos_file::FILE;
-    trouble.extend(repos.bad.iter().map(|(line, why)| format!("{file} line {line}: {why}")));
+    trouble.extend(repos.bad.iter().map(|(line, why)| say!("{file} line {line}: {why}")));
     // A copy that could not be made has nothing to set up: said above.
     let copies = copies(&plan, &repos, home).into_iter().filter(|copy| copy.dir.is_dir()).collect();
     Ok((copies, trouble))
@@ -343,7 +365,7 @@ mod tests {
         let mut out = Vec::new();
         let mut ran = Vec::new();
         let done = run(
-            &Setup { copies, trouble: &[], repos_file: "~/v/repos.yml" },
+            &Setup { copies, trouble: &[], repos_file: "~/v/repos.yml", starting: None },
             &Ink::plain(),
             trusted,
             |_, _, out| {
@@ -425,6 +447,46 @@ mod tests {
     }
 
     #[test]
+    fn a_new_task_s_first_pane_starts_its_agent_after_its_setup_never_before() {
+        let start = Some((Harness::Claude, "CLAUDE_CONFIG_DIR=/Users/me/.claude-personal claude start"));
+        assert_eq!(
+            first_line("'/A/oyez'", true, start).as_deref(),
+            Some("'/A/oyez' setup --starting claude && CLAUDE_CONFIG_DIR=/Users/me/.claude-personal claude start")
+        );
+        assert_eq!(first_line("oyez", true, None).as_deref(), Some("oyez setup"));
+        assert_eq!(
+            first_line("oyez", false, Some((Harness::Pi, "pi start"))).as_deref(),
+            Some("pi start"),
+            "no copies"
+        );
+        assert_eq!(first_line("oyez", false, None), None);
+    }
+
+    #[test]
+    fn an_agent_waiting_on_the_setup_is_said_not_started_when_it_fails() {
+        let run_with = |exit: i32| {
+            let mut out = Vec::new();
+            let copies = [copy("api", &["npm install"])];
+            let setup =
+                Setup { copies: &copies, trouble: &[], repos_file: "~/v/repos.yml", starting: Some("Claude Code") };
+            run(
+                &setup,
+                &Ink::plain(),
+                |_, _| true,
+                |_, _, _| Answer::Yes,
+                |_, _| ended(exit, 200),
+                |_| Vec::new(),
+                &mut out,
+            )
+            .unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let failed = run_with(1);
+        assert!(failed.contains("\u{258d} \u{d7} Claude Code not started: the setup did not finish\n"), "{failed}");
+        assert!(!run_with(0).contains("not started"), "it starts once the setup ends");
+    }
+
+    #[test]
     fn a_command_never_trusted_is_asked_about_and_skipped_on_no() {
         let copies = [copy("api", &["npm install"])];
         let (out, ran, _) = said(&copies, |_, _| false, Answer::No, &[], &[]);
@@ -459,7 +521,7 @@ mod tests {
         let trouble = ["repos.yml line 3: its commands go under `setup:`".to_string()];
         let ink = Ink { failed: "<coral>".into(), ..Ink::plain() };
         run(
-            &Setup { copies: &[copy("api", &[])], trouble: &trouble, repos_file: "~/v/repos.yml" },
+            &Setup { copies: &[copy("api", &[])], trouble: &trouble, repos_file: "~/v/repos.yml", starting: None },
             &ink,
             |_, _| true,
             |_, _, _| Answer::Yes,
@@ -497,7 +559,7 @@ mod tests {
         let mut out = Vec::new();
         let ink = Ink::terminal();
         run(
-            &Setup { copies: &[copy("api", &["false"])], trouble: &[], repos_file: "~/v/repos.yml" },
+            &Setup { copies: &[copy("api", &["false"])], trouble: &[], repos_file: "~/v/repos.yml", starting: None },
             &ink,
             |_, _| true,
             |_, _, _| Answer::Yes,

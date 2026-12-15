@@ -28,7 +28,7 @@ impl Value {
         if trimmed.starts_with('[') {
             let (items, len) = yaml::flow_list(trimmed, 1)?;
             if len != trimmed.len() {
-                return Err(error(1, "unexpected text after a list"));
+                return Err(error(1, &say!("more text after a list")));
             }
             return Ok(Value::List(items));
         }

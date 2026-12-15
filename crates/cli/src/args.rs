@@ -4,6 +4,8 @@
 use std::fmt;
 
 pub use oyez_core::actions::{Action, Change};
+use oyez_core::agents::Harness;
+use oyez_core::say;
 
 pub const HELP: &str = "oyez: your boards and tasks, from a terminal
 
@@ -58,8 +60,11 @@ pub enum Command {
     Act(Action),
     /// Serves MCP on stdin and stdout, for an agent.
     Mcp,
-    /// Sets this pane's task's copies up (`repos.yml`), and says what they lack.
-    Setup,
+    /// Sets this pane's task's copies up (`repos.yml`), and says what they lack; `starting`, the
+    /// agent that starts once it ends (`create_and_start_task`), said not started if it fails.
+    Setup {
+        starting: Option<Harness>,
+    },
     /// The banner, the agents to connect, and one to start on setting oyez up (the first task's).
     Welcome,
     /// Links a file from your checkout into this copy, and into every task's (`repos.yml`).
@@ -99,7 +104,7 @@ pub fn parse(args: &[String]) -> Result<Cli, Usage> {
             flag if flag.starts_with("--") => {
                 let value = match inline {
                     Some(value) => value,
-                    None => args.next().cloned().ok_or_else(|| Usage(format!("`{flag}` needs a value")))?,
+                    None => args.next().cloned().ok_or_else(|| Usage(say!("`{flag}` needs a value")))?,
                 };
                 if flag == "--vault" {
                     vault = Some(value);
@@ -115,7 +120,7 @@ pub fn parse(args: &[String]) -> Result<Cli, Usage> {
 }
 
 fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usage> {
-    let usage = |message: &str| Err(Usage(message.to_string()));
+    let usage = |message: String| Err(Usage(message));
     Ok(match words {
         [] | ["help"] => Command::Help,
         ["mcp"] => {
@@ -123,27 +128,33 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
             Command::Mcp
         }
         ["setup"] => {
-            options(&flags, "setup", &[])?;
-            Command::Setup
+            let starting = match options(&flags, "setup", &["--starting"])?.first() {
+                None => None,
+                Some((_, name)) => Some(
+                    Harness::parse(name)
+                        .ok_or_else(|| Usage(say!("`--starting` is claude, pi or codex, not `{name}`")))?,
+                ),
+            };
+            Command::Setup { starting }
         }
         ["welcome"] => {
             options(&flags, "welcome", &[])?;
             Command::Welcome
         }
-        ["link"] => return usage("`link` needs a file from your checkout, like `oyez link .env`"),
+        ["link"] => return usage(say!("`link` needs a file from your checkout, like `oyez link .env`")),
         ["link", file] => {
             options(&flags, "link", &[])?;
             Command::Link(file.to_string())
         }
-        ["open"] => return usage("`open` needs a file, like `oyez open docs/plan.md`"),
+        ["open"] => return usage(say!("`open` needs a file, like `oyez open docs/plan.md`")),
         ["open", file] => {
             let mut line = None;
             for (_, value) in options(&flags, "open", &["--line"])? {
-                line = Some(value.parse().map_err(|_| Usage(format!("--line is a line number, not `{value}`")))?);
+                line = Some(value.parse().map_err(|_| Usage(say!("--line is a line number, not `{value}`")))?);
             }
             Command::Open { path: file.to_string(), line }
         }
-        ["send"] => return usage("`send` needs what to send, like `oyez send /quality-check`"),
+        ["send"] => return usage(say!("`send` needs what to send, like `oyez send /quality-check`")),
         ["send", text @ ..] => {
             options(&flags, "send", &[])?;
             Command::Send(text.join(" "))
@@ -152,12 +163,12 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
             options(&flags, "check", &[])?;
             Command::Act(Action::Check)
         }
-        ["board"] => return usage("`board` needs a subcommand: board list, board new <name>"),
+        ["board"] => return usage(say!("`board` needs a subcommand: board list, board new <name>")),
         ["board", "list"] => {
             options(&flags, "board list", &[])?;
             Command::Act(Action::BoardList)
         }
-        ["board", "new"] => return usage("`board new` needs a name"),
+        ["board", "new"] => return usage(say!("`board new` needs a name")),
         ["board", "new", name] => {
             let mut columns = None;
             for (flag, value) in options(&flags, "board new", &["--columns"])? {
@@ -168,7 +179,7 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
             }
             Command::Act(Action::BoardNew { name: name.to_string(), columns })
         }
-        ["task"] => return usage("`task` needs a subcommand: list, new, show, path, section, move, edit"),
+        ["task"] => return usage(say!("`task` needs a subcommand: list, new, show, path, section, move, edit")),
         ["task", "list"] => {
             let (mut board, mut status) = (None, None);
             for (flag, value) in options(&flags, "task list", &["--board", "--status"])? {
@@ -182,7 +193,7 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
         ["task", "new", title @ ..] => {
             let title = title.join(" ");
             if title.trim().is_empty() {
-                return usage("`task new` needs a title");
+                return usage(say!("`task new` needs a title"));
             }
             let (mut board, mut status, mut id, mut spec, mut repos) = (None, None, None, None, Vec::new());
             for (flag, value) in options(&flags, "task new", &["--board", "--status", "--id", "--spec", "--repo"])? {
@@ -194,7 +205,7 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
                     _ => spec = Some(value),
                 }
             }
-            let Some(board) = board else { return usage("`task new` needs --board <board>") };
+            let Some(board) = board else { return usage(say!("`task new` needs --board <board>")) };
             let repos = (!repos.is_empty()).then_some(repos);
             Command::Act(Action::TaskNew { title, board, status, id, spec, repos, from: None })
         }
@@ -214,7 +225,7 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
             options(&flags, "task path", &[])?;
             Command::Act(Action::TaskPath { task: Some(task.to_string()) })
         }
-        ["task", "section"] => return usage("`task section` needs a name: task section Implementation"),
+        ["task", "section"] => return usage(say!("`task section` needs a name: task section Implementation")),
         ["task", "section", name, task @ ..] if task.len() <= 1 => {
             options(&flags, "task section", &[])?;
             let task = task.first().map(|task| task.to_string());
@@ -225,12 +236,14 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
             for (flag, value) in options(&flags, "task move", &["--board", "--status"])? {
                 match flag.as_str() {
                     "--board" => board = Some(value),
-                    _ if status.is_some() => return usage("`task move` takes one status"),
+                    _ if status.is_some() => return usage(say!("`task move` takes one status")),
                     _ => status = Some(value),
                 }
             }
             if status.is_none() && board.is_none() {
-                return usage("`task move` needs a status, a board or both: task move <task> <status> [--board <b>]");
+                return usage(say!(
+                    "`task move` needs a status, a board or both: task move <task> <status> [--board <b>]"
+                ));
             }
             Command::Act(Action::TaskMove { task: task.to_string(), status, board })
         }
@@ -241,31 +254,34 @@ fn command(words: &[&str], flags: Vec<(String, String)>) -> Result<Command, Usag
                     "--title" => Change::Title(value),
                     _ => match value.split_once('=') {
                         Some((key, value)) => Change::Set(key.to_string(), value.to_string()),
-                        None => return usage("`--set` takes key=value"),
+                        None => return usage(say!("`--set` takes key=value")),
                     },
                 });
             }
             if edits.is_empty() {
-                return usage("nothing to edit: use --title or --set key=value");
+                return usage(say!("nothing to edit: use --title or --set key=value"));
             }
             Command::Act(Action::TaskEdit { task: task.to_string(), edits, board: None })
         }
         ["board" | "task", sub, ..]
             if !matches!(*sub, "list" | "new" | "show" | "path" | "section" | "move" | "edit") =>
         {
-            return Err(Usage(format!("unknown command `{} {sub}`", words[0])));
+            return Err(Usage(say!("unknown command `{} {sub}`", words[0])));
         }
         ["board" | "task", _, rest @ ..] => {
-            return Err(Usage(format!("unexpected `{}`", rest.last().copied().unwrap_or_default())));
+            return Err(Usage(say!(
+                "`{}` is not something this command takes",
+                rest.last().copied().unwrap_or_default()
+            )));
         }
-        [word, ..] => return Err(Usage(format!("unknown command `{word}`"))),
+        [word, ..] => return Err(Usage(say!("unknown command `{word}`"))),
     })
 }
 
 /// `flags`, if each is one `command` takes.
 fn options(flags: &[(String, String)], command: &str, allowed: &[&str]) -> Result<Vec<(String, String)>, Usage> {
     match flags.iter().find(|(flag, _)| !allowed.contains(&flag.as_str())) {
-        Some((flag, _)) => Err(Usage(format!("`{flag}` is not an option of `{command}`"))),
+        Some((flag, _)) => Err(Usage(say!("`{flag}` is not an option of `{command}`"))),
         None => Ok(flags.to_vec()),
     }
 }
@@ -317,7 +333,9 @@ mod tests {
 
     #[test]
     fn setup_and_link_set_a_task_s_copies_up() {
-        assert_eq!(command("setup"), Command::Setup);
+        assert_eq!(command("setup"), Command::Setup { starting: None });
+        assert_eq!(command("setup --starting claude"), Command::Setup { starting: Some(Harness::Claude) });
+        assert!(usage("setup --starting aider").contains("claude, pi or codex"), "{}", usage("setup --starting aider"));
         assert_eq!(command("welcome"), Command::Welcome);
         assert_eq!(command("link .env"), Command::Link(".env".into()));
         assert_eq!(command("open docs/plan.md"), Command::Open { path: "docs/plan.md".into(), line: None });

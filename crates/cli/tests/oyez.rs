@@ -308,7 +308,8 @@ fn a_move_says_what_of_its_hooks_could_not_be_read() {
         .output()
         .unwrap();
     let out = String::from_utf8(out.stdout).unwrap();
-    // As the app takes them: the board's hooks, each asked about; what could not be read, said.
+    // As the app takes them: the board's hooks, each asked about (what you trusted, unreadable, is
+    // nothing trusted, said nowhere); the defaults that could not be read, said.
     assert!(
         out.contains(
             "done's hooks run once the person confirms them in oyez, in order: push, cargo test; if one fails, \
@@ -316,8 +317,9 @@ fn a_move_says_what_of_its_hooks_could_not_be_read() {
         ),
         "{out}"
     );
-    assert!(out.contains("the app's default hooks are not read: "), "{out}");
-    assert!(out.contains("the hooks you trusted are not read: "), "{out}");
+    assert!(out.contains("Your default hooks did not run: oyez's hooks.yml cannot be read."), "{out}");
+    assert!(out.contains("  hooks.yml line 1: "), "where, after it: {out}");
+    assert!(!out.contains("trusted"), "{out}");
 }
 
 #[test]
@@ -1027,10 +1029,29 @@ fn check_fails_while_a_file_is_wrong_and_says_where_in_its_json_too() {
     fs::write(vault.0.join("repos.yml"), "acme/api:\n  setup:\n    - npm ci\n").unwrap();
     let (code, out, err) = vault.oyez(&["check"]);
     assert_eq!((code, err.as_str()), (1, ""), "a failure an agent's shell sees, said once");
-    assert_eq!(out, "repos.yml: line 1: `acme/api` is not a repo, like github.com/org/name\n");
+    assert_eq!(out, "repos.yml: line 1: `acme/api` is not a repo's address: write it like github.com/acme/api\n");
     let (code, json, _) = vault.oyez(&["--json", "check"]);
     assert_eq!(code, 1);
     assert!(json.starts_with(r#"[{"file":"repos.yml","problem":"line 1: "#), "{json}");
     fs::write(vault.0.join("repos.yml"), "github.com/acme/api:\n  setup:\n    - npm ci\n").unwrap();
     assert_eq!(vault.ok(&["check"]), "every file reads as written\n");
+}
+
+#[test]
+fn install_release_says_why_it_refuses_and_never_exits_as_an_unknown_command() {
+    // Exit 2 is how a release's review knows an `oyez` older than the command: this one is never 2.
+    let vault = Vault::new();
+    let (code, _, err) = vault.oyez(&["install-release"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("usage: oyez install-release"), "{err}");
+    let dir = std::env::temp_dir().join(format!("oyez-install-release-{}", std::process::id()));
+    fs::create_dir_all(dir.join("oyez.app")).unwrap();
+    let dmg = dir.join("oyez.dmg");
+    fs::write(&dmg, "not the release").unwrap();
+    let app = dir.join("oyez.app");
+    let (dmg, app) = (dmg.to_string_lossy().into_owned(), app.to_string_lossy().into_owned());
+    let (code, _, err) = vault.oyez(&["install-release", &dmg, &"0".repeat(64), "0.4.0", &app]);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(code, 1);
+    assert_eq!(err.trim(), "oyez could not update: the download is not the release the feed names");
 }

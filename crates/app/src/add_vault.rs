@@ -22,7 +22,7 @@ pub struct Adding {
 }
 
 /// Where a vault cloned goes unless you choose: beside the vault shown, after its name
-/// (`~/whimsical-vault`).
+/// (`~/team-vault`).
 pub fn folder_for(name: &str, beside: &Path) -> PathBuf {
     let words: Vec<String> =
         name.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase).collect();
@@ -41,16 +41,19 @@ pub fn name_from(remote: &str) -> String {
 pub fn check(remote: &str, name: &str, folder: Option<&Path>, known: &[PathBuf]) -> Result<Adding, String> {
     let (remote, name) = (remote.trim(), name.trim());
     if remote.is_empty() {
-        return Err("paste the team vault's git remote".into());
+        return Err(oyez_core::say!("paste the team vault's git remote"));
     }
     if name.is_empty() {
-        return Err("name the vault: its name in the switcher".into());
+        return Err(oyez_core::say!("name the vault: its name in the switcher"));
     }
     let Some(folder) = folder else {
-        return Err("choose the vault's folder".into());
+        return Err(oyez_core::say!("choose the vault's folder"));
     };
     if known.iter().any(|known| known == folder) {
-        return Err(format!("{} is already in oyez", folder.display()));
+        return Err(oyez_core::say!(
+            "{} is in oyez already: it is in the switcher.",
+            oyez_core::settings::name_of(folder)
+        ));
     }
     Ok(Adding { folder: folder.to_path_buf(), name: name.to_string(), remote: remote.to_string() })
 }
@@ -174,8 +177,11 @@ impl AddVaultSheet {
             let Adding { folder, name, remote } = adding;
             ops::clone_vault(&remote, &folder).map_err(|e| e.to_string())?;
             if let Some(settings) = settings {
-                oyez_core::settings::remember(&settings, &folder, Some(&name))
-                    .map_err(|e| format!("the vault is there, but this Mac could not remember it: {e}"))?;
+                oyez_core::settings::remember(&settings, &folder, Some(&name)).map_err(|e| {
+                    oyez_core::say!(
+                        "The vault is there, but oyez's settings could not be saved ({e}): add it again at the next launch."
+                    )
+                })?;
             }
             Ok::<_, String>((folder, name))
         });
@@ -268,12 +274,15 @@ impl Render for AddVaultSheet {
             .border_t(px(layout::HAIRLINE))
             .border_color(colour::HAIRLINE)
             .children(self.error.clone().map(|error| {
+                // Its words, and what git printed behind copy output.
+                let said = oyez_core::words::Trouble::read(&error);
+                let view = cx.entity_id();
                 div()
                     .debug_selector(|| "add-vault-error".into())
                     .flex_1()
                     .text_size(px(text::META))
                     .text_color(colour::FAILED)
-                    .child(error)
+                    .child(crate::trouble::element(&said, "add-vault-error-said".into(), view, Vec::new(), window, cx))
             }))
             .child(
                 div()
@@ -324,23 +333,23 @@ mod tests {
 
     #[test]
     fn a_new_or_cloned_vault_goes_beside_the_one_shown_after_its_name() {
-        assert_eq!(folder_for("whimsical", Path::new("/Users/me")), PathBuf::from("/Users/me/whimsical-vault"));
+        assert_eq!(folder_for("team", Path::new("/Users/me")), PathBuf::from("/Users/me/team-vault"));
         assert_eq!(folder_for("Team Notes", Path::new("/Users/me")), PathBuf::from("/Users/me/team-notes-vault"));
         assert_eq!(folder_for("  ", Path::new("/Users/me")), PathBuf::from("/Users/me/vault"), "unnamed yet");
-        assert_eq!(name_from("git@github.com:whimsical/oyez-vault.git"), "oyez-vault");
+        assert_eq!(name_from("git@github.com:acme/oyez-vault.git"), "oyez-vault");
         assert_eq!(name_from("https://github.com/acme/team/"), "team");
         assert_eq!(name_from(""), "");
     }
 
     #[test]
     fn what_is_missing_is_said_and_a_vault_known_already_is_not_added_twice() {
-        let folder = Path::new("/Users/me/whimsical-vault");
-        let remote = "git@github.com:whimsical/oyez-vault.git";
+        let folder = Path::new("/Users/me/team-vault");
+        let remote = "git@github.com:acme/oyez-vault.git";
         assert_eq!(
-            check(remote, "whimsical", Some(folder), &[]),
-            Ok(Adding { folder: folder.into(), name: "whimsical".into(), remote: remote.into() })
+            check(remote, "team", Some(folder), &[]),
+            Ok(Adding { folder: folder.into(), name: "team".into(), remote: remote.into() })
         );
-        assert!(check(" ", "whimsical", Some(folder), &[]).unwrap_err().contains("remote"));
+        assert!(check(" ", "team", Some(folder), &[]).unwrap_err().contains("remote"));
         assert!(check(remote, " ", Some(folder), &[]).unwrap_err().contains("name"));
         assert!(check(remote, "oss", None, &[]).unwrap_err().contains("folder"));
         let known = check(remote, "oss", Some(folder), &[folder.to_path_buf()]).unwrap_err();

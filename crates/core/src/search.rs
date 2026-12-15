@@ -88,6 +88,16 @@ pub struct Pane {
     pub lines: Vec<String>,
 }
 
+/// What a terminal pane with a handle is called in search: as its tab says it (`tamo claude`);
+/// without one, as `pane_name` says.
+pub fn pane_name_with(handle: Option<&str>, named: Option<&str>, agent: Option<&str>) -> Arc<str> {
+    let Some(handle) = handle else { return pane_name(named, agent) };
+    match crate::pane_handles::what_for(named, None, agent) {
+        Some(what_for) => format!("{handle} {what_for}").into(),
+        None => handle.into(),
+    }
+}
+
 /// What a terminal pane is called in search: its tab's name when you gave it one, else its
 /// agent's (`pi`, `Claude Code`), else `shell`.
 pub fn pane_name(named: Option<&str>, agent: Option<&str>) -> Arc<str> {
@@ -374,8 +384,9 @@ fn kept_terminals_where(kept: &Path, vault: &Path, task: &TaskId, wanted: impl F
         .map(|(pane, (history, _))| {
             let id = crate::space::PaneId(pane);
             let named = saved.as_ref().and_then(|saved| saved.layout.name(id));
+            let handle = saved.as_ref().and_then(|saved| saved.layout.handle(id));
             let agent = saved.as_ref().and_then(|saved| saved.panes.get(&id)?.agent.as_ref()?.harness.as_deref());
-            Pane { pane, name: pane_name(named, agent), lines: crate::histories::text(&history) }
+            Pane { pane, name: pane_name_with(handle, named, agent), lines: crate::histories::text(&history) }
         })
         .collect();
     panes.sort_by_key(|pane| pane.pane);
@@ -530,6 +541,14 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_with_a_handle_is_named_by_it_then_what_it_is_for() {
+        assert_eq!(&*pane_name_with(Some("tamo"), Some("server"), Some("pi")), "tamo server");
+        assert_eq!(&*pane_name_with(Some("tamo"), None, Some("claude")), "tamo claude", "as its tab says it");
+        assert_eq!(&*pane_name_with(Some("tamo"), None, None), "tamo");
+        assert_eq!(&*pane_name_with(None, None, Some("claude")), "Claude Code", "saved before handles");
+    }
+
+    #[test]
     fn a_comment_alone_on_its_line_is_not_text() {
         let raw = Task::template(
             crate::template::DEFAULT,
@@ -546,7 +565,7 @@ mod tests {
 
     #[test]
     fn a_task_is_found_by_its_title_and_body_each_line_said_where() {
-        let doc = Doc::new(card("pane-layout", "monom-core", "review", 1), PANE_LAYOUT);
+        let doc = Doc::new(card("pane-layout", "native-app", "review", 1), PANE_LAYOUT);
         let results = search(std::slice::from_ref(&doc), "worktree");
         assert_eq!(results.found.len(), 1);
         let found = &results.found[0];
@@ -580,9 +599,9 @@ mod tests {
         };
         let docs = [
             Doc::new(card("old", "infra", "todo", 1), &task("Old", 1)),
-            Doc::new(card("signed", "monom-core", "done", 9), &task("Signed", 1)),
-            Doc::new(card("new", "monom-core", "in-progress", 5), &task("New", 5)),
-            Doc::new(card("other", "monom-core", "todo", 7), &task("Other", 0)),
+            Doc::new(card("signed", "native-app", "done", 9), &task("Signed", 1)),
+            Doc::new(card("new", "native-app", "in-progress", 5), &task("New", 5)),
+            Doc::new(card("other", "native-app", "todo", 7), &task("Other", 0)),
         ];
         let results = search(&docs, "worktree");
         let names: Vec<&str> = results.found.iter().map(|found| found.name.as_str()).collect();

@@ -8,8 +8,11 @@ use std::path::{Path, PathBuf};
 use gpui::{AnyWindowHandle, App, AppContext, Entity, Global, SharedString, Window};
 use oyez_core::agents::Lit;
 use oyez_core::protocol::Refusal;
+use oyez_core::say;
 use oyez_core::settings::KnownVault;
+use oyez_core::task::TaskId;
 use oyez_core::vault::Vault;
+use oyez_core::words::Trouble;
 
 use crate::code_model::CodeModel;
 use crate::vault_git::Committer;
@@ -32,6 +35,8 @@ pub struct Open {
     pub notes: Vec<SharedString>,
     /// Tasks landed while its workspace is being made behind the window, handed to it once it is.
     pub arriving: Option<Vec<Entered>>,
+    /// Tasks whose agents come back at launch, waiting for that workspace too.
+    pub resuming: Vec<TaskId>,
 }
 
 /// Every vault the app has open, in the order opened; the vaults this Mac knows, in the
@@ -47,7 +52,7 @@ pub struct Vaults {
     settings: Option<PathBuf>,
     shown: Option<usize>,
     /// What went wrong remembering the vault shown, said in the status bar.
-    trouble: Option<SharedString>,
+    trouble: Option<(Trouble, Option<Then>)>,
 }
 
 impl Global for Vaults {}
@@ -106,7 +111,14 @@ fn opened(root: PathBuf, loaded: std::io::Result<Vault>, cx: &mut App) -> usize 
     }
     let mut notes = Vec::new();
     let vault = loaded.unwrap_or_else(|e| {
-        notes.push(format!("cannot read the vault at {}: {e}", root.display()).into());
+        let name = oyez_core::settings::name_of(&root);
+        notes.push(
+            say!(
+                "The {name} vault could not be read: {}. It shows nothing until it can be.",
+                oyez_core::words::disk(&e)
+            )
+            .into(),
+        );
         Vault::default()
     });
     let done = done_tasks(&vault);
@@ -124,7 +136,17 @@ fn opened(root: PathBuf, loaded: std::io::Result<Vault>, cx: &mut App) -> usize 
     let code = cx.new(|cx| CodeModel::new(machine.work.clone(), machine.clones.clone(), root.clone(), done, cx));
     // Mutable through GPUI, which tells what follows the list (the switcher).
     let vaults = cx.default_global::<Vaults>();
-    vaults.open.push(Open { root, model, git, code, machine, workspace: None, notes, arriving: None });
+    vaults.open.push(Open {
+        root,
+        model,
+        git,
+        code,
+        machine,
+        workspace: None,
+        notes,
+        arriving: None,
+        resuming: Vec::new(),
+    });
     vaults.open.len() - 1
 }
 
@@ -160,7 +182,14 @@ fn arrived_behind(model: &Entity<VaultModel>, entered: &Entered, cx: &mut App) {
         return arriving.push(entered.clone());
     }
     open.arriving = Some(vec![entered.clone()]);
-    let (model, machine) = (model.clone(), open.machine.clone());
+    make_behind(root, handle, cx);
+}
+
+/// Makes the workspace of the vault at `root`, being made (its `arriving` set), behind the window
+/// `handle`, on the place it last had; then hands it what waited: tasks landed, agents to resume.
+fn make_behind(root: PathBuf, handle: AnyWindowHandle, cx: &mut App) {
+    let Some(open) = cx.try_global::<Vaults>().and_then(|vaults| vaults.get(vaults.find(&root)?)) else { return };
+    let (model, machine) = (open.model.clone(), open.machine.clone());
     let reading = cx.background_executor().spawn({
         let root = root.clone();
         async move { oyez_core::windows::load(&root).ok().and_then(|saved| saved.into_iter().next()) }
@@ -173,10 +202,12 @@ fn arrived_behind(model: &Entity<VaultModel>, entered: &Entered, cx: &mut App) {
             let Some(open) = vaults.find(&root).and_then(|at| vaults.get_mut(at)) else { return };
             open.workspace = Some((handle, workspace.clone()));
             let arrived = open.arriving.take().unwrap_or_default();
+            let resuming = std::mem::take(&mut open.resuming);
             workspace.update(cx, |workspace, cx| {
                 for entered in &arrived {
                     workspace.entered(entered, window, cx);
                 }
+                workspace.resume_behind(resuming, window, cx);
             });
         });
         // The window gone meanwhile: what waited goes with it, and the next landing tries again
@@ -186,6 +217,7 @@ fn arrived_behind(model: &Entity<VaultModel>, entered: &Entered, cx: &mut App) {
                 let vaults = cx.global_mut::<Vaults>();
                 if let Some(open) = vaults.find(&root).and_then(|at| vaults.get_mut(at)) {
                     open.arriving = None;
+                    open.resuming.clear();
                 }
             });
         }
@@ -259,8 +291,11 @@ pub fn open_folder(folder: PathBuf, window: &mut Window, cx: &mut App) {
         oyez_core::ops::create_vault(&folder, crate::first_run::FIRST_BOARD).map_err(|e| e.to_string())?;
         let name = oyez_core::settings::name_of(&folder);
         if let Some(settings) = settings {
-            oyez_core::settings::remember(&settings, &folder, Some(&name))
-                .map_err(|e| format!("the vault is there, but this Mac could not remember it: {e}"))?;
+            oyez_core::settings::remember(&settings, &folder, Some(&name)).map_err(|e| {
+                say!(
+                    "The vault is there, but oyez's settings could not be saved ({e}): add it again at the next launch."
+                )
+            })?;
         }
         Ok::<_, String>((folder, name))
     });
@@ -270,7 +305,7 @@ pub fn open_folder(folder: PathBuf, window: &mut Window, cx: &mut App) {
         let _ = handle.update(cx, |_, window, cx| {
             match made {
                 Ok((root, name)) => added(&root, &name, window, cx),
-                Err(why) => say(why, cx),
+                Err(why) => say(Trouble::read(&why), None, cx),
             }
             window.refresh();
         });
@@ -308,7 +343,8 @@ pub fn remove(path: &Path, window: &mut Window, cx: &mut App) {
         let writing = cx.background_executor().spawn(async move { oyez_core::settings::forget(&settings, &forgotten) });
         cx.spawn(async move |cx| {
             if let Err(e) = writing.await {
-                cx.update(|cx| say(format!("this Mac could not forget the vault: {e}"), cx));
+                let said = say!("This vault comes back at the next launch: oyez's settings could not be saved ({e}).");
+                cx.update(|cx| say(Trouble::new(said), None, cx));
             }
         })
         .detach();
@@ -330,7 +366,10 @@ pub fn rename(path: &Path, name: &str, cx: &mut App) {
             cx.background_executor().spawn(async move { oyez_core::settings::rename(&settings, &renamed, &name) });
         cx.spawn(async move |cx| {
             if let Err(e) = writing.await {
-                cx.update(|cx| say(format!("this Mac could not keep the vault's new name: {e}"), cx));
+                let said = say!(
+                    "The vault's new name is not kept for the next launch: oyez's settings could not be saved ({e})."
+                );
+                cx.update(|cx| say(Trouble::new(said), None, cx));
             }
         })
         .detach();
@@ -361,7 +400,8 @@ pub fn reorder(from: usize, slot: usize, cx: &mut App) {
                 if order_of(vaults) == written {
                     put_in_order(vaults, &before);
                 }
-                say(format!("this Mac could not keep the vaults' order: {e}"), cx);
+                let said = say!("The vaults are back in their order: oyez's settings could not be saved ({e}).");
+                say(Trouble::new(said), None, cx);
             });
         }
     })
@@ -405,9 +445,16 @@ pub fn real_of(path: &Path, cx: &App) -> Option<PathBuf> {
     vaults.known_at(path).and_then(|at| vaults.real.get(at)).cloned()
 }
 
-/// Says what went wrong with the vaults (remembering the one shown, showing one in Finder).
-pub fn say(trouble: String, cx: &mut App) {
-    cx.default_global::<Vaults>().trouble = Some(trouble.into());
+/// Where a trouble the whole app says takes you, in blue after it: `open Settings`.
+pub struct Then {
+    pub label: &'static str,
+    pub action: Box<dyn gpui::Action>,
+}
+
+/// Says what needs you of the app as a whole (its vaults, its agents) in the status bar, with
+/// where to go about it.
+pub fn say(trouble: Trouble, then: Option<Then>, cx: &mut App) {
+    cx.default_global::<Vaults>().trouble = Some((trouble, then));
     cx.refresh_windows();
 }
 
@@ -444,9 +491,10 @@ pub fn showing(index: usize, cx: &mut App) {
     crate::notifications::follow(cx);
 }
 
-/// What went wrong remembering the vault shown.
-pub fn trouble(cx: &App) -> Option<SharedString> {
-    cx.try_global::<Vaults>().and_then(|vaults| vaults.trouble.clone())
+/// What needs you of the app as a whole, and where to go about it.
+pub fn trouble(cx: &App) -> Option<(&Trouble, Option<&Then>)> {
+    let (trouble, then) = cx.try_global::<Vaults>()?.trouble.as_ref()?;
+    Some((trouble, then.as_ref()))
 }
 
 /// ⌃⌘1 to ⌃⌘9: the window shows this Mac's `nth` vault, in the switcher's order.
@@ -492,14 +540,10 @@ fn show(index: usize, path: &Path, window: &mut Window, cx: &mut App) {
     if let Some(settings) = vaults.settings.clone() {
         // As settings name it, so it is the vault they know, not a second one by another path.
         let remembered = path.to_path_buf();
-        let writing =
-            cx.background_executor().spawn(async move { oyez_core::settings::remember(&settings, &remembered, None) });
-        cx.spawn(async move |cx| {
-            if let Err(e) = writing.await {
-                cx.update(|cx| say(format!("which vault is shown is not kept for next time: {e}"), cx));
-            }
-        })
-        .detach();
+        // Not kept, the next launch shows the vault it last could: nothing is yours to do.
+        cx.background_executor()
+            .spawn(async move { oyez_core::settings::remember(&settings, &remembered, None) })
+            .detach();
     }
     // Once what asked for it is done (a workspace, Go to's): the window's root is what draws it.
     window.defer(cx, move |window, cx| {
@@ -513,6 +557,11 @@ fn show(index: usize, path: &Path, window: &mut Window, cx: &mut App) {
 /// Opens this Mac's other vaults, each read off the UI thread, so a vault not shown follows its
 /// files, commits, syncs and hears its agents from launch.
 pub fn open_others(cx: &mut App) {
+    // Agents back at launch (Settings › Agents): the shown vault's now, each other's as it opens.
+    let back = crate::prefs::agents(cx).back_at_launch;
+    if back && let Some(root) = cx.try_global::<Vaults>().and_then(Vaults::shown).map(|open| open.root.clone()) {
+        bring_agents_back(root, cx);
+    }
     let others: Vec<PathBuf> = known(cx).iter().map(|vault| vault.path.clone()).collect();
     for path in others {
         let reading = cx.background_executor().spawn(async move {
@@ -523,10 +572,52 @@ pub fn open_others(cx: &mut App) {
         });
         cx.spawn(async move |cx| {
             if let Some((root, loaded)) = reading.await {
-                cx.update(|cx| opened(root, loaded, cx));
+                cx.update(|cx| {
+                    let fresh = cx.try_global::<Vaults>().is_none_or(|vaults| vaults.find(&root).is_none());
+                    opened(root.clone(), loaded, cx);
+                    if back && fresh {
+                        bring_agents_back(root, cx);
+                    }
+                });
             }
         })
         .detach();
+    }
+}
+
+/// Agents back at launch: the vault at `root`'s spaces saved with an agent, read off the UI thread,
+/// started behind the window in its workspace, made behind when it has none.
+fn bring_agents_back(root: PathBuf, cx: &mut App) {
+    let reading = cx.background_executor().spawn({
+        let root = root.clone();
+        async move { oyez_core::space_file::with_agents(&root) }
+    });
+    cx.spawn(async move |cx| {
+        let tasks = reading.await;
+        if !tasks.is_empty() {
+            cx.update(|cx| resume_in(&root, tasks, cx));
+        }
+    })
+    .detach();
+}
+
+/// `tasks`' agents resumed in the vault at `root`'s workspace, or once it is made behind.
+fn resume_in(root: &Path, tasks: Vec<TaskId>, cx: &mut App) {
+    let Some(vaults) = cx.try_global::<Vaults>() else { return };
+    let Some(at) = vaults.find(root) else { return };
+    if let Some((handle, workspace)) = vaults.get(at).and_then(|open| open.workspace.clone()) {
+        let _ = handle.update(cx, |_, window, cx| workspace.update(cx, |w, cx| w.resume_behind(tasks, window, cx)));
+        return;
+    }
+    let Some(handle) = vaults.all().iter().find_map(|open| open.workspace.as_ref().map(|(handle, _)| *handle)) else {
+        return;
+    };
+    let Some(open) = cx.global_mut::<Vaults>().get_mut(at) else { return };
+    open.resuming.extend(tasks);
+    // Being made already (a task landed): it takes these too.
+    if open.arriving.is_none() {
+        open.arriving = Some(Vec::new());
+        make_behind(root.to_path_buf(), handle, cx);
     }
 }
 
@@ -607,13 +698,14 @@ pub fn next_after(count: usize, removed: usize) -> Option<usize> {
 /// from before several vaults), the one open, else it cannot be told.
 pub fn route(open: &[PathBuf], named: Option<&Path>) -> Result<usize, Refusal> {
     match (named, open) {
-        (Some(named), _) => open
-            .iter()
-            .position(|root| root == named)
-            .ok_or_else(|| Refusal::failed(format!("the vault at {} is not open in this oyez", named.display()))),
+        (Some(named), _) => open.iter().position(|root| root == named).ok_or_else(|| {
+            Refusal::failed(oyez_core::say!("the vault at {} is not open in this oyez", named.display()))
+        }),
         (None, [_]) => Ok(0),
-        (None, []) => Err(Refusal::failed("oyez has no vault open")),
-        (None, _) => Err(Refusal::failed("this oyez names no vault, and several are open: update oyez")),
+        (None, []) => Err(Refusal::failed(oyez_core::say!("oyez has no vault open"))),
+        (None, _) => {
+            Err(Refusal::failed(oyez_core::say!("this oyez names no vault, and several are open: update oyez")))
+        }
     }
 }
 
@@ -727,12 +819,12 @@ mod tests {
         let known = |name: &str, path: &str| KnownVault { name: name.into(), path: path.into() };
         let known = [
             known("personal", "/Users/me/oyez"),
-            known("whimsical", "/Users/me/Work/whimsical-vault"),
+            known("team", "/Users/me/Work/team-vault"),
             known("oss", "/Users/me/Code/oss-vault"),
         ];
         let live = |path: &Path| match path.to_str() {
             Some("/Users/me/oyez") => Some(Live { working: 3, waiting: 4 }),
-            Some("/Users/me/Work/whimsical-vault") => Some(Live { working: 0, waiting: 1 }),
+            Some("/Users/me/Work/team-vault") => Some(Live { working: 0, waiting: 1 }),
             _ => None,
         };
         let rows = menu_rows(&known, &live, Some(Path::new("/Users/me/oyez")));
@@ -742,7 +834,7 @@ mod tests {
             shown,
             [
                 ("personal", 7, None, true),
-                ("whimsical", 1, Some("\u{2303}\u{2318}2"), false),
+                ("team", 1, Some("\u{2303}\u{2318}2"), false),
                 ("oss", 0, Some("\u{2303}\u{2318}3"), false),
             ],
             "`oyez-vault-menu`: its name, a dot an agent, its key; the current one checked"
@@ -764,8 +856,8 @@ mod tests {
 
     #[test]
     fn a_request_goes_to_the_vault_it_names_or_the_only_one() {
-        let open = [PathBuf::from("/a/personal"), PathBuf::from("/b/whimsical")];
-        assert_eq!(route(&open, Some(Path::new("/b/whimsical"))), Ok(1));
+        let open = [PathBuf::from("/a/personal"), PathBuf::from("/b/team")];
+        assert_eq!(route(&open, Some(Path::new("/b/team"))), Ok(1));
         assert_eq!(route(&open, Some(Path::new("/a/personal/"))), Ok(0), "a trailing slash is the same folder");
         let unknown = route(&open, Some(Path::new("/c/oss"))).unwrap_err();
         assert!(unknown.message.contains("/c/oss"), "{}", unknown.message);

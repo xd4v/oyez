@@ -10,6 +10,28 @@ use oyez_core::task::TaskId;
 use oyez_core::task_folder::{
     self, Clones, check_work_root, clone_into, clone_url, link, load_clones, plan, prepare, save_clones, work_root,
 };
+use oyez_core::words::Trouble;
+
+fn no_trouble() -> Vec<Trouble> {
+    Vec::new()
+}
+
+/// A task's plan for `org/api`, cloned at `api`.
+fn api_plan(work: &Path, api: &Path) -> task_folder::Plan {
+    let clones = Clones::from([("github.com/org/api".to_string(), api.to_path_buf())]);
+    plan(work, "core", &task(), &["github.com/org/api"], &clones)
+}
+
+/// A machine whose work and clones are in `dir`, its home `found_in`.
+fn machine(dir: &Path, found_in: Option<PathBuf>) -> oyez_core::machine::Machine {
+    oyez_core::machine::Machine {
+        work: dir.join("work"),
+        clones: dir.join("repos.json"),
+        hooks_shell: vec!["/bin/sh".into(), "-c".into()],
+        hook_defaults: dir.join("hooks.yml"),
+        found_in,
+    }
+}
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -68,7 +90,7 @@ fn one_repo_gets_a_worktree_on_the_task_branch_and_the_clone_is_untouched() {
     let clones = Clones::from([("github.com/org/api".to_string(), api.clone())]);
     let plan = plan(&work, "core", &task(), &["github.com/org/api"], &clones);
     let prepared = prepare(&work, &plan);
-    assert_eq!(prepared.errors, Vec::<String>::new());
+    assert_eq!(prepared.troubles, no_trouble());
     let worktree = plan.dir.join("api");
     assert_eq!(prepared.added, std::slice::from_ref(&worktree));
     assert_eq!(plan.open_in, worktree);
@@ -88,7 +110,7 @@ fn a_task_made_again_after_its_folder_went_to_the_trash_gets_its_worktree_back()
     let work = dir.0.join("work");
     let clones = Clones::from([("github.com/org/api".to_string(), api.clone())]);
     let plan = plan(&work, "core", &task(), &["github.com/org/api"], &clones);
-    assert_eq!(prepare(&work, &plan).errors, Vec::<String>::new());
+    assert_eq!(prepare(&work, &plan).troubles, no_trouble());
     let worktree = plan.dir.join("api");
     std::fs::write(worktree.join("done"), "work\n").unwrap();
     git(&worktree, &["add", "done"]);
@@ -96,7 +118,7 @@ fn a_task_made_again_after_its_folder_went_to_the_trash_gets_its_worktree_back()
     // Deleted: its folder to the Trash, its branch kept in the clone.
     std::fs::rename(&plan.dir, dir.0.join("trashed")).unwrap();
     let again = prepare(&work, &plan);
-    assert_eq!(again.errors, Vec::<String>::new(), "git forgets the copy whose folder is gone");
+    assert_eq!(again.troubles, no_trouble(), "git forgets the copy whose folder is gone");
     assert_eq!(again.added, std::slice::from_ref(&worktree));
     assert!(worktree.join("done").exists(), "on its branch, its work there");
 }
@@ -194,7 +216,7 @@ fn deleting_a_task_deletes_its_branch_once_its_folder_has_gone() {
     let work = dir.0.join("work");
     let clones = Clones::from([("github.com/org/api".to_string(), api.clone())]);
     let plan = plan(&work, "core", &task(), &["github.com/org/api"], &clones);
-    assert_eq!(prepare(&work, &plan).errors, Vec::<String>::new());
+    assert_eq!(prepare(&work, &plan).troubles, no_trouble());
     let vault = dir.0.join("vault");
     let facts = oyez_core::delete::facts(&vault, &work, "core", &task());
     let common = std::fs::canonicalize(api.join(".git")).unwrap();
@@ -221,7 +243,7 @@ fn several_repos_get_one_worktree_each() {
     ]);
     let plan = plan(&work, "core", &task(), &["github.com/org/api", "github.com/org/web"], &clones);
     let prepared = prepare(&work, &plan);
-    assert_eq!(prepared.errors, Vec::<String>::new());
+    assert_eq!(prepared.troubles, no_trouble());
     assert_eq!(prepared.added.len(), 2);
     assert_eq!(plan.open_in, plan.dir, "several repos: the task folder");
     for name in ["api", "web"] {
@@ -250,37 +272,144 @@ fn a_branch_already_there_is_checked_out_as_it_is() {
         &["github.com/org/api"],
         &Clones::from([("github.com/org/api".to_string(), api.clone())]),
     );
-    assert_eq!(prepare(&work, &plan).errors, Vec::<String>::new());
+    assert_eq!(prepare(&work, &plan).troubles, no_trouble());
     assert_eq!(git(&plan.dir.join("api"), &["rev-parse", "HEAD"]), tip, "its own commits, not main's");
     assert_eq!(state(&api), before);
 }
 
 #[test]
-fn something_else_in_a_worktree_s_place_is_said_and_left_alone() {
+fn something_else_in_a_copy_s_place_is_said_and_left_alone() {
     let dir = TempDir::new();
     let api = clone(&dir.0, "api", "github.com/org/api");
     let work = dir.0.join("work");
-    let plan = plan(
-        &work,
-        "core",
-        &task(),
-        &["github.com/org/api"],
-        &Clones::from([("github.com/org/api".to_string(), api.clone())]),
-    );
+    let plan = api_plan(&work, &api);
     std::fs::create_dir_all(plan.dir.join("api")).unwrap();
-    std::fs::write(plan.dir.join("api/mine.txt"), "not a worktree\n").unwrap();
+    std::fs::write(plan.dir.join("api/mine.txt"), "not a copy\n").unwrap();
     let prepared = prepare(&work, &plan);
     assert!(prepared.added.is_empty());
-    assert_eq!(prepared.errors.len(), 1, "{:?}", prepared.errors);
-    assert_eq!(std::fs::read_to_string(plan.dir.join("api/mine.txt")).unwrap(), "not a worktree\n");
+    let said = Trouble::new(
+        "The api folder in this task is not a copy of org/api, so oyez left it alone. Move it away, then try again.",
+    )
+    .at(plan.dir.join("api"));
+    assert_eq!(prepared.troubles, [said]);
+    assert_eq!(std::fs::read_to_string(plan.dir.join("api/mine.txt")).unwrap(), "not a copy\n");
+}
+
+#[test]
+fn a_copy_of_another_repo_in_its_place_is_said_and_left_alone() {
+    let dir = TempDir::new();
+    let api = clone(&dir.0, "api", "github.com/org/api");
+    let web = clone(&dir.0, "web", "github.com/org/web");
+    let work = dir.0.join("work");
+    let plan = api_plan(&work, &api);
+    std::fs::create_dir_all(&plan.dir).unwrap();
+    git(&web, &["worktree", "add", "-q", plan.dir.join("api").to_str().unwrap()]);
+    let link = std::fs::read_to_string(plan.dir.join("api/.git")).unwrap();
+    let prepared = prepare(&work, &plan);
+    assert_eq!(prepared.troubles.len(), 1, "{:?}", prepared.troubles);
+    assert!(prepared.troubles[0].words.starts_with("The api folder in this task is not a copy of org/api"));
+    // Tried as a copy whose clone moved, and left as web's: never told it is api's.
+    assert_eq!(std::fs::read_to_string(plan.dir.join("api/.git")).unwrap(), link, "its link to web as it was");
+    assert_eq!(git(&web, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 2, "web knows it still");
+}
+
+#[test]
+fn a_copy_put_on_another_branch_is_the_task_s_copy_still() {
+    let dir = TempDir::new();
+    let api = clone(&dir.0, "api", "github.com/org/api");
+    let work = dir.0.join("work");
+    let plan = api_plan(&work, &api);
+    assert_eq!(prepare(&work, &plan).troubles, no_trouble());
+    // Its agent took it to another branch, on purpose: nothing to say.
+    git(&plan.dir.join("api"), &["checkout", "-q", "-b", "task/process-map-publish"]);
+    assert_eq!(prepare(&work, &plan), task_folder::Prepared::default());
+    assert_eq!(git(&plan.dir.join("api"), &["rev-parse", "--abbrev-ref", "HEAD"]), "task/process-map-publish");
+}
+
+#[test]
+fn an_empty_folder_in_a_copy_s_place_becomes_the_copy() {
+    let dir = TempDir::new();
+    let api = clone(&dir.0, "api", "github.com/org/api");
+    let work = dir.0.join("work");
+    let plan = api_plan(&work, &api);
+    std::fs::create_dir_all(plan.dir.join("api")).unwrap();
+    let prepared = prepare(&work, &plan);
+    assert_eq!(prepared.troubles, no_trouble());
+    assert_eq!(prepared.added, [plan.dir.join("api")]);
+    assert_eq!(git(&plan.dir.join("api"), &["rev-parse", "--abbrev-ref", "HEAD"]), "task/fix-auth");
+}
+
+#[test]
+fn a_copy_whose_clone_moved_is_found_again() {
+    let dir = TempDir::new();
+    let api = clone(&dir.0, "api", "github.com/org/api");
+    let work = dir.0.join("work");
+    assert_eq!(prepare(&work, &api_plan(&work, &api)).troubles, no_trouble());
+    // The clone moved (Finder, mv), and this Mac told where it is now.
+    let moved = dir.0.join("code/api");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&api, &moved).unwrap();
+    let plan = api_plan(&work, &moved);
+    let prepared = prepare(&work, &plan);
+    assert_eq!(prepared, task_folder::Prepared::default(), "its copy, as it was");
+    assert_eq!(git(&plan.dir.join("api"), &["rev-parse", "--abbrev-ref", "HEAD"]), "task/fix-auth", "git follows it");
+}
+
+#[test]
+fn a_clone_this_mac_lost_is_a_repo_to_link_again_not_a_failure() {
+    let dir = TempDir::new();
+    let api = clone(&dir.0, "api", "github.com/org/api");
+    let vault = dir.0.join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    let machine = machine(&dir.0, None);
+    save_clones(&machine.clones, &Clones::from([("github.com/org/api".to_string(), api.clone())])).unwrap();
+    std::fs::remove_dir_all(&api).unwrap();
+    let repos = ["github.com/org/api".to_string()];
+    let (_, folder, _) = task_folder::make(&vault, &machine, "core", &task(), &repos);
+    assert_eq!(folder.troubles, no_trouble());
+    assert_eq!(folder.missing, ["github.com/org/api"], "link it or clone it, as any repo not on this Mac");
+}
+
+#[test]
+fn a_branch_checked_out_elsewhere_says_where() {
+    let dir = TempDir::new();
+    let api = clone(&dir.0, "api", "github.com/org/api");
+    git(&api, &["checkout", "-q", "-b", "task/fix-auth"]);
+    let work = dir.0.join("work");
+    let plan = api_plan(&work, &api);
+    let prepared = prepare(&work, &plan);
+    let said = Trouble::new(
+        "This task has no copy of org/api: its branch, task/fix-auth, is checked out in the api folder. \
+         Switch that folder to another branch, then try again.",
+    )
+    .at(api.canonicalize().unwrap());
+    assert_eq!(prepared.troubles, [said]);
+}
+
+#[test]
+fn a_clone_of_the_repo_already_where_it_would_go_is_taken_as_it_is() {
+    let dir = TempDir::new();
+    let origin = clone(&dir.0, "origin-api", "github.com/org/api");
+    let parent = dir.0.join("code");
+    std::fs::create_dir_all(&parent).unwrap();
+    let first = clone_into(&origin.to_string_lossy(), &parent).unwrap();
+    assert_eq!(clone_into(&origin.to_string_lossy(), &parent), Ok(first), "the clone there is the clone");
+    let plain = dir.0.join("other/origin-api");
+    std::fs::create_dir_all(&plain).unwrap();
+    let said = clone_into(&origin.to_string_lossy(), plain.parent().unwrap()).unwrap_err();
+    assert_eq!(
+        said,
+        "There is already a folder named origin-api there, and it is not this repo. Choose another place."
+    );
 }
 
 #[test]
 fn a_work_folder_inside_another_repository_is_refused() {
     let dir = TempDir::new();
     let code = clone(&dir.0, "oyez", "github.com/me/oyez");
-    let error = check_work_root(&code.join("work"), &dir.0.join("vault")).unwrap_err();
-    assert!(error.contains(&code.canonicalize().unwrap().display().to_string()), "{error}");
+    let said = check_work_root(&code.join("work"), &dir.0.join("vault")).unwrap_err();
+    assert_eq!(said.folder, Some(code.canonicalize().unwrap()), "the repository, ⌘-click away");
+    assert!(said.words.starts_with("Task folders would go inside the oyez repository"), "{}", said.words);
     let vault = dir.0.join("vault");
     std::fs::create_dir_all(&vault).unwrap();
     git(&vault, &["init", "-q"]);
@@ -312,8 +441,8 @@ fn a_folder_is_linked_only_if_it_is_that_repo() {
     let dir = TempDir::new();
     let api = clone(&dir.0, "api", "git@github.com:org/api.git");
     let path = dir.0.join("repos.json");
-    let error = link(&path, "github.com/org/web", &api).unwrap_err();
-    assert!(error.contains("github.com/org/api"), "says what it is instead: {error}");
+    let said = link(&path, "github.com/org/web", &api).unwrap_err();
+    assert_eq!(said, "The api folder is a clone of org/api, not org/web. Choose a clone of org/web.");
     assert_eq!(load_clones(&path).unwrap(), Clones::new(), "nothing remembered");
     link(&path, "github.com/org/api", &api).unwrap();
     assert_eq!(load_clones(&path).unwrap()["github.com/org/api"], api);
@@ -329,7 +458,6 @@ fn a_repo_is_cloned_into_the_folder_chosen() {
     let cloned = clone_into(&origin.to_string_lossy(), &parent).unwrap();
     assert_eq!(cloned, parent.join("origin-api"));
     assert_eq!(std::fs::read_to_string(cloned.join("README")).unwrap(), "origin-api\n");
-    assert!(clone_into(&origin.to_string_lossy(), &parent).is_err(), "never over a folder already there");
 }
 
 #[test]
@@ -357,7 +485,7 @@ fn a_new_branch_starts_at_the_default_branch_not_at_what_the_clone_has_checked_o
         &["github.com/org/api"],
         &Clones::from([("github.com/org/api".to_string(), api.clone())]),
     );
-    assert_eq!(prepare(&work, &plan).errors, Vec::<String>::new());
+    assert_eq!(prepare(&work, &plan).troubles, no_trouble());
     assert_eq!(git(&plan.dir.join("api"), &["rev-parse", "HEAD"]), main, "from main, not from my-feature");
     assert_eq!(state(&api), before, "still on my-feature, as it was");
 }
@@ -382,7 +510,7 @@ fn the_remote_s_default_branch_comes_first() {
         &["github.com/org/api"],
         &Clones::from([("github.com/org/api".to_string(), api.clone())]),
     );
-    assert_eq!(prepare(&work, &plan).errors, Vec::<String>::new());
+    assert_eq!(prepare(&work, &plan).troubles, no_trouble());
     assert_eq!(git(&plan.dir.join("api"), &["rev-parse", "HEAD"]), trunk, "origin/HEAD says trunk");
 }
 
@@ -419,7 +547,7 @@ fn a_board_renamed_takes_its_tasks_copies_along_and_git_follows_them() {
     let work = dir.0.join("work");
     let clones = Clones::from([("github.com/org/api".to_string(), api.clone())]);
     let plan = plan(&work, "core", &task(), &["github.com/org/api"], &clones);
-    assert_eq!(prepare(&work, &plan).errors, Vec::<String>::new());
+    assert_eq!(prepare(&work, &plan).troubles, no_trouble());
     task_folder::move_board(&work, "core", "engine").unwrap();
     let moved = work.join("engine").join(task().as_str()).join("api");
     assert!(!work.join("core").exists() && moved.is_dir());
@@ -429,12 +557,20 @@ fn a_board_renamed_takes_its_tasks_copies_along_and_git_follows_them() {
     assert!(listed.contains(moved.to_str().unwrap()), "the clone knows where it went: {listed}");
     // Opening the task again, under its new board, finds its copy: nothing to make.
     let again = task_folder::plan(&work, "engine", &task(), &["github.com/org/api"], &clones);
-    assert_eq!(prepare(&work, &again).errors, Vec::<String>::new());
-    // No copies: nothing to move; a folder already there: left alone, and said.
+    assert_eq!(prepare(&work, &again).troubles, no_trouble());
+    // No copies: nothing to move. A folder of the new name there already (an older board's) takes
+    // them one by one; one of a name it holds stays where it was, said.
     task_folder::move_board(&work, "nothing", "else").unwrap();
-    std::fs::create_dir_all(work.join("taken")).unwrap();
-    assert!(task_folder::move_board(&work, "engine", "taken").is_err());
-    assert!(work.join("engine").is_dir());
+    std::fs::create_dir_all(work.join("taken/other-task")).unwrap();
+    task_folder::move_board(&work, "engine", "taken").unwrap();
+    assert!(!work.join("engine").exists(), "nothing left behind");
+    let taken = work.join("taken").join(task().as_str()).join("api");
+    assert_eq!(git(&taken, &["rev-parse", "--abbrev-ref", "HEAD"]), "task/fix-auth", "a copy git still knows");
+    assert!(work.join("taken/other-task").is_dir(), "what was there stays");
+    std::fs::create_dir_all(work.join("busy").join(task().as_str())).unwrap();
+    let said = task_folder::move_board(&work, "taken", "busy").unwrap_err();
+    assert!(said.starts_with("The folder of fix-auth stayed under taken"), "{said}");
+    assert!(taken.is_dir(), "left where it was");
 }
 
 #[test]
@@ -444,7 +580,7 @@ fn a_task_moved_to_another_board_takes_its_copies_and_leaves_a_way_to_them() {
     let work = dir.0.join("work");
     let clones = Clones::from([("github.com/org/api".to_string(), api.clone())]);
     let plan = plan(&work, "core", &task(), &["github.com/org/api"], &clones);
-    assert_eq!(prepare(&work, &plan).errors, Vec::<String>::new());
+    assert_eq!(prepare(&work, &plan).troubles, no_trouble());
     std::fs::write(plan.dir.join("api/notes.txt"), "not committed\n").unwrap();
 
     assert_eq!(task_folder::move_task(&work, "core", "web", &task()), Ok(true));
@@ -490,14 +626,14 @@ fn a_task_whose_file_moved_by_hand_finds_its_copies_on_its_new_board() {
     save_clones(&machine.clones, &Clones::from([("github.com/org/api".to_string(), api.clone())])).unwrap();
     let repos = ["github.com/org/api".to_string()];
     let (_, made, _) = task_folder::make(&vault, &machine, "core", &task(), &repos);
-    assert_eq!(made.errors, Vec::<String>::new());
+    assert_eq!(made.troubles, no_trouble());
     // Another task of the same name elsewhere, on no branch of this one's: not taken.
     let other = machine.work.join("ideas/fix-auth");
     std::fs::create_dir_all(&other).unwrap();
 
     // Its file moved to `web` (Finder, an editor) while oyez was not there to follow it.
     let (plan, folder, open_in) = task_folder::make(&vault, &machine, "web", &task(), &repos);
-    assert_eq!(folder.errors, Vec::<String>::new(), "its branch is checked out in its own copy, moved");
+    assert_eq!(folder.troubles, no_trouble(), "its branch is checked out in its own copy, moved");
     assert!(folder.added.is_empty(), "nothing made: its copy came with it");
     assert_eq!(open_in, machine.work.join("web/fix-auth/api"));
     assert_eq!(git(&plan.worktrees[0].path, &["rev-parse", "--abbrev-ref", "HEAD"]), "task/fix-auth");

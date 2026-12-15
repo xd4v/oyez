@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use crate::json::Json;
+use crate::pane_handles;
 use crate::space::{Axis, Layout, Node, PaneId, Preset, Split, SplitId, Tabs};
 use crate::state::{self, STATE_DIR, StateFileError};
 use crate::task::TaskId;
@@ -52,6 +53,11 @@ pub struct SavedSpace {
 }
 
 impl SavedSpace {
+    /// Whether one of its panes holds an agent, to resume.
+    pub fn has_agent(&self) -> bool {
+        self.layout.tabs().iter().any(|pane| self.panes.get(pane).is_some_and(|saved| saved.agent.is_some()))
+    }
+
     /// Its panes' folders and files under `from` put under `to`: whether any was.
     pub fn folder_moved(&mut self, from: &Path, to: &Path) -> bool {
         let mut moved = false;
@@ -66,12 +72,16 @@ impl SavedSpace {
     }
 
     pub fn to_json(&self) -> Json {
-        let ids: BTreeSet<PaneId> = self.panes.keys().chain(self.layout.names().keys()).copied().collect();
+        let ids: BTreeSet<PaneId> =
+            self.panes.keys().chain(self.layout.names().keys()).chain(self.layout.handles().keys()).copied().collect();
         let panes = ids.into_iter().map(|pane| {
             let saved = self.panes.get(&pane).cloned().unwrap_or_default();
             let mut fields = vec![("id".to_string(), Json::Int(pane.0 as i64))];
             if let Some(name) = self.layout.name(pane) {
                 fields.push(("name".into(), Json::str(name)));
+            }
+            if let Some(handle) = self.layout.handle(pane) {
+                fields.push(("handle".into(), Json::str(handle)));
             }
             if let Some(cwd) = &saved.cwd {
                 fields.push(("cwd".into(), Json::str(cwd.to_string_lossy())));
@@ -116,20 +126,26 @@ impl SavedSpace {
     }
 
     pub fn from_json(json: &Json) -> Result<SavedSpace, StateFileError> {
-        let invalid = |why: &str| StateFileError::Invalid(format!("not a saved space: {why}"));
-        let schema = json.get("schema").and_then(Json::as_i64).ok_or_else(|| invalid("no schema version"))?;
+        let invalid = |why: &str| StateFileError::Invalid(say!("not a saved space: {why}"));
+        let schema = json.get("schema").and_then(Json::as_i64).ok_or_else(|| invalid(&say!("no schema version")))?;
         if schema > SCHEMA {
             return Err(StateFileError::Newer(schema));
         }
-        let root = node(json.get("root").ok_or_else(|| invalid("no panes"))?).map_err(|why| invalid(&why))?;
-        let focused = PaneId(json.get("focused").and_then(Json::as_i64).ok_or_else(|| invalid("no focus"))? as u64);
+        let root = node(json.get("root").ok_or_else(|| invalid(&say!("no panes")))?).map_err(|why| invalid(&why))?;
+        let focused =
+            PaneId(json.get("focused").and_then(Json::as_i64).ok_or_else(|| invalid(&say!("no focus")))? as u64);
         let mut names = BTreeMap::new();
+        let mut handles = Vec::new();
         let mut panes = BTreeMap::new();
         for entry in json.get("panes").and_then(Json::as_array).unwrap_or_default() {
             let id =
-                PaneId(entry.get("id").and_then(Json::as_i64).ok_or_else(|| invalid("a pane without an id"))? as u64);
+                PaneId(entry.get("id").and_then(Json::as_i64).ok_or_else(|| invalid(&say!("a pane without an id")))?
+                    as u64);
             if let Some(name) = entry.get("name").and_then(Json::as_str) {
                 names.insert(id, name.to_string());
+            }
+            if let Some(handle) = entry.get("handle").and_then(Json::as_str).filter(|h| pane_handles::is_handle(h)) {
+                handles.push((id, handle.to_string()));
             }
             // One saved before its hook said how to resume it (a session, no command) resumes
             // nothing: its pane comes back a shell.
@@ -155,7 +171,12 @@ impl SavedSpace {
                 panes.insert(id, SavedPane { cwd, agent, task_file, file, diff, preview, first });
             }
         }
-        let layout = Layout::restore(root, focused, names).map_err(|why| invalid(&why))?;
+        let mut layout = Layout::restore(root, focused, names).map_err(|why| invalid(&why))?;
+        // One another tab has already, or of a tab not there: given a new one as its pane opens.
+        let tabs = layout.tabs();
+        for (pane, handle) in handles.into_iter().filter(|(pane, _)| tabs.contains(pane)) {
+            layout.set_handle(pane, &handle);
+        }
         panes.retain(|pane, _| layout.tabs().contains(pane));
         let arrange = json.get("arrange").and_then(Json::as_str).and_then(Preset::parse);
         Ok(SavedSpace { layout, panes, arrange })
@@ -193,20 +214,20 @@ fn node(json: &Json) -> Result<Node, String> {
     if let Some(tabs) = json.get("tabs").and_then(Json::as_array) {
         let tabs: Option<Vec<PaneId>> =
             tabs.iter().map(|tab| tab.as_i64().filter(|id| *id >= 0).map(|id| PaneId(id as u64))).collect();
-        let shown = id("shown").map(PaneId).ok_or("a pane that shows none of its tabs")?;
-        return Tabs::new(tabs.ok_or("a tab that is not an id")?, shown)
+        let shown = id("shown").map(PaneId).ok_or_else(|| say!("a pane that shows none of its tabs"))?;
+        return Tabs::new(tabs.ok_or_else(|| say!("a tab that is not an id"))?, shown)
             .map(Node::Pane)
-            .ok_or_else(|| "a pane that shows a tab it does not hold".into());
+            .ok_or_else(|| say!("a pane that shows a tab it does not hold"));
     }
-    let split = id("split").ok_or("a node that is neither a pane nor a split")?;
+    let split = id("split").ok_or_else(|| say!("a node that is neither a pane nor a split"))?;
     let axis = match json.get("axis").and_then(Json::as_str) {
         Some("row") => Axis::Row,
         Some("column") => Axis::Column,
-        _ => return Err("a split without an axis".into()),
+        _ => return Err(say!("a split without an axis")),
     };
-    let ratio = json.get("ratio").and_then(Json::as_f64).ok_or("a split without a ratio")? as f32;
-    let first = node(json.get("first").ok_or("a split without its first side")?)?;
-    let second = node(json.get("second").ok_or("a split without its second side")?)?;
+    let ratio = json.get("ratio").and_then(Json::as_f64).ok_or_else(|| say!("a split without a ratio"))? as f32;
+    let first = node(json.get("first").ok_or_else(|| say!("a split without its first side"))?)?;
+    let second = node(json.get("second").ok_or_else(|| say!("a split without its second side"))?)?;
     Ok(Node::Split(Split { id: SplitId(split), axis, ratio, first: Box::new(first), second: Box::new(second) }))
 }
 
@@ -243,7 +264,8 @@ pub fn save(vault: &Path, task: &TaskId, space: &SavedSpace) -> Result<(), State
 /// would be whoever committed it's.
 pub fn load_to_reopen(vault: &Path, task: &TaskId, fallback: &Path) -> Result<SavedSpace, StateFileError> {
     state::not_in_git(vault)?;
-    let mut space = load(vault, task)?.unwrap_or_else(fresh);
+    // Garbled: fresh, and saved over as it changes. A newer oyez's: an error, never saved over.
+    let mut space = crate::state::fresh_if_garbled(load(vault, task))?.unwrap_or_else(fresh);
     for pane in space.layout.tabs() {
         let saved = space.panes.entry(pane).or_default();
         // The task file, the file reader and the diff show no folder.
@@ -276,6 +298,22 @@ pub fn folder_moved(vault: &Path, task: &TaskId, from: &Path, to: &Path) -> Resu
     Ok(())
 }
 
+/// The tasks whose saved space has an agent in one of its panes, to bring back at launch; a file
+/// that is not a task's or cannot be read is left. Disk: off the UI thread.
+pub fn with_agents(vault: &Path) -> Vec<TaskId> {
+    let Ok(entries) = fs::read_dir(vault.join(STATE_DIR).join("spaces")) else { return Vec::new() };
+    let mut tasks: Vec<TaskId> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let task = TaskId::parse(name.to_str()?.strip_suffix(".json")?).ok()?;
+            load(vault, &task).ok().flatten().filter(SavedSpace::has_agent).map(|_| task)
+        })
+        .collect();
+    tasks.sort();
+    tasks
+}
+
 /// A task's space the first time it opens: a shell, and the task file beside it.
 pub fn fresh() -> SavedSpace {
     let mut layout = Layout::default();
@@ -304,6 +342,8 @@ mod tests {
             layout.set_ratio(id, 0.3);
         }
         layout.rename(right, "server");
+        layout.set_handle(right, "tamo");
+        layout.set_handle(below, "rizu");
         layout.focus(right);
         let mut panes = BTreeMap::new();
         panes.insert(
@@ -362,6 +402,18 @@ mod tests {
         assert_eq!((read.layout.focused(), read.panes[&PaneId(2)].cwd.as_deref()), (PaneId(2), Some(Path::new("/w"))));
         let lost = r#"{"schema":2,"focused":0,"root":{"tabs":[0,1],"shown":5},"panes":[]}"#;
         assert!(matches!(SavedSpace::from_json(&Json::parse(lost).unwrap()), Err(StateFileError::Invalid(_))));
+    }
+
+    #[test]
+    fn a_handle_that_is_none_or_is_another_tab_s_reads_as_not_given() {
+        let text = r#"{"schema":2,"focused":0,"root":{"tabs":[0,1,2],"shown":0},"panes":[{"id":0,"handle":"tamo"},{"id":1,"handle":"tamo"},{"id":2,"handle":"Bake!"}]}"#;
+        let read = SavedSpace::from_json(&Json::parse(text).unwrap()).unwrap();
+        assert_eq!(read.layout.handle(PaneId(0)), Some("tamo"));
+        assert_eq!(
+            (read.layout.handle(PaneId(1)), read.layout.handle(PaneId(2))),
+            (None, None),
+            "given one as they open"
+        );
     }
 
     #[test]

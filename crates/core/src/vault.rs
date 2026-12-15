@@ -220,13 +220,14 @@ fn parse(path: &Path, contents: &str) -> Parsed {
     match kind(path) {
         Kind::Config(board) => Parsed::Config {
             board: board.to_string(),
-            config: BoardConfig::from_raw(contents).map_err(|e| format!("{e}; the board uses the default columns")),
+            config: BoardConfig::from_raw(contents).map_err(|e| say!("{e}; the board uses the default columns")),
         },
         Kind::Task(board, stem) => {
             let task = TaskId::parse(stem)
                 .map_err(|_| {
-                    "a task's file name is its id: lowercase letters, digits and single hyphens, like `fix-auth.md`"
-                        .to_string()
+                    say!(
+                        "a task's file name is its id: lowercase letters, digits and single hyphens, like `fix-auth.md`"
+                    )
                 })
                 .map(|id| TaskSummary::new(id, &Task::from_raw(contents)));
             Parsed::Task { board: board.to_string(), path: path.to_path_buf(), stem: stem.to_string(), task }
@@ -282,12 +283,13 @@ fn unreadable(path: &Path, error: &io::Error) -> Parsed {
 /// Why `path` (a file or a board's folder) could not be read, as the status bar says it, and
 /// whether to read it again soon: when the system ran short of open files, which passes.
 fn unread_reason(path: &Path, error: &io::Error) -> (String, bool) {
-    let what = match kind(path) {
-        Kind::Board(_) => "this board's folder",
-        _ if path == Path::new(BOARDS) => "the boards folder",
-        _ => "this file",
+    let why = crate::words::unread(error);
+    let said = match kind(path) {
+        Kind::Board(_) => say!("its folder could not be read ({why}): its tasks are as last read"),
+        _ if path == Path::new(BOARDS) => say!("it could not be read ({why}): the boards are as last read"),
+        _ => say!("it could not be read ({why}): its card is as last read"),
     };
-    (format!("cannot read {what}: {error}"), ran_short(error))
+    (said, ran_short(error))
 }
 
 /// `EMFILE` and `ENFILE`, the same numbers on macOS and Linux: too many files open, in this
@@ -705,25 +707,25 @@ impl Vault {
         for board in self.boards.values() {
             let columns = &board.config.columns;
             for (line, why) in board.config.bad_hooks.iter().chain(&board.config.bad_layouts) {
-                add(config_path(&board.name), format!("line {line}: {why}"));
+                add(config_path(&board.name), say!("line {line}: {why}"));
             }
             let laid = board.config.layouts.iter().flatten().map(|(column, _)| column);
             for column in laid.filter(|column| !columns.contains(column)) {
                 add(
                     config_path(&board.name),
-                    format!("a layout for `{column}` is never used: `{column}` is not a column of this board"),
+                    say!("a layout for `{column}` is never used: `{column}` is not a column of this board"),
                 );
             }
             for (key, line) in &board.config.unknown_hooks {
                 add(
                     config_path(&board.name),
-                    format!("line {line}: `{key}` is not a hook oyez runs (it knows `on_status`)"),
+                    say!("line {line}: `{key}` is not a hook oyez runs (it knows `on_status`)"),
                 );
             }
             for (status, _) in board.config.on_status.iter().filter(|(s, _)| !columns.contains(s)) {
                 add(
                     config_path(&board.name),
-                    format!("hooks for `{status}` never run: `{status}` is not a column of this board"),
+                    say!("hooks for `{status}` never run: `{status}` is not a column of this board"),
                 );
             }
         }
@@ -827,9 +829,9 @@ mod tests {
         let drag = task("Drag cards", "in-progress");
         let landing = task("Landing page", "todo");
         Vault::from_raw([
-            ("boards/monom-core/board.yml", "columns: [todo, in-progress, done]\n"),
-            ("boards/monom-core/undo-task-moves.md", undo.as_str()),
-            ("boards/monom-core/drag-cards.md", drag.as_str()),
+            ("boards/native-app/board.yml", "columns: [todo, in-progress, done]\n"),
+            ("boards/native-app/undo-task-moves.md", undo.as_str()),
+            ("boards/native-app/drag-cards.md", drag.as_str()),
             ("boards/website/landing-page.md", landing.as_str()),
         ])
     }
@@ -866,7 +868,7 @@ mod tests {
     fn a_task_moves_in_memory_before_its_file_is_written() {
         let mut vault = sample();
         let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(9);
-        assert_eq!(vault.set_status(&id("undo-task-moves"), "done", now), Some("monom-core".to_string()));
+        assert_eq!(vault.set_status(&id("undo-task-moves"), "done", now), Some("native-app".to_string()));
         let (_, task) = vault.find(&id("undo-task-moves")).unwrap();
         assert_eq!((task.status.as_deref(), task.modified), (Some("done"), Some(now)));
         assert_eq!(vault.set_status(&id("nowhere"), "done", now), None, "no such task");
@@ -875,7 +877,7 @@ mod tests {
     #[test]
     fn a_task_is_retitled_in_memory_before_its_file_is_written() {
         let mut vault = sample();
-        assert_eq!(vault.set_title(&id("undo-task-moves"), "Undo a move"), Some("monom-core".to_string()));
+        assert_eq!(vault.set_title(&id("undo-task-moves"), "Undo a move"), Some("native-app".to_string()));
         let (_, task) = vault.find(&id("undo-task-moves")).unwrap();
         assert_eq!(task.title.as_deref(), Some("Undo a move"));
         assert_eq!(vault.set_title(&id("nowhere"), "Anything"), None, "no such task");
@@ -886,13 +888,13 @@ mod tests {
         // `newer` knows more about some files than `vault`, read from disk a moment earlier.
         let mut vault = sample();
         let mut newer = sample();
-        newer.apply(written("boards/monom-core/undo-task-moves.md", &task("Undo", "done")));
-        newer.apply(written("boards/monom-core/drag-cards.md", &task("Drag", "done")));
+        newer.apply(written("boards/native-app/undo-task-moves.md", &task("Undo", "done")));
+        newer.apply(written("boards/native-app/drag-cards.md", &task("Drag", "done")));
         newer.apply(Change::Removed { path: "boards/website/landing-page.md".into() });
-        newer.apply(written("boards/monom-core/board.yml", "columns: [todo, done]\n"));
+        newer.apply(written("boards/native-app/board.yml", "columns: [todo, done]\n"));
         newer.apply(written("boards/new/board.yml", "columns: [a, a]\n"));
 
-        assert_eq!(vault.keep(&newer, Path::new("boards/monom-core/undo-task-moves.md")), Some("monom-core".into()));
+        assert_eq!(vault.keep(&newer, Path::new("boards/native-app/undo-task-moves.md")), Some("native-app".into()));
         let status = |vault: &Vault, task: &str| vault.find(&id(task)).ok().and_then(|(_, t)| t.status.clone());
         assert_eq!(status(&vault, "undo-task-moves").as_deref(), Some("done"));
         assert_eq!(status(&vault, "drag-cards").as_deref(), Some("in-progress"), "only the file named");
@@ -900,8 +902,8 @@ mod tests {
         assert_eq!(vault.keep(&newer, Path::new("boards/website/landing-page.md")), Some("website".into()));
         assert!(vault.find(&id("landing-page")).is_err(), "gone there, gone here");
 
-        vault.keep(&newer, Path::new("boards/monom-core/board.yml"));
-        assert_eq!(vault.board("monom-core").unwrap().config().columns, ["todo", "done"]);
+        vault.keep(&newer, Path::new("boards/native-app/board.yml"));
+        assert_eq!(vault.board("native-app").unwrap().config().columns, ["todo", "done"]);
 
         vault.keep(&newer, Path::new("boards/new/board.yml"));
         assert!(problem_paths(&vault).contains(&"boards/new/board.yml".into()), "a problem comes with its file");
@@ -911,15 +913,15 @@ mod tests {
     #[test]
     fn a_file_that_cannot_be_read_keeps_what_was_last_read_of_it_until_it_can() {
         let mut vault = sample();
-        let path = Path::new("boards/monom-core/drag-cards.md");
+        let path = Path::new("boards/native-app/drag-cards.md");
         let short = io::Error::from_raw_os_error(24);
-        assert_eq!(vault.apply(Change::unread(path, &short)).as_deref(), Some("monom-core"));
+        assert_eq!(vault.apply(Change::unread(path, &short)).as_deref(), Some("native-app"));
         let (_, kept) = vault.find(&id("drag-cards")).expect("still on its board");
         assert_eq!(kept.title.as_deref(), Some("Drag cards"), "as last read");
-        assert_eq!(problem_paths(&vault), ["boards/monom-core/drag-cards.md"], "and said");
+        assert_eq!(problem_paths(&vault), ["boards/native-app/drag-cards.md"], "and said");
         assert_eq!(vault.to_read_again(), [path], "the system ran short: read again soon");
 
-        vault.apply(written("boards/monom-core/drag-cards.md", &task("Drag", "done")));
+        vault.apply(written("boards/native-app/drag-cards.md", &task("Drag", "done")));
         assert_eq!(vault.find(&id("drag-cards")).unwrap().1.status.as_deref(), Some("done"));
         assert!(vault.problems().is_empty() && vault.to_read_again().is_empty(), "read: nothing to say");
 
@@ -937,15 +939,15 @@ mod tests {
         // Read again whole, the board's folder could not be listed.
         let landing = task("Landing page", "todo");
         let mut again = Vault::from_raw([("boards/website/landing-page.md", landing.as_str())]);
-        again.apply(Change::unread(Path::new("boards/monom-core"), &io::Error::from_raw_os_error(24)));
-        assert_eq!(again.board("monom-core").unwrap().tasks().count(), 0, "read alone, nothing is there");
+        again.apply(Change::unread(Path::new("boards/native-app"), &io::Error::from_raw_os_error(24)));
+        assert_eq!(again.board("native-app").unwrap().tasks().count(), 0, "read alone, nothing is there");
         again.keep_unread(&before);
-        let core = again.board("monom-core").unwrap();
+        let core = again.board("native-app").unwrap();
         assert_eq!(core.tasks().count(), 2, "its tasks, as last read");
         assert_eq!(core.config().columns, ["todo", "in-progress", "done"], "and its columns");
         assert!(again.is_taken("drag-cards"));
-        assert_eq!(problem_paths(&again), ["boards/monom-core"], "said");
-        assert_eq!(again.to_read_again(), [Path::new("boards/monom-core")]);
+        assert_eq!(problem_paths(&again), ["boards/native-app"], "said");
+        assert_eq!(again.to_read_again(), [Path::new("boards/native-app")]);
         let mut read = Vault::from_raw([("boards/website/board.yml", "columns: [a]\n")]);
         read.keep_unread(&before);
         assert!(!read.is_taken("drag-cards"), "nothing unread, nothing kept: gone is gone");
@@ -987,8 +989,8 @@ mod tests {
     #[test]
     fn lists_boards_and_their_tasks() {
         let vault = sample();
-        assert_eq!(vault.boards().map(Board::name).collect::<Vec<_>>(), ["monom-core", "website"]);
-        let core = vault.board("monom-core").unwrap();
+        assert_eq!(vault.boards().map(Board::name).collect::<Vec<_>>(), ["native-app", "website"]);
+        let core = vault.board("native-app").unwrap();
         assert_eq!(core.config().columns, ["todo", "in-progress", "done"]);
         let undo = core.task(&id("undo-task-moves")).unwrap();
         assert_eq!(undo.title.as_deref(), Some("Undo for task moves"));
@@ -1104,14 +1106,14 @@ mod tests {
     #[test]
     fn apply_updates_one_task() {
         let mut vault = sample();
-        let changed = vault.apply(written("boards/monom-core/drag-cards.md", &task("Drag cards", "done")));
-        assert_eq!(changed.as_deref(), Some("monom-core"));
+        let changed = vault.apply(written("boards/native-app/drag-cards.md", &task("Drag cards", "done")));
+        assert_eq!(changed.as_deref(), Some("native-app"));
         assert_eq!(vault.find(&id("drag-cards")).unwrap().1.status.as_deref(), Some("done"));
 
         vault.apply(written("boards/website/new-page.md", &task("New page", "todo")));
         assert!(vault.is_taken("new-page"));
 
-        vault.apply(Change::Removed { path: "boards/monom-core/undo-task-moves.md".into() });
+        vault.apply(Change::Removed { path: "boards/native-app/undo-task-moves.md".into() });
         assert!(!vault.is_taken("undo-task-moves"));
         assert_eq!(vault.apply(written("boards/b/notes.txt", "x")), None);
     }

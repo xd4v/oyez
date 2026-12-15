@@ -192,7 +192,13 @@ fn a_refused_push_is_said_in_git_s_words() {
     Command::new("chmod").arg("755").arg(&hook).status().unwrap();
     commit(&david.0, "boards/b/a.md", "---\nstatus: todo\n---\n");
     match sync(&david.0) {
-        Outcome::Failed { why } => assert!(why.contains("no pushing today"), "{why}"),
+        Outcome::Failed(said) => {
+            assert!(said.words.starts_with("The vault's changes are not pushed"), "{}", said.words);
+            assert!(
+                said.output.is_some_and(|printed| printed.contains("no pushing today")),
+                "git's words, behind copy output"
+            );
+        }
         other => panic!("{other:?}"),
     }
 }
@@ -227,7 +233,7 @@ fn a_remote_that_holds_oyez_s_state_is_never_merged() {
     );
     git(&sam.0, &["push", "-q", "origin", "main"]);
     match sync(&david.0) {
-        Outcome::Failed { why } => assert!(why.starts_with("the remote has .oyez/ in git"), "{why}"),
+        Outcome::Failed(said) => assert!(said.words.contains("its remote has .oyez/ in git"), "{}", said.words),
         other => panic!("{other:?}"),
     }
     assert_eq!(fs::read_to_string(&trusted).unwrap(), "yours", "what you trusted is yours alone");
@@ -242,7 +248,7 @@ fn a_vault_whose_own_branch_holds_oyez_s_state_says_so_until_it_is_removed() {
     push_state(&sam.0);
     git(&david.0, &["pull", "-q", "origin", "main"]);
     match sync(&david.0) {
-        Outcome::Failed { why } => assert!(why.starts_with("this vault has .oyez/ in git"), "{why}"),
+        Outcome::Failed(said) => assert!(said.words.contains("it has .oyez/ in git"), "{}", said.words),
         other => panic!("{other:?}"),
     }
     // Removed as it says: the removal is pushed, and the remote no longer holds it.
@@ -259,7 +265,9 @@ fn a_remote_that_holds_oyez_s_state_under_another_name_is_never_merged() {
         push_state_as(&sam.0, folder);
         match sync(&david.0) {
             // Named as git has it, so the way out it gives works.
-            Outcome::Failed { why } => assert!(why.contains(&format!("git rm -rf {folder},")), "{folder}: {why}"),
+            Outcome::Failed(said) => {
+                assert!(said.words.contains(&format!("git rm -rf {folder},")), "{folder}: {}", said.words)
+            }
             other => panic!("{folder}: {other:?}"),
         }
     }

@@ -122,7 +122,7 @@ fn a_branch_keeps_its_range_through_main_brought_in_its_landing_and_its_worktree
 
     // Its worktree gone: the same.
     git(&repo.clone, &["worktree", "remove", tree.to_str().unwrap()]);
-    let all = kept::load_all(&repo.vault).0;
+    let all = kept::load_all(&repo.vault);
     assert_eq!(all.get(&id("x")), Some(&ranges), "read back with every task's");
     assert_eq!(kept::words(&[], &ranges).as_deref(), Some("+3 \u{2212}1"));
     let diff = oyez_core::diff::read_range(&range.git, &range.fork, &range.tip, 20_000).unwrap();
@@ -172,8 +172,7 @@ fn tasks_done_before_find_their_landing_in_the_reflog_or_a_merge_commit_or_their
     let clones = [("github.com/o/api".to_string(), repo.clone.clone())].into();
     let task = |name: &str| ("b".to_string(), id(name), vec!["github.com/o/api".to_string()]);
     let tasks = [task("ff"), task("mc"), task("open"), task("never"), ("b".into(), id("no-repo"), vec![])];
-    let (found, said) = kept::backfill(&repo.vault, &repo.work, &clones, &tasks);
-    assert_eq!(said, Vec::<String>::new());
+    let found = kept::backfill(&repo.vault, &repo.work, &clones, &tasks);
     let range = |task: &str| {
         let ranges = found.iter().find(|(id, _)| id.as_str() == task).map(|(_, ranges)| ranges.clone());
         ranges.map(|ranges| (ranges[0].fork.clone(), ranges[0].tip.clone(), ranges[0].added))
@@ -183,10 +182,10 @@ fn tasks_done_before_find_their_landing_in_the_reflog_or_a_merge_commit_or_their
     let fork = git(&repo.clone, &["merge-base", "main", "task/open"]);
     assert_eq!(range("open"), Some((fork, open_tip, 3)), "its branch, as it stands");
     assert_eq!((range("never"), range("no-repo")), (None, None), "nothing ties them to a range");
-    assert_eq!(kept::load_all(&repo.vault).0.len(), 3, "kept");
+    assert_eq!(kept::load_all(&repo.vault).len(), 3, "kept");
 
     // The reflog expired: the merge commit still says.
     git(&repo.clone, &["reflog", "expire", "--expire=now", "--all"]);
-    let (found, _) = kept::backfill(&repo.vault, &repo.work, &clones, &[task("mc"), task("ff")]);
+    let found = kept::backfill(&repo.vault, &repo.work, &clones, &[task("mc"), task("ff")]);
     assert_eq!(found.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["mc"]);
 }

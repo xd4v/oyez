@@ -100,7 +100,7 @@ impl Json {
         let value = reader.value(0)?;
         reader.skip_whitespace();
         if reader.at < text.len() {
-            return Err(reader.error("unexpected text after the value"));
+            return Err(reader.error(&say!("more text after the value")));
         }
         Ok(value)
     }
@@ -175,7 +175,7 @@ impl Reader<'_> {
     fn expect(&mut self, byte: u8, what: &str) -> Result<(), JsonError> {
         self.skip_whitespace();
         if self.peek() != Some(byte) {
-            return Err(self.error(&format!("expected {what}")));
+            return Err(self.error(&say!("expected {what}")));
         }
         self.at += 1;
         Ok(())
@@ -184,7 +184,7 @@ impl Reader<'_> {
     fn value(&mut self, depth: usize) -> Result<Json, JsonError> {
         self.skip_whitespace();
         match self.peek() {
-            Some(b'{' | b'[') if depth >= MAX_DEPTH => Err(self.error("nested too deeply")),
+            Some(b'{' | b'[') if depth >= MAX_DEPTH => Err(self.error(&say!("nested too deeply"))),
             Some(b'{') => self.object(depth + 1),
             Some(b'[') => self.array(depth + 1),
             Some(b'"') => self.string().map(Json::Str),
@@ -196,7 +196,7 @@ impl Reader<'_> {
                         return Ok(value);
                     }
                 }
-                Err(self.error("expected a value"))
+                Err(self.error(&say!("expected a value")))
             }
         }
     }
@@ -218,7 +218,7 @@ impl Reader<'_> {
                     self.at += 1;
                     return Ok(Json::Array(items));
                 }
-                _ => return Err(self.error("expected `,` or `]`")),
+                _ => return Err(self.error(&say!("expected `,` or `]`"))),
             }
         }
     }
@@ -234,7 +234,7 @@ impl Reader<'_> {
         loop {
             self.skip_whitespace();
             if self.peek() != Some(b'"') {
-                return Err(self.error("expected a key"));
+                return Err(self.error(&say!("expected a key")));
             }
             let key = self.string()?;
             self.expect(b':', "`:`")?;
@@ -246,7 +246,7 @@ impl Reader<'_> {
                     self.at += 1;
                     return Ok(Json::Object(fields));
                 }
-                _ => return Err(self.error("expected `,` or `}`")),
+                _ => return Err(self.error(&say!("expected `,` or `}}`"))),
             }
         }
     }
@@ -266,17 +266,17 @@ impl Reader<'_> {
         if self.peek() == Some(b'0') {
             self.at += 1;
             if matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(self.error("a number does not start with 0"));
+                return Err(self.error(&say!("a number does not start with 0")));
             }
         } else if !digits(self) {
-            return Err(self.error("expected digits"));
+            return Err(self.error(&say!("expected digits")));
         }
         let mut decimal = false;
         if self.peek() == Some(b'.') {
             self.at += 1;
             decimal = true;
             if !digits(self) {
-                return Err(self.error("expected digits after `.`"));
+                return Err(self.error(&say!("expected digits after `.`")));
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
@@ -286,17 +286,16 @@ impl Reader<'_> {
                 self.at += 1;
             }
             if !digits(self) {
-                return Err(self.error("expected digits in the exponent"));
+                return Err(self.error(&say!("expected digits in the exponent")));
             }
         }
         let text = &self.text[start..self.at];
         match (decimal, text.parse::<i64>()) {
             (false, Ok(n)) => Ok(Json::Int(n)),
             // Too big for an integer: kept as a decimal rather than refused.
-            _ => text
-                .parse::<f64>()
-                .map(Json::Float)
-                .map_err(|_| JsonError { offset: start, message: "a number".into() }),
+            _ => {
+                text.parse::<f64>().map(Json::Float).map_err(|_| JsonError { offset: start, message: say!("a number") })
+            }
         }
     }
 
@@ -305,14 +304,14 @@ impl Reader<'_> {
         let mut out = String::new();
         loop {
             let rest = &self.text[self.at..];
-            let Some(c) = rest.chars().next() else { return Err(self.error("a string is never closed")) };
+            let Some(c) = rest.chars().next() else { return Err(self.error(&say!("a string is never closed"))) };
             match c {
                 '"' => {
                     self.at += 1;
                     return Ok(out);
                 }
                 '\\' => out.push(self.escape()?),
-                c if (c as u32) < 0x20 => return Err(self.error("a control character inside a string")),
+                c if (c as u32) < 0x20 => return Err(self.error(&say!("a control character inside a string"))),
                 c => {
                     out.push(c);
                     self.at += c.len_utf8();
@@ -340,25 +339,26 @@ impl Reader<'_> {
             Some(b'r') => Some('\r'),
             Some(b't') => Some('\t'),
             Some(b'u') => None,
-            _ => return Err(fail("an unknown escape")),
+            _ => return Err(fail(&say!("an unknown escape"))),
         };
         if let Some(c) = simple {
             self.at += 2;
             return Ok(c);
         }
-        let high = unit(start + 2).ok_or_else(|| fail("`\\u` takes four hex digits"))?;
+        let high = unit(start + 2).ok_or_else(|| fail(&say!("`\\u` takes four hex digits")))?;
         if !(0xD800..0xDC00).contains(&high) {
             self.at += 6;
-            return char::from_u32(high).ok_or_else(|| fail("a lone surrogate"));
+            return char::from_u32(high).ok_or_else(|| fail(&say!("a lone surrogate")));
         }
         // A character beyond the first plane, written as two UTF-16 units.
         let low = (bytes.get(start + 6) == Some(&b'\\') && bytes.get(start + 7) == Some(&b'u'))
             .then(|| unit(start + 8))
             .flatten()
             .filter(|low| (0xDC00..0xE000).contains(low))
-            .ok_or_else(|| fail("a lone surrogate"))?;
+            .ok_or_else(|| fail(&say!("a lone surrogate")))?;
         self.at += 12;
-        char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)).ok_or_else(|| fail("a lone surrogate"))
+        char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
+            .ok_or_else(|| fail(&say!("a lone surrogate")))
     }
 }
 

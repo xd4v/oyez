@@ -64,7 +64,7 @@ pub fn call(path: &Path, request: &Sent, timeout: Duration) -> Result<Response, 
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
             return Err(ClientError::NotRunning);
         }
-        Err(e) => return Err(ClientError::Failed(format!("cannot reach oyez: {e}"))),
+        Err(e) => return Err(ClientError::Failed(say!("oyez could not be reached ({e})."))),
     };
     let timed_out = |e: &io::Error| matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut);
     let failed = |e: io::Error| match timed_out(&e) {
@@ -85,8 +85,8 @@ fn exchange(stream: &mut UnixStream, request: &Sent) -> io::Result<Result<Respon
     let line = read_line(stream, MAX_RESPONSE)?;
     Ok(match line {
         Line::Read(line) => protocol::response_from_line(&line).map_err(ClientError::Failed),
-        Line::Nothing => Err(ClientError::Failed("oyez closed the connection without answering".into())),
-        Line::TooLong => Err(ClientError::Failed("oyez's answer was too long to read".into())),
+        Line::Nothing => Err(ClientError::Failed(say!("oyez hung up without answering: try again."))),
+        Line::TooLong => Err(ClientError::Failed(say!("oyez's answer was too long to read."))),
     })
 }
 
@@ -184,11 +184,9 @@ impl Acceptor {
 pub fn read_request(stream: &mut UnixStream) -> Result<Sent, Refusal> {
     match read_line(stream, MAX_REQUEST) {
         Ok(Line::Read(line)) => Sent::from_line(&line),
-        Ok(Line::Nothing) => Err(Refusal::new(Code::Malformed, "nothing was asked")),
-        Ok(Line::TooLong) => {
-            Err(Refusal::new(Code::TooLong, format!("a request is at most {} KiB", MAX_REQUEST / 1024)))
-        }
-        Err(e) => Err(Refusal::new(Code::Malformed, format!("the request could not be read: {e}"))),
+        Ok(Line::Nothing) => Err(Refusal::new(Code::Malformed, say!("nothing was asked"))),
+        Ok(Line::TooLong) => Err(Refusal::new(Code::TooLong, say!("a request is at most {} KiB", MAX_REQUEST / 1024))),
+        Err(e) => Err(Refusal::new(Code::Malformed, say!("the request could not be read: {e}"))),
     }
 }
 
@@ -214,7 +212,7 @@ fn read_line(stream: &UnixStream, max: usize) -> io::Result<Line> {
     if !bytes.ends_with(b"\n") && bytes.len() > max {
         return Ok(Line::TooLong);
     }
-    String::from_utf8(bytes).map(Line::Read).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not UTF-8"))
+    String::from_utf8(bytes).map(Line::Read).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, say!("not UTF-8")))
 }
 
 /// Who is at the other end of a connection: only this user's processes are answered.

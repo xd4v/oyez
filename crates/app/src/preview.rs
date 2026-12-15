@@ -51,12 +51,12 @@ pub fn pane(
         hovered: owner.hovered.clone(),
         written: owner.written.clone(),
     };
-    let Owner { folders, copied, opened, hovered, hover, written: _ } = owner;
+    let Owner { folders, copied, opened, hovered, hover, written: _, view } = owner;
     let (left, left_hovered) = (hover.clone(), hovered.is_some());
     let on_link = hovered.is_some();
     let (hits_up, folders_up, opened_up) = (hits.clone(), folders.clone(), opened.clone());
     let pointing =
-        Pointing { hits: hits.clone(), now: hovered, folders: folders.clone(), hover, asked: Default::default() };
+        Pointing { hits: hits.clone(), now: hovered, folders: folders.clone(), hover, asked: Default::default(), view };
     let pointing = Rc::new(pointing);
     let moved = pointing.clone();
 
@@ -98,7 +98,10 @@ pub fn pane(
         // Over a link: a click opens it.
         .when(on_link, |pane| pane.cursor_pointer())
         // Left with the pointer on a link, it is drawn as any again.
-        .on_hover(move |inside, _, cx| {
+        .on_hover(move |inside, window, cx| {
+            if !inside {
+                crate::pointed::point(window.window_handle().window_id(), view, None, cx);
+            }
             if !inside && left_hovered {
                 left(None, cx);
             }
@@ -140,6 +143,9 @@ pub struct Owner {
     pub hover: Hover,
     /// The URLs and paths written plain in it, once found (`WrittenLinks`).
     pub written: Written,
+    /// Whose link under the pointer its window's status bar says (`oyez-link-address`): its
+    /// owner's editor, forgotten with it.
+    pub view: gpui::EntityId,
 }
 
 /// The URLs and paths written plain in a preview's text, by run in drawing order, where each is
@@ -215,6 +221,8 @@ struct Pointing {
     hover: Hover,
     /// The run and character last asked of the disk, with ⌘ held: a move within it asks nothing.
     asked: std::cell::Cell<Option<(usize, usize)>>,
+    /// Whose link its window's status bar says.
+    view: gpui::EntityId,
 }
 
 impl Pointing {
@@ -227,7 +235,11 @@ impl Pointing {
     /// with ⌘, else the URL or path written there (the disk asked off the UI thread, as a ⌘-click
     /// reads it). Its owner told when it changes.
     fn point(&self, position: gpui::Point<gpui::Pixels>, command: bool, window: &mut Window, cx: &mut App) {
+        let (window_id, view) = (window.window_handle().window_id(), self.view);
         let tell = |pointed: Hovered, cx: &mut App| {
+            if pointed.is_none() {
+                crate::pointed::point(window_id, view, None, cx);
+            }
             if pointed != self.now {
                 (self.hover)(pointed, cx);
             }
@@ -240,8 +252,13 @@ impl Pointing {
             _ => None,
         };
         let Some(hit) = hit else { return tell(None, cx) };
-        if let Some((range, _)) = hit.link {
-            return tell(Some(Pointed { run: hit.order, range, command }), cx);
+        if let Some((range, to)) = hit.link {
+            let pointed = Some(Pointed { run: hit.order, range: range.clone(), command });
+            // Where it goes, once as the pointer comes onto it: an address asks the disk.
+            if self.now.as_ref().is_none_or(|now| (now.run, &now.range) != (hit.order, &range)) {
+                say(to, hit.text.clone(), hit.index, self.folders.clone(), (window_id, view), cx);
+            }
+            return tell(pointed, cx);
         }
         if !command {
             self.asked.set(None);
@@ -258,17 +275,45 @@ impl Pointing {
         let (text, index, folders, hover) = (hit.text, hit.index, self.folders.clone(), self.hover.clone());
         let finding = cx.background_executor().spawn({
             let text = text.clone();
-            async move { crate::file_links::found(&text, index, &folders).map(|(chars, _)| chars) }
+            async move { crate::file_links::found(&text, index, &folders) }
         });
-        let run = hit.order;
+        let (run, ticket) = (hit.order, crate::pointed::looking(window_id, cx));
         cx.spawn(async move |cx| {
-            let chars = finding.await;
+            let found = finding.await;
+            let opens = found.as_ref().map(|(_, opens)| opens.clone());
             let pointed =
-                chars.map(|chars| Pointed { run, range: crate::file_links::bytes(&text, chars), command: true });
-            cx.update(|cx| hover(pointed, cx));
+                found.map(|(chars, _)| Pointed { run, range: crate::file_links::bytes(&text, chars), command: true });
+            cx.update(|cx| {
+                crate::pointed::point_after(ticket, view, opens, cx);
+                hover(pointed, cx)
+            });
         })
         .detach();
     }
+}
+
+/// Where a link the pointer came onto goes, told to its window's status bar: what a URL or path
+/// written plain opens, known; a markdown link's address, read off the UI thread as a click opens it.
+fn say(
+    to: LinkTo,
+    text: SharedString,
+    index: usize,
+    folders: crate::file_links::Folders,
+    (window, view): (gpui::WindowId, gpui::EntityId),
+    cx: &mut App,
+) {
+    let address = match to {
+        LinkTo::Opens(opens) => return crate::pointed::point(window, view, Some(opens), cx),
+        LinkTo::Address(address) => address,
+    };
+    let ticket = crate::pointed::looking(window, cx);
+    let finding =
+        cx.background_executor().spawn(async move { crate::file_links::opens(&text, index, Some(&address), &folders) });
+    cx.spawn(async move |cx| {
+        let opens = finding.await;
+        cx.update(|cx| crate::pointed::point_after(ticket, view, opens, cx));
+    })
+    .detach();
 }
 
 /// Said by a preview once a selection is copied.
@@ -894,6 +939,7 @@ mod tests {
             folders: Default::default(),
             hover: Rc::new(|_, _| {}),
             asked: Default::default(),
+            view: gpui::EntityId::from(1u64),
         };
         assert!(pointing.ask(0, 5), "the first time");
         assert!(!pointing.ask(0, 5), "the pointer moved within it");

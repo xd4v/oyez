@@ -1,0 +1,4 @@
+github.com/sample/app:
+  setup:
+    - ln -sf "$MAIN_CHECKOUT/.env" .env
+    - npm install

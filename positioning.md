@@ -113,6 +113,8 @@ bar (§7): idle (a hollow ring), working (lime, breathing), waiting on you (blue
 - Away from the window, a macOS banner only when something waits on you: a permission, a
   question, a finished turn. Never for working. The Dock badge counts what waits.
 - A waiting agent in a background tab still shows blue on its tab.
+- Close the window and your agents keep working: oyez stays in the menu bar with the same line,
+  its dots breathing, a click away from the one waiting. ⌘Q asks first while one works.
 
 **Worth:** no agent sits idle because you did not notice. It should feel like relief, not a
 feature list.
@@ -126,11 +128,14 @@ copy still lacks named (§5).
 
 - Agents run in real terminal panes. You type `claude`, `codex` or `pi` and use them exactly as
   you do today. oyez never starts or prompts one of its own accord (§3); setting up a new vault,
-  it starts the one you pick, on a prompt it shows you first.
+  it starts the one you pick, on a prompt it shows you first, and an agent you ask to start the
+  task it creates starts one like itself there, through a tool you approve each time.
 - A long command an agent runs pops into its own pane after 10 seconds, with a timer, and goes
   `quiet 1m` when it stops printing: slow keeps printing, stuck goes quiet (§6).
 - Close the app, come back: the layout, the folders, each agent's session and what each shell
   showed return (§6). ⇧⌘F finds what any task's terminals printed, closed spaces included.
+- Every terminal has a handle, four made-up letters beside what runs in it (`tamo claude`,
+  `rizu nodemon`): say it, type it, or copy it with ⌘L, and your agent reads that pane by it (§6).
 
 **Worth:** five tasks in flight feel like five desks, not one desk with fifty tabs. Context lives
 in the task, not in your head.
@@ -151,8 +156,9 @@ judge the work in the task's space, and your board decides what moving on means.
   talking to the agent, not filing comments.
 - Your board's own checks (`cargo test`, `git push`, `gh pr create`) run when a task lands in a
   column, one line each: `✓ cargo test · 41 passed`. The card moves at once and its dot breathes
-  violet while they run; one that fails takes the task back where it came from, in coral, its
-  output beside the agent, one ⌘L from being sent to it (§9, §11).
+  violet while they run, each in a pane of the task as it goes: its name in violet, its output,
+  its end, and what is left. One that fails takes the task back where it came from, in coral, the
+  same pane now the failure's, one ⌘L from being sent to its agent (§9, §11).
 
 **Worth:** the pull request your team reads is one you already trust. GitHub stays where your
 team reviews; oyez is where you decide the work is ready to go there. The diff is the pass
@@ -292,9 +298,12 @@ silent (Volume, §8 here): no capitals, no wordmark, no slogans.
   `quiet 1m`, `testing 16s`. A fact, then its action, after a middle dot:
   `no agents connected · connect`.
 - **Silence when all is well.** "The sync you don't see is the good sync": the status bar speaks
-  only when something is off, and passing hooks say nothing.
+  only when something is off; a run of hooks shows in its task's pane, and nowhere else.
 - **A failure says what, then why**, in coral, never only in a log:
   `Not moved to done: cargo test failed  back in review · nothing else ran`.
+- **An error only when you have something to do** (§16 "Messages"): what oyez can fix, it
+  fixes; what needs you says what happened, in your words, then what to do:
+  `The skills folder in this task is not a copy of acme/skills, so oyez left it alone. Move it away, then try again.`
 - **Numbers say what was done:** `freed 47 GB from 9 merged tasks' copies`,
   `pulled 2 changes · 1 task assigned to you`.
 - **No "please", no "successfully", no "oops".** An empty place says what it is and the one thing
@@ -531,11 +540,12 @@ surface, it is a bug.
 | "checks run first", "a failing check stops the move"                                     | 9 and 10 December 2026 (§9)                                    | the task moves at once; its checks run after; one that fails takes it back |
 | a teams plan, "teams will pay for a hosted relay later", "free for solo use"             | 11 December 2026 (David)                                       | free for individuals; nothing about paid plans                             |
 | Grille, the speaker-grille icon with a lit lens; a lime dot in the icon or the logotype  | 9 December 2026, Cell (§2)                                     | the box's icon, its `O.` black on bone                                     |
-| the app starting an agent, telling it its task, a Claude Code tab with ⌥⌘T               | 6 December 2026 (revamp item 2, §3)                            | you type `claude`, `codex` or `pi`; oyez never starts or prompts one of its own accord (the first run's welcome starts the one you pick, its prompt shown first: 12 December 2026) |
+| the app starting an agent, telling it its task, a Claude Code tab with ⌥⌘T               | 6 December 2026 (revamp item 2, §3)                            | you type `claude`, `codex` or `pi`; oyez never starts or prompts one of its own accord (the first run's welcome starts the one you pick, its prompt shown first: 12 December 2026; an agent you ask starts one like itself in the task it creates, through a tool you approve: 14 December 2026) |
 | a command log, a summary and commands list at sign-off                                   | 5 December 2026 (revamp item 3, §8)                            | what runs is shown, never kept; the task file is the record                |
 | saved views and filters                                                                  | 5 December 2026 (revamp item 11, §6)                           | `1 waiting on you` and ⇧⌘U                                                 |
 | a "ready for review" notification                                                        | 6 December 2026 (§7)                                           | a turn over is a banner like any (`pi finished`)                           |
 | `at` as the command                                                                      | §2                                                             | `oyez`                                                                     |
+| "passing hooks say nothing"; a hook's output shown only when it fails, beside the agent  | 14 December 2026 (David), hooks run in a pane of the task (§9) | a run of hooks shows in its task's pane as it goes, and nowhere else       |
 
 ---
 

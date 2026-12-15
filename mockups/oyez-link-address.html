@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oyez · where a link goes</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+body{margin:0;background:var(--ground);font-family:'JetBrains Mono',ui-monospace,monospace;-webkit-font-smoothing:antialiased}
+a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
+@keyframes breathe{0%,100%{opacity:.3}50%{opacity:1}}
+.dot{width:6px;height:6px;border-radius:50%;flex:none;display:inline-block}
+.thinking{background:var(--agent);animation:breathe 2.4s ease-in-out infinite}
+.waiting{background:var(--you)}
+.term{margin:0;padding:16px;font:inherit;font-size:12px;line-height:1.7;color:var(--text);white-space:pre;overflow:hidden}
+.m{color:var(--text-secondary)}
+.tabs{display:flex;align-items:stretch;height:34px;flex:none;background:var(--strip);border-bottom:1px solid var(--hairline);font-size:12px;color:var(--text-secondary)}
+.tab{all:unset;display:flex;align-items:center;gap:8px;padding:0 14px;border-right:1px solid var(--hairline);position:relative;white-space:nowrap;color:var(--text);background:var(--ground)}
+.tab::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:var(--ground)}
+.window{width:1040px;display:flex;flex-direction:column;background:var(--ground);border:1px solid var(--hairline);color:var(--text);font-size:14px;line-height:1.5}
+.hold{text-decoration:underline 1px var(--you);text-underline-offset:4px;cursor:pointer}
+.bar{display:flex;align-items:center;gap:4px 16px;padding:8px 16px;border-top:1px solid var(--hairline);font-size:12px;white-space:nowrap}
+.right{margin-left:auto;min-width:0;display:inline-flex;gap:16px;color:var(--text-secondary)}
+.goes{margin-left:auto;min-width:0;display:inline-flex;align-items:center;gap:8px;color:var(--text-secondary)}.lock{flex:none;color:var(--failed)}.goes b{font-weight:var(--regular);color:var(--text)}
+.cap{margin:0 0 8px;color:var(--text-secondary)}
+.lg td{padding:10px 24px 10px 0;border-bottom:1px solid var(--hairline);vertical-align:top}
+@media (prefers-reduced-motion:reduce){.thinking{animation:none}}
+</style>
+</head>
+<body>
+<div style="min-height: 900px; box-sizing: border-box; padding: 48px; background: var(--ground); color: var(--text-secondary); font-size: 12px; line-height: 1.6">
+<p style="margin: 0 0 4px; font-size: 14px; color: var(--text)">where a link goes</p>
+<p style="margin: 0 0 32px; max-width: 640px">While ⌘ is held over a link, the status bar says what a click opens, in place of the branch. The agents line stays.</p>
+
+<p class="cap">⌘ held over a link a program printed</p>
+<div class="window" style="margin-bottom: 40px">
+<div class="tabs"><span class="tab"><span class="dot thinking"></span>Claude Opus 5.5 high</span><span style="margin-left: auto; padding: 0 16px; display: flex; align-items: center">thinking</span></div>
+<pre class="term"><span class="m">read</span>   src/term/grid.rs
+<span class="m">fetch</span>  alacritty changelog
+
+The scroll region bug was fixed upstream, see the <span class="hold">release notes</span>.
+Bumping alacritty_terminal to 0.26 picks it up.
+
+<span class="m">edit</span>   Cargo.toml  <span class="m">+1 −1</span></pre>
+<footer class="bar">
+<span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span>
+<span aria-hidden="true" style="color: var(--quiet)">·</span>
+<a href="#" style="display: inline-flex; align-items: center; gap: 8px"><span class="dot waiting"></span>1 waiting on you</a>
+<span class="goes">open <span><b>github.com</b>/alacritty/alacritty/releases/tag/v0.15.0</span></span>
+</footer>
+</div>
+
+<p class="cap">the status bar, by what the link opens</p>
+<div style="width: 1040px; display: flex; flex-direction: column; gap: 12px; margin-bottom: 40px">
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="right"><span>task/bump-alacritty</span><span>1 ahead of main</span></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">no ⌘, or ⌘ over nothing to open: the branch, as now</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">open <span><b>docs.rs</b>/gpui/latest/gpui/</span></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">https: the address without its scheme</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">open <svg class="lock" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-label="not https"><rect x="3" y="7.5" width="10" height="7" rx="1.5"></rect><path d="M5.5 7.5V5a2.5 2.5 0 0 1 4.9-.7"></path></svg><span><b>wiki.example.org</b>/setup/vpn</span></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">http, not https: the scheme gone, the open lock in coral in its place</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">open <span><b>localhost:3000</b>/board</span></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">http on this Mac (localhost, 127.0.0.1, ::1, *.localhost): no lock, a dev server is not at risk</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">open <span>ssh://<b>git.example.org</b>/repo</span></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">any other scheme (an address written out in full): kept, as written</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">open <b>~/vault/work/oyez/bump-alacritty/oyez/src/term/grid.rs:42</b></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">a file (<span style="color: var(--text)">src/term/grid.rs:42</span> on screen): its whole path, so you know which copy</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">open <b>fix-auth</b></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">a task: its space</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">open <b>~/vault/work/oyez/bump-alacritty/oyez/crates/</b> in Finder</span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">a folder</p>
+
+<div class="window"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span class="goes">open <b>/Applications/Calculator.app</b> in Finder</span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">an app or a package: open in Finder too (shown selected there, never run)</p>
+
+<div class="window" style="width: 640px"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span aria-hidden="true" style="color: var(--quiet)">·</span><a href="#" style="display: inline-flex; align-items: center; gap: 8px"><span class="dot waiting"></span>1 waiting on you</a><span class="goes">open <span><b>github.com</b>/alac…/tag/v0.15.0</span></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">a narrow window: cut in the middle, its host and its end kept</p>
+
+<div class="window" style="width: 640px"><footer class="bar" style="border-top: 0"><span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span><span aria-hidden="true" style="color: var(--quiet)">·</span><a href="#" style="display: inline-flex; align-items: center; gap: 8px"><span class="dot waiting"></span>1 waiting on you</a><span class="goes">open <b>~/vault/work/…/src/term/grid.rs:42</b></span></footer></div>
+<p class="cap" style="margin: -4px 0 4px">a path too: its start and its file</p>
+
+</div>
+
+<table class="lg" style="border-collapse: collapse; width: 100%; max-width: 1040px">
+<tr><td style="color: var(--text); width: 8ch">when</td><td>⌘ is held over anything a ⌘-click opens: in a terminal pane, a file's text or a markdown preview; a link a program printed (OSC 8) or one written out</td></tr>
+<tr><td style="color: var(--text); width: 8ch">then</td><td>at once, with the underline: the status bar's right says what a click opens, in place of the branch; the agents line on its left never moves</td></tr>
+<tr><td style="color: var(--text); width: 8ch">hides</td><td>with the underline: ⌘ let go, or the pointer off the link; the branch comes back</td></tr>
+<tr><td style="color: var(--text); width: 8ch">words</td><td><span style="color: var(--text)">open</span>, then what opens: an address (no <span style="color: var(--text)">https://</span>; for <span style="color: var(--text)">http://</span> the open lock, unless it is this Mac; any other scheme as written), a file's or a folder's whole path (<span style="color: var(--text)">~</span> for home, its <span style="color: var(--text)">:line</span> kept), or a task's id; <span style="color: var(--text)">in Finder</span> after what opens there</td></tr>
+<tr><td style="color: var(--text); width: 8ch">tone</td><td><span style="color: var(--text)">open</span> and <span style="color: var(--text)">in Finder</span> secondary, what opens primary; an address's host primary and the rest secondary, so the place it goes reads first; the lock coral</td></tr>
+<tr><td style="color: var(--text); width: 8ch">cut</td><td>in the middle with … when it does not fit beside the agents line, so an address keeps its host and a path its start, and both their ends</td></tr>
+</table>
+</div>
+</body>
+</html>

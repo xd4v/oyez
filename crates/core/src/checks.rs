@@ -125,6 +125,16 @@ impl Checks {
         self.back_in.take().is_some()
     }
 
+    /// The hook running now, and since when: what the card says while its run goes on, unless one
+    /// failed. Nothing formatted, so the menu bar counts it on every change.
+    pub fn hook_running(&self) -> Option<(&str, SystemTime)> {
+        if self.checks.iter().any(|check| check.state == State::Failed) {
+            return None;
+        }
+        let running = self.checks.iter().find(|check| check.state == State::Running)?;
+        Some((running.title.as_str(), self.since.unwrap_or(self.at)))
+    }
+
     /// What a card in `column` says of them: `✓ 2 checks`, `× cargo test failed`, the hook
     /// running; nothing for a run of another column (but the one a failure took the task back
     /// to), or of none, or while none runs yet (one waiting on its confirmation).
@@ -136,9 +146,8 @@ impl Checks {
         if let Some(failed) = self.checks.iter().find(|check| check.state == State::Failed) {
             return Some(Card::Failed(format!("\u{d7} {} failed", failed.title)));
         }
-        if let Some(running) = self.checks.iter().find(|check| check.state == State::Running) {
-            let since = self.since.unwrap_or(self.at);
-            return Some(Card::Running { hook: running.title.clone(), since });
+        if let Some((hook, since)) = self.hook_running() {
+            return Some(Card::Running { hook: hook.to_string(), since });
         }
         if self.checks.iter().any(|check| check.state == State::Waiting) {
             return None;
@@ -192,17 +201,17 @@ impl Checks {
     }
 
     pub fn from_json(json: &Json) -> Result<Checks, StateFileError> {
-        let invalid = |why: &str| StateFileError::Invalid(format!("not a task's checks: {why}"));
-        let schema = json.get("schema").and_then(Json::as_i64).ok_or_else(|| invalid("no schema version"))?;
+        let invalid = |why: &str| StateFileError::Invalid(say!("not a task's checks: {why}"));
+        let schema = json.get("schema").and_then(Json::as_i64).ok_or_else(|| invalid(&say!("no schema version")))?;
         if schema > SCHEMA {
             return Err(StateFileError::Newer(schema));
         }
-        let column = json.get("column").and_then(Json::as_str).ok_or_else(|| invalid("no column"))?.to_string();
+        let column = json.get("column").and_then(Json::as_str).ok_or_else(|| invalid(&say!("no column")))?.to_string();
         let at = json
             .get("at")
             .and_then(Json::as_i64)
             .and_then(|at| u64::try_from(at).ok())
-            .ok_or_else(|| invalid("no time"))?;
+            .ok_or_else(|| invalid(&say!("no time")))?;
         let check = |entry: &Json| {
             let state = entry.get("state").and_then(Json::as_str).and_then(state_named)?;
             let said = entry.get("said").and_then(Json::as_str).map(String::from);
@@ -255,24 +264,21 @@ pub fn save(vault: &Path, task: &TaskId, checks: &Checks) -> Result<(), StateFil
 }
 
 /// Every task's checks in a vault, by task, as an app that is not running them reads them: a run
-/// left half way (the app quit mid-hook) ran no further. One that cannot be read is left out, and
-/// said.
-pub fn load_all(vault: &Path) -> (BTreeMap<TaskId, Checks>, Vec<String>) {
-    let (mut all, mut said) = (BTreeMap::new(), Vec::new());
+/// left half way (the app quit mid-hook) ran no further. One that cannot be read is left out: its
+/// card says nothing of checks, as before any ran.
+pub fn load_all(vault: &Path) -> BTreeMap<TaskId, Checks> {
+    let mut all = BTreeMap::new();
     for (task, path) in state::task_files(vault, "checks") {
         let read = std::fs::read_to_string(&path)
             .map_err(StateFileError::Io)
             .and_then(|text| Json::parse(&text).map_err(StateFileError::Json))
             .and_then(|json| Checks::from_json(&json));
-        match read {
-            Ok(mut checks) => {
-                checks.stopped();
-                all.insert(task, checks);
-            }
-            Err(why) => said.push(format!("{task}'s checks are not read: {why}")),
+        if let Ok(mut checks) = read {
+            checks.stopped();
+            all.insert(task, checks);
         }
     }
-    (all, said)
+    all
 }
 
 #[cfg(test)]
@@ -297,6 +303,24 @@ mod tests {
     const PASSED: &str =
         "running 41 tests\ntest result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
     const FAILED: &str = "test result: FAILED. 40 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n";
+
+    #[test]
+    fn the_hook_running_is_said_until_one_fails_and_never_formats_the_rest() {
+        let mut checks = Checks::started("done", at(1), &titles(&["test", "push"]));
+        assert_eq!(checks.hook_running(), None, "waiting its turn");
+        checks.running(0, at(2));
+        assert_eq!(checks.hook_running(), Some(("test", at(2))));
+        checks.ran(0, &[ran(Outcome::Ok, PASSED)]);
+        checks.running(1, at(5));
+        assert_eq!(checks.hook_running(), Some(("push", at(5))), "the next, since it started");
+        checks.ran(1, &[ran(Outcome::Ok, "")]);
+        assert_eq!(checks.hook_running(), None, "all ran");
+        let mut failed = Checks::started("done", at(1), &titles(&["test", "push"]));
+        failed.running(0, at(2));
+        failed.ran(0, &[ran(Outcome::Failed(Some(1)), FAILED)]);
+        failed.running(1, at(3));
+        assert_eq!(failed.hook_running(), None, "a failure is what its card says");
+    }
 
     #[test]
     fn a_run_goes_hook_by_hook_and_says_each() {
@@ -429,7 +453,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oyez-checks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(load_all(&dir).0.is_empty(), "none yet");
+        assert!(load_all(&dir).is_empty(), "none yet");
         let task = TaskId::parse("pane-layout").unwrap();
         let checks = Checks::started("review", at(5), &titles(&["cargo test"]));
         save(&dir, &task, &checks).unwrap();
@@ -437,14 +461,14 @@ mod tests {
         let readme = TaskId::parse("infra/README").unwrap();
         save(&dir, &readme, &checks).unwrap();
         std::fs::write(dir.join(".oyez/checks/broken.json"), "{").unwrap();
-        let (all, said) = load_all(&dir);
+        let all = load_all(&dir);
         // Read back by an app that is not running them: a run left half way ran no further.
         let mut interrupted = checks.clone();
         interrupted.stopped();
         assert_eq!(all.get(&task), Some(&interrupted), "never running forever");
         assert_eq!(all[&task].card("review"), Some(Card::Said("0 of 1 checks ran".into())));
         assert!(all.contains_key(&readme), "read from its board's folder");
-        assert_eq!(said.len(), 1, "the broken one said: {said:?}");
+        assert_eq!(all.len(), 2, "the broken one left out");
         assert!(path(&dir, &task).is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -374,7 +374,7 @@ mod tests {
     #[test]
     fn a_link_keeps_where_it_points() {
         use super::*;
-        let blocks = preview_file("See [the guide](https://whimsical.com/learn) and [notes](docs/plan.md).\n");
+        let blocks = preview_file("See [the guide](https://example.com/help) and [notes](docs/plan.md).\n");
         let Block::Paragraph { text, .. } = &blocks[0] else { panic!("{blocks:?}") };
         let links: Vec<(&str, Option<&str>)> =
             text.iter().map(|span| (span.text.as_str(), span.link.as_deref())).collect();
@@ -382,7 +382,7 @@ mod tests {
             links,
             [
                 ("See ", None),
-                ("the guide", Some("https://whimsical.com/learn")),
+                ("the guide", Some("https://example.com/help")),
                 (" and ", None),
                 ("notes", Some("docs/plan.md")),
                 (".", None)

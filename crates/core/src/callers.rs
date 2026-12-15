@@ -16,7 +16,9 @@ use crate::task::TaskId;
 pub const SECRET_ENV: &str = "OYEZ_SECRET";
 
 /// Said to what asks to type, run, open or close without a secret the app handed out.
-pub const OUTSIDE: &str = "refused: not from one of oyez's panes or hooks, so nothing was run or typed";
+pub fn outside() -> String {
+    say!("refused: not from one of oyez's panes or hooks, so nothing was run or typed")
+}
 
 /// 128 random bits from the OS, said as 32 hex digits.
 #[derive(Clone, Copy, Eq)]
@@ -108,6 +110,8 @@ pub fn needs_proof(request: &Request) -> bool {
             | Request::OpenFile { .. }
             | Request::Send { .. }
             | Request::Wrote { .. }
+            | Request::CanStart { .. }
+            | Request::Start { .. }
     )
 }
 
@@ -122,10 +126,12 @@ pub fn place(request: &mut Request, origin: Option<&Origin>, vault: &Path) -> Re
         | Request::ReadPane { task, caller, .. }
         | Request::OpenPane { task, caller, .. }
         | Request::ClosePane { task, caller, .. }
-        | Request::OpenFile { task, caller, .. } => *caller = pane_in(task),
+        | Request::OpenFile { task, caller, .. }
+        | Request::CanStart { task, caller }
+        | Request::Start { task, caller, .. } => *caller = pane_in(task),
         Request::Wrote { task, pane, .. } => {
-            *pane = pane_in(task)
-                .ok_or_else(|| Refusal::failed(format!("only an agent in a pane of {task} writes as one")))?
+            *pane =
+                pane_in(task).ok_or_else(|| Refusal::failed(say!("only an agent in a pane of {task} writes as one")))?
         }
         Request::Status { task, pane, detail, .. } if pane_in(task) != Some(*pane) => detail.resume = None,
         _ => {}
@@ -180,6 +186,7 @@ impl Drop for Pass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::PaneRef;
 
     fn task(id: &str) -> TaskId {
         TaskId::parse(id).unwrap()
@@ -224,16 +231,18 @@ mod tests {
         let acting = [
             Request::Run { task: t(), caller: None, pane: None, command: "ls".into(), name: None, now: false },
             Request::OpenPane { task: t(), caller: None, down: false, cwd: None, name: None },
-            Request::ClosePane { task: t(), caller: None, pane: PaneId(2) },
+            Request::ClosePane { task: t(), caller: None, pane: PaneRef::Number(PaneId(2)) },
             Request::OpenFile { task: t(), caller: None, path: "/a".into(), line: None },
             Request::Send { task: t(), text: "hi".into() },
             Request::Wrote { task: t(), pane: PaneId(2), path: "a.md".into() },
+            Request::CanStart { task: t(), caller: None },
+            Request::Start { task: t(), caller: None, new: task("say-hello") },
         ];
         assert!(acting.iter().all(needs_proof));
         let open = [
             Request::Ping,
             Request::ReadPane { task: t(), caller: None, pane: None, lines: 5 },
-            Request::WaitForExit { task: t(), pane: PaneId(2), seconds: 5 },
+            Request::WaitForExit { task: t(), pane: PaneRef::Number(PaneId(2)), seconds: 5 },
             Request::OpenSpace { task: t() },
         ];
         assert!(!open.iter().any(needs_proof));
@@ -269,6 +278,11 @@ mod tests {
         let read = Request::ReadPane { task: task("fix-auth"), caller: Some(PaneId(3)), pane: None, lines: 5 };
         let read = placed(read, Some(&pane("/v", "fix-auth", 1)));
         assert!(matches!(read, Request::ReadPane { caller: Some(PaneId(1)), .. }), "{read:?}");
+        let start = Request::Start { task: task("fix-auth"), caller: Some(PaneId(3)), new: task("say-hello") };
+        let start = placed(start, Some(&pane("/v", "fix-auth", 1)));
+        assert!(matches!(start, Request::Start { caller: Some(PaneId(1)), .. }), "{start:?}");
+        let can = placed(Request::CanStart { task: task("fix-auth"), caller: Some(PaneId(3)) }, None);
+        assert!(matches!(can, Request::CanStart { caller: None, .. }), "{can:?}");
         assert_eq!(placed(Request::Ping, None), Request::Ping);
     }
 

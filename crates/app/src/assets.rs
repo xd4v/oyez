@@ -19,7 +19,7 @@ pub const FONTS: [&[u8]; 4] = [
 /// picks the right one wherever it draws it.
 pub const APP_ICON: &[u8] = include_bytes!("../icon/AppIcon.icns");
 
-const ICONS: [(&str, &[u8]); 10] = [
+const ICONS: [(&str, &[u8]); 11] = [
     ("icons/sidebar.svg", include_bytes!("../assets/icons/sidebar.svg")),
     ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
     ("icons/settings.svg", include_bytes!("../assets/icons/settings.svg")),
@@ -33,6 +33,8 @@ const ICONS: [(&str, &[u8]); 10] = [
     // The task file's edit and preview (`oyez-space`, `oyez-review`).
     ("icons/edit.svg", include_bytes!("../assets/icons/edit.svg")),
     ("icons/preview.svg", include_bytes!("../assets/icons/preview.svg")),
+    // Before an address sent without https, in the status bar (`oyez-link-address`).
+    ("icons/lock-open.svg", include_bytes!("../assets/icons/lock-open.svg")),
 ];
 
 /// Icons by path, compiled into the binary: nothing to find on disk at run time.

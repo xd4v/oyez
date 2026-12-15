@@ -63,7 +63,7 @@ protected, CI actions pinned by hash, the unmaintained crates watched (`repo-har
 - **Opened** (`state-in-git-on-open`): a vault cloned by hand with `.oyez/` in git was read as it
   was until its first sync. Now, while the vault's `HEAD` holds oyez's state
   (`sync::holds_state`), what you trusted and the saved spaces are neither read nor written: a
-  move asks about every hook and says why, a space opens fresh and says why in its header, and
+  move asks about every hook, a space opens fresh and says why in its header, and
   `.atelier/` is not carried into `.oyez/` (carried, it would be untracked, and taken once git let
   it go). The way out is `git rm -rf`, not `-r`: oyez may have changed a file there since, and
   git then suggests `--cached`, which leaves the files on disk to be taken once removed. Outside

@@ -119,9 +119,22 @@ fn a_config_that_cannot_be_read_is_left_alone() {
     let original = fixture("invalid.json");
     let profile = claude(&dir, Some(&original));
     let why = profile.connect(oyez(), &backups(&dir)).unwrap_err();
-    assert!(why.contains("not valid JSON"), "{why}");
+    assert!(why.contains(": it is not JSON (") && why.ends_with("Fix that, then connect again."), "{why}");
     assert_eq!(fs::read_to_string(profile.file()).unwrap(), original, "untouched");
     assert!(!backups(&dir).exists() || fs::read_dir(backups(&dir)).unwrap().count() == 0, "nothing kept");
+}
+
+#[test]
+fn a_backup_garbled_is_none_and_disconnecting_takes_only_ours_out() {
+    let dir = TempDir::new();
+    let original = fixture("claude-like-yours.json");
+    let profile = claude(&dir, Some(&original));
+    profile.connect(oyez(), &backups(&dir)).unwrap();
+    let backup = fs::read_dir(backups(&dir)).unwrap().next().unwrap().unwrap().path();
+    fs::write(&backup, "{ garbled").unwrap();
+    profile.disconnect(&backups(&dir)).expect("ours taken out all the same");
+    let after = Json::parse(&fs::read_to_string(profile.file()).unwrap()).unwrap();
+    assert_eq!(after, Json::parse(&original).unwrap(), "yours, as it was");
 }
 
 #[test]
@@ -293,7 +306,7 @@ fn an_oyez_server_not_ours_is_left_alone_and_nothing_is_written() {
     let theirs = "[mcp_servers.oyez]\ncommand = \"npx\"\n";
     fs::write(codex.folder.join("config.toml"), theirs).unwrap();
     let why = codex.connect(oyez(), &backups(&dir)).unwrap_err();
-    assert!(why.contains("config.toml") && why.contains("not oyez's"), "{why}");
+    assert!(why.contains("config.toml") && why.contains("another server named `oyez`"), "{why}");
     assert!(!codex.file().exists(), "not even the hooks");
     assert_eq!(fs::read_to_string(codex.folder.join("config.toml")).unwrap(), theirs);
 }
@@ -368,7 +381,7 @@ fn claude_not_found_still_gets_its_hooks_and_says_its_tools_are_missing() {
     fs::create_dir_all(&other.folder).unwrap();
     fs::write(other.folder.join(".claude.json"), r#"{"mcpServers": {"oyez": {"command": "npx"}}}"#).unwrap();
     let why = other.link(oyez(), &backups(&dir), None).unwrap_err();
-    assert!(why.contains("not oyez's"), "{why}");
+    assert!(why.contains("another server named `oyez`"), "{why}");
     assert!(!other.file().exists());
 }
 
@@ -506,6 +519,46 @@ fn what_atelier_connected_moves_to_oyez_whole_and_still_undoes_to_before_atelier
     assert_eq!(pi_after, Json::parse(&later(pi_yours)).unwrap(), "only ours out, yours since kept");
     assert_eq!(fs::read_to_string(codex.folder.join("config.toml")).unwrap(), codex_yours);
     assert!(!pi.folder.join("extensions").exists() && !codex.file().exists(), "what Atelier made, gone");
+}
+
+#[test]
+fn what_is_out_of_date_is_brought_up_to_date_and_another_oyez_s_left_as_it_is() {
+    let dir = TempDir::new();
+    let (program, _) = fake_claude(&dir);
+    // Connected by an oyez since moved: its hooks run nothing.
+    let moved = Profile { harness: Harness::Claude, folder: dir.0.join(".claude-personal") };
+    fs::create_dir_all(&moved.folder).unwrap();
+    moved.link(&dir.0.join("Downloads/oyez.app/Contents/MacOS/oyez"), &backups(&dir), Some(&program)).unwrap();
+    // Connected by another copy of oyez still on this Mac: its own, and working.
+    let other = dir.0.join("dev/oyez.app/Contents/MacOS/oyez");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "").unwrap();
+    let copy = Profile { harness: Harness::Pi, folder: dir.0.join(".pi/agent") };
+    fs::create_dir_all(&copy.folder).unwrap();
+    copy.link(&other, &backups(&dir), None).unwrap();
+    let copy_s = fs::read_to_string(copy.file()).unwrap();
+    // Connected by this oyez when it wrote fewer pieces: its server since gone.
+    let partial = Profile { harness: Harness::Codex, folder: dir.0.join(".codex") };
+    fs::create_dir_all(&partial.folder).unwrap();
+    partial.link(oyez(), &backups(&dir), None).unwrap();
+    fs::write(partial.folder.join("config.toml"), "model = \"gpt-5.5\"\n").unwrap();
+    for profile in [&moved, &copy, &partial] {
+        assert_eq!(profile.linked(oyez()), Ok(Hooked::Stale), "{:?}", profile.harness);
+    }
+
+    let outdated = |dir: &TempDir| connect::outdated(&dir.0, oyez());
+    assert_eq!(outdated(&dir), [moved.clone(), partial.clone()], "not another oyez's");
+    assert_eq!(
+        connect::update(&outdated(&dir), oyez(), &backups(&dir), None),
+        Ok(1),
+        "Claude Code not found: left for now"
+    );
+    assert_eq!(partial.linked(oyez()), Ok(Hooked::Yes));
+    assert_eq!(moved.linked(oyez()), Ok(Hooked::Stale));
+    assert_eq!(connect::update(&outdated(&dir), oyez(), &backups(&dir), Some(&program)), Ok(1));
+    assert_eq!(moved.linked(oyez()), Ok(Hooked::Yes), "this oyez's now");
+    assert_eq!(fs::read_to_string(copy.file()).unwrap(), copy_s, "another oyez's, untouched");
+    assert_eq!(outdated(&dir), [], "once is enough");
 }
 
 #[test]

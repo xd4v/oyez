@@ -4,7 +4,7 @@
 //! `OYEZ_PANE`), so ids name tabs throughout; the focused tab is the shown tab of the focused
 //! pane. Pure: the app draws it, the space file saves it, the MCP server drives it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// A tab, unique within its space: what the agent protocol calls a pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -143,6 +143,7 @@ pub struct Rect {
 pub struct Closed {
     pub tab: PaneId,
     pub name: Option<String>,
+    pub handle: Option<String>,
     pub back: Back,
 }
 
@@ -226,12 +227,24 @@ pub struct Layout {
     next_id: u64,
     /// Names given to tabs (⌘R); a tab without one shows its program.
     names: BTreeMap<PaneId, String>,
+    /// Terminals' handles (`pane_handles`), a tab out of view's included (a run's).
+    handles: BTreeMap<PaneId, String>,
+    /// The handles of the last `MAX_CLOSED` tabs closed, oldest first: not given again while their
+    /// tab could come back, or an agent still names one.
+    retired: VecDeque<String>,
 }
 
 impl Default for Layout {
     /// One pane of one tab.
     fn default() -> Layout {
-        Layout { root: Node::Pane(Tabs::one(PaneId(0))), focused: PaneId(0), next_id: 1, names: BTreeMap::new() }
+        Layout {
+            root: Node::Pane(Tabs::one(PaneId(0))),
+            focused: PaneId(0),
+            next_id: 1,
+            names: BTreeMap::new(),
+            handles: BTreeMap::new(),
+            retired: VecDeque::new(),
+        }
     }
 }
 
@@ -250,12 +263,19 @@ impl Layout {
         let (mut tab_ids, mut split_ids): (Vec<u64>, Vec<u64>) =
             (tabs.iter().map(|t| t.0).collect(), splits.iter().map(|s| s.0).collect());
         if !unique(&mut tab_ids) || !unique(&mut split_ids) {
-            return Err("a tab or a split appears twice".into());
+            return Err(say!("a tab or a split appears twice"));
         }
         root.clamp_ratios();
         names.retain(|tab, name| tabs.contains(tab) && !name.trim().is_empty());
         let next_id = tab_ids.iter().chain(&split_ids).max().map_or(0, |max| max + 1);
-        let mut layout = Layout { focused: root.first_shown(), root, next_id, names };
+        let mut layout = Layout {
+            focused: root.first_shown(),
+            root,
+            next_id,
+            names,
+            handles: BTreeMap::new(),
+            retired: VecDeque::new(),
+        };
         layout.focus(focused);
         Ok(layout)
     }
@@ -295,7 +315,9 @@ impl Layout {
                 (split(Axis::Row, HALF, pane(group, agent), pane(beside, task_file)), agent)
             }
         };
-        let arranged = Layout::restore(*root, focus, self.names.clone()).expect("every tab once, by construction");
+        let mut arranged = Layout::restore(*root, focus, self.names.clone()).expect("every tab once, by construction");
+        arranged.handles = self.handles.clone();
+        arranged.retired = self.retired.clone();
         (arranged, made)
     }
 
@@ -548,7 +570,11 @@ impl Layout {
     pub fn close_tab(&mut self, tab: PaneId) -> Option<Closed> {
         let back = self.take_out(tab)?;
         let name = self.names.remove(&tab);
-        Some(Closed { tab, name, back })
+        let handle = self.handles.remove(&tab);
+        if let Some(handle) = &handle {
+            self.retire(handle.clone());
+        }
+        Some(Closed { tab, name, handle, back })
     }
 
     /// Puts a closed tab back where it was (`close_tab`), focused, under its name: into its pane at
@@ -591,6 +617,10 @@ impl Layout {
         }
         if let Some(name) = &closed.name {
             self.names.insert(tab, name.clone());
+        }
+        if let Some(handle) = closed.handle.as_deref().filter(|handle| self.by_handle(handle).is_none()) {
+            self.retired.retain(|retired| retired != handle);
+            self.handles.insert(tab, handle.to_string());
         }
         self.focus(tab)
     }
@@ -711,6 +741,59 @@ impl Layout {
 
     pub fn name(&self, tab: PaneId) -> Option<&str> {
         self.names.get(&tab).map(String::as_str)
+    }
+
+    /// A terminal's handle, once given.
+    pub fn handle(&self, tab: PaneId) -> Option<&str> {
+        self.handles.get(&tab).map(String::as_str)
+    }
+
+    /// Every handle given, by tab.
+    pub fn handles(&self) -> &BTreeMap<PaneId, String> {
+        &self.handles
+    }
+
+    /// `tab`'s handle, given now if it has none, `seed` choosing among those not taken.
+    pub fn give_handle(&mut self, tab: PaneId, seed: u64) -> &str {
+        if !self.handles.contains_key(&tab) {
+            let handle = crate::pane_handles::pick(&self.taken_handles(), seed);
+            self.handles.insert(tab, handle);
+        }
+        &self.handles[&tab]
+    }
+
+    /// Gives `tab` a handle kept from before (a saved space's); refused when another tab has it.
+    pub fn set_handle(&mut self, tab: PaneId, handle: &str) -> bool {
+        if self.by_handle(handle).is_some_and(|other| other != tab) {
+            return false;
+        }
+        self.handles.insert(tab, handle.to_string());
+        true
+    }
+
+    /// The tab a handle names, if one has it.
+    pub fn by_handle(&self, handle: &str) -> Option<PaneId> {
+        self.handles.iter().find(|(_, given)| *given == handle).map(|(tab, _)| *tab)
+    }
+
+    /// The handles a new tab may not have: those given, and those of the tabs closed last.
+    pub fn taken_handles(&self) -> Vec<&str> {
+        self.handles.values().chain(&self.retired).map(String::as_str).collect()
+    }
+
+    /// Lets go of the handle of a tab that was never in the layout (a run kept out of view), as
+    /// closing a tab does.
+    pub fn release(&mut self, tab: PaneId) {
+        if let Some(handle) = self.handles.remove(&tab) {
+            self.retire(handle);
+        }
+    }
+
+    fn retire(&mut self, handle: String) {
+        if self.retired.len() >= MAX_CLOSED {
+            self.retired.pop_front();
+        }
+        self.retired.push_back(handle);
     }
 
     /// Sets a split's ratio, kept within `MIN_RATIO` of either end.
@@ -1444,6 +1527,70 @@ mod tests {
         layout.rename(pane, "logs");
         assert!(layout.close(pane));
         assert_eq!(layout.name(pane), None);
+    }
+
+    #[test]
+    fn a_tab_keeps_its_handle_until_closed_and_gets_it_back_reopened() {
+        let mut layout = Layout::default();
+        let pane = layout.split(Axis::Row);
+        assert_eq!(layout.handle(pane), None);
+        let handle = layout.give_handle(pane, 1).to_string();
+        assert!(crate::pane_handles::is_handle(&handle), "{handle}");
+        assert_eq!(layout.give_handle(pane, 2), handle, "given once");
+        assert_eq!(layout.by_handle(&handle), Some(pane));
+        let closed = layout.close_tab(pane).unwrap();
+        assert_eq!(closed.handle.as_deref(), Some(handle.as_str()));
+        assert_eq!((layout.handle(pane), layout.by_handle(&handle)), (None, None));
+        assert!(layout.reopen(&closed));
+        assert_eq!(layout.handle(pane), Some(handle.as_str()), "back under its handle");
+    }
+
+    #[test]
+    fn a_handle_closed_is_not_given_again_while_its_tab_could_come_back() {
+        let mut layout = Layout::default();
+        let first = layout.split(Axis::Row);
+        let handle = layout.give_handle(first, 1).to_string();
+        layout.close_tab(first);
+        assert!(layout.taken_handles().contains(&handle.as_str()), "closed, it could come back");
+        // A run kept out of view, never in the layout, closes too.
+        let run = layout.reserve();
+        let run_handle = layout.give_handle(run, 2).to_string();
+        layout.release(run);
+        assert_eq!(layout.by_handle(&run_handle), None);
+        assert!(layout.taken_handles().contains(&run_handle.as_str()));
+        for seed in 0..MAX_CLOSED as u64 - 1 {
+            let tab = layout.new_tab();
+            layout.give_handle(tab, 100 + seed);
+            layout.close_tab(tab);
+        }
+        assert!(!layout.taken_handles().contains(&handle.as_str()), "free once out of the last closed");
+        assert!(layout.taken_handles().contains(&run_handle.as_str()));
+    }
+
+    #[test]
+    fn a_tab_reopened_whose_handle_was_given_meanwhile_gets_a_new_one_when_asked() {
+        let mut layout = Layout::default();
+        let pane = layout.split(Axis::Row);
+        let handle = layout.give_handle(pane, 1).to_string();
+        let closed = layout.close_tab(pane).unwrap();
+        for _ in 0..=MAX_CLOSED {
+            let tab = layout.new_tab();
+            layout.close_tab(tab);
+        }
+        let other = layout.new_tab();
+        layout.set_handle(other, &handle);
+        assert!(layout.reopen(&closed));
+        assert_eq!(layout.handle(pane), None, "never two tabs under one handle");
+        assert_ne!(layout.give_handle(pane, 1), handle);
+    }
+
+    #[test]
+    fn a_layout_arranged_keeps_its_handles() {
+        let mut layout = Layout::default();
+        let handle = layout.give_handle(PaneId(0), 1).to_string();
+        let roles = Roles { task_file: None, diff: None, agent: None };
+        let (arranged, _) = layout.arranged(Preset::AgentTask, roles);
+        assert_eq!(arranged.handle(PaneId(0)), Some(handle.as_str()));
     }
 
     #[test]

@@ -98,15 +98,15 @@ pub fn show_many(dir: &Path, specs: &[String]) -> Result<Vec<Option<String>>, St
     match crate::process::output_given(git, Some(input.into_bytes()), TIMEOUT) {
         Ok(Some(out)) if out.status.success() => parse_batch(&out.stdout, specs.len()),
         Ok(Some(out)) => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-        Ok(None) => Err(format!("git cat-file took longer than {} s and was stopped", TIMEOUT.as_secs())),
-        Err(e) => Err(format!("cannot run git: {e}")),
+        Ok(None) => Err(say!("git cat-file took longer than {} s and was stopped.", TIMEOUT.as_secs())),
+        Err(e) => Err(not_run(&e)),
     }
 }
 
 /// `git cat-file --batch`'s output for `count` objects asked: each `<sha> <type> <size>\n`, its
 /// bytes and a newline, or `<spec> missing\n`.
 fn parse_batch(bytes: &[u8], count: usize) -> Result<Vec<Option<String>>, String> {
-    let short = || "git cat-file answered short".to_string();
+    let short = || say!("git cat-file answered short.");
     let mut read = Vec::with_capacity(count);
     let mut at = 0;
     while read.len() < count {
@@ -154,11 +154,23 @@ fn output_given(dir: &Path, args: &[&str], input: Option<Vec<u8>>, timeout: Dura
             let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
             // Some commands answer by their exit alone: a failure is never said as nothing.
             let exit = out.status.code().map_or_else(|| "stopped".to_string(), |code| format!("exit {code}"));
-            Err(if said.is_empty() { format!("git {} failed ({exit})", args.join(" ")) } else { said })
+            Err(if said.is_empty() {
+                say!("git {} ended with {exit}, and said nothing.", args.join(" "))
+            } else {
+                said
+            })
         }
-        Ok(None) => Err(format!("git {} took longer than {} s and was stopped", args.join(" "), timeout.as_secs())),
-        Err(e) => Err(format!("cannot run git: {e}")),
+        Ok(None) => Err(say!("git {} took longer than {} s and was stopped.", args.join(" "), timeout.as_secs())),
+        Err(e) => Err(not_run(&e)),
     }
+}
+
+/// Why git did not run at all: on a Mac, its command line tools are missing, nearly always.
+fn not_run(e: &std::io::Error) -> String {
+    say!(
+        "oyez could not run git ({}). Install Apple's command line tools (xcode-select --install), then try again.",
+        crate::words::disk(e)
+    )
 }
 
 #[cfg(test)]
@@ -171,7 +183,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         run(&dir, &["init", "-q"]).unwrap();
         let why = run(&dir, &["rev-parse", "--verify", "--quiet", "nothing"]).unwrap_err();
-        assert_eq!(why, "git rev-parse --verify --quiet nothing failed (exit 1)");
+        assert_eq!(why, "git rev-parse --verify --quiet nothing ended with exit 1, and said nothing.");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

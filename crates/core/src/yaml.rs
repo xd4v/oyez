@@ -86,7 +86,9 @@ fn read(lines: &[(usize, Line<'_>)], blocks: bool) -> Result<Vec<Entry>, ParseEr
     let mut reader = Reader { lines, at: 0, last_end: lines.first().map_or(0, |(_, l)| l.start), blocks };
     let entries = reader.entries(0)?;
     match reader.peek()? {
-        Some((number, _, _)) => Err(error(number, "unexpected indentation; nested keys line up under their parent")),
+        Some((number, _, _)) => {
+            Err(error(number, &say!("an indent where nothing nests: nested keys line up under their parent")))
+        }
         None => Ok(entries),
     }
 }
@@ -113,7 +115,7 @@ impl<'a> Reader<'_, 'a> {
             }
             let indent = &line.content[..line.content.len() - trimmed.len()];
             if indent.contains('\t') {
-                return Err(error(number, "indent with spaces, not tabs"));
+                return Err(error(number, &say!("indent with spaces, not tabs")));
             }
             return Ok(Some((number, line, indent.len())));
         }
@@ -133,11 +135,14 @@ impl<'a> Reader<'_, 'a> {
                 break;
             }
             if at > indent {
-                return Err(error(number, "unexpected indentation; nested keys line up under their parent"));
+                return Err(error(
+                    number,
+                    &say!("an indent where nothing nests: nested keys line up under their parent"),
+                ));
             }
             let content = &line.content[indent..];
             if is_item(content) {
-                return Err(error(number, "a `- item` line must follow a `key:` line"));
+                return Err(error(number, &say!("a `- item` line must follow a `key:` line")));
             }
             self.take(&line);
 
@@ -148,14 +153,14 @@ impl<'a> Reader<'_, 'a> {
                 rest.is_empty() || rest.starts_with([' ', '\t'])
             });
             let Some((key, rest)) = colon.map(|at| (&content[..at], &content[at + 1..])) else {
-                return Err(error(number, "expected `key: value`"));
+                return Err(error(number, &say!("expected `key: value`")));
             };
             let key_byte = |b: u8| b.is_ascii_alphanumeric() || b"_-./:@~+".contains(&b);
             if key.is_empty() || !key.bytes().all(key_byte) {
-                return Err(error(number, "a key is letters, digits and `_-./:@~+`, with no spaces"));
+                return Err(error(number, &say!("a key is letters, digits and `_-./:@~+`, with no spaces")));
             }
             if entries.iter().any(|e| e.key == key) {
-                return Err(error(number, &format!("`{key}` appears twice")));
+                return Err(error(number, &say!("`{key}` appears twice")));
             }
 
             let value_start = line.start + line.content.len() - rest.trim_start().len();
@@ -189,7 +194,7 @@ impl<'a> Reader<'_, 'a> {
                     break;
                 }
                 if item_at != at {
-                    return Err(error(number, "list items line up under each other"));
+                    return Err(error(number, &say!("list items line up under each other")));
                 }
                 self.take(&line);
                 let item = content[1..].trim_start();
@@ -216,7 +221,7 @@ impl<'a> Reader<'_, 'a> {
                     if self.peek()?.is_some_and(|(_, _, next)| next == column) {
                         for entry in self.entries(column)? {
                             if keys.iter().any(|kept| kept.key == entry.key) {
-                                return Err(error(entry.line, &format!("`{}` appears twice", entry.key)));
+                                return Err(error(entry.line, &say!("`{}` appears twice", entry.key)));
                             }
                             keys.push(entry);
                         }
@@ -258,7 +263,7 @@ impl<'a> Reader<'_, 'a> {
             return Ok(None);
         }
         if text.starts_with('>') {
-            return Err(error(number, "`>` is not supported: write `|`, which keeps each line as written"));
+            return Err(error(number, &say!("`>` is not supported: write `|`, which keeps each line as written")));
         }
         let Some(header) = text.strip_prefix('|') else { return Ok(None) };
         let (chomp, rest) = match header.chars().next() {
@@ -267,7 +272,7 @@ impl<'a> Reader<'_, 'a> {
         };
         let after = rest.trim_start();
         if !after.is_empty() && !(after.starts_with('#') && rest.len() > after.len()) {
-            return Err(error(number, "a `|` (or `|-`, `|+`) ends its line; its text is the lines under it"));
+            return Err(error(number, &say!("a `|` (or `|-`, `|+`) ends its line; its text is the lines under it")));
         }
         // Each line read, blank ones too, and the last with text: its place and how many were
         // read by then.
@@ -341,7 +346,7 @@ pub(crate) fn scalar(text: &str, in_list: bool, line: usize) -> Result<(String, 
         Some('"') => {
             let (value, len) = double_quoted(text, line)?;
             if !rest_is_comment_or_end(&text[len..]) {
-                return Err(error(line, "unexpected text after a quoted value"));
+                return Err(error(line, &say!("more text after a quoted value")));
             }
             Ok((value, Some(len)))
         }
@@ -356,26 +361,26 @@ pub(crate) fn scalar(text: &str, in_list: bool, line: usize) -> Result<(String, 
                         continue;
                     }
                     if !rest_is_comment_or_end(&text[i + 1..]) {
-                        return Err(error(line, "unexpected text after a quoted value"));
+                        return Err(error(line, &say!("more text after a quoted value")));
                     }
                     return Ok((value, Some(i + 1)));
                 }
                 value.push(c);
             }
-            Err(error(line, "a quoted value is never closed; values stay on one line"))
+            Err(error(line, &say!("a quoted value is never closed; values stay on one line")))
         }
         Some(c)
             if "&*!|>{}[]%@`".contains(c)
                 || (c == '-' && text[1..].starts_with(' '))
                 || (c == '?' && text[1..].starts_with(' ')) =>
         {
-            Err(error(line, "not supported in a task file: keep values to plain text, quotes and lists"))
+            Err(error(line, &say!("not supported in a task file: keep values to plain text, quotes and lists")))
         }
         _ => {
             let end = plain_end(text);
             let value = text[..end].trim_end();
             if value.contains(": ") || value.ends_with(':') {
-                return Err(error(line, "a value with `: ` needs quotes"));
+                return Err(error(line, &say!("a value with `: ` needs quotes")));
             }
             Ok((value.to_string(), (end < text.len()).then_some(value.len())))
         }
@@ -411,16 +416,16 @@ fn double_quoted(text: &str, line: usize) -> Result<(String, usize), ParseError>
                             .ok()
                             .filter(|_| hex.len() == 4)
                             .and_then(char::from_u32)
-                            .ok_or_else(|| error(line, "`\\u` takes four hex digits"))?
+                            .ok_or_else(|| error(line, &say!("`\\u` takes four hex digits")))?
                     }
-                    _ => return Err(error(line, "unknown escape in a quoted value")),
+                    _ => return Err(error(line, &say!("unknown escape in a quoted value"))),
                 };
                 value.push(escaped);
             }
             c => value.push(c),
         }
     }
-    Err(error(line, "a quoted value is never closed; values stay on one line"))
+    Err(error(line, &say!("a quoted value is never closed; values stay on one line")))
 }
 
 /// Reads a one-line `[a, b]` list. Returns the items and how many bytes the list took.
@@ -435,7 +440,7 @@ pub(crate) fn flow_list(text: &str, line: usize) -> Result<(Vec<String>, usize),
             return finish_flow_list(text, at + 1, items, line);
         }
         if trimmed.is_empty() {
-            return Err(error(line, "a `[` list is never closed; lists stay on one line"));
+            return Err(error(line, &say!("a `[` list is never closed; lists stay on one line")));
         }
         let (item, len) = if trimmed.starts_with(['"', '\'']) {
             let (item, len) = scalar(trimmed, true, line)?;
@@ -444,7 +449,7 @@ pub(crate) fn flow_list(text: &str, line: usize) -> Result<(Vec<String>, usize),
             let len = trimmed.find([',', ']']).unwrap_or(trimmed.len());
             let item = trimmed[..len].trim_end();
             if item.is_empty() || item.contains(['[', '{', '}', '#']) {
-                return Err(error(line, "a list item is plain text or quoted"));
+                return Err(error(line, &say!("a list item is plain text or quoted")));
             }
             (item.to_string(), len)
         };
@@ -456,7 +461,7 @@ pub(crate) fn flow_list(text: &str, line: usize) -> Result<(Vec<String>, usize),
         match trimmed.chars().next() {
             Some(',') => at += 1,
             Some(']') => return finish_flow_list(text, at + 1, items, line),
-            _ => return Err(error(line, "a `[` list is never closed; lists stay on one line")),
+            _ => return Err(error(line, &say!("a `[` list is never closed; lists stay on one line"))),
         }
     }
 }
@@ -472,7 +477,7 @@ fn finish_flow_list(
     if trimmed.is_empty() || (trimmed.starts_with('#') && after.len() > trimmed.len()) {
         Ok((items, len))
     } else {
-        Err(error(line, "unexpected text after a list"))
+        Err(error(line, &say!("more text after a list")))
     }
 }
 

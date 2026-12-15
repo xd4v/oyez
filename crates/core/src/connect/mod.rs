@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub use crate::agents::Harness;
 use crate::json::Json;
 
+pub mod listing;
 pub mod server;
 use crate::quote::{first_word, shell_word};
 use crate::renamed;
@@ -125,8 +126,8 @@ fn fields(text: Option<&str>) -> Result<Vec<(String, Json)>, String> {
         None | Some("") => Ok(Vec::new()),
         Some(text) => match Json::parse(text) {
             Ok(Json::Object(fields)) => Ok(fields),
-            Ok(_) => Err("it is not a JSON object".into()),
-            Err(e) => Err(format!("it is not valid JSON ({e})")),
+            Ok(_) => Err(say!("it is not a JSON object")),
+            Err(e) => Err(say!("it is not JSON ({e})")),
         },
     }
 }
@@ -185,13 +186,13 @@ fn trust(fields: &mut Vec<(String, Json)>) -> Result<(), String> {
         fields.push(("permissions".into(), Json::Object(Vec::new())));
     }
     let Some((_, Json::Object(permissions))) = fields.iter_mut().find(|(key, _)| key == "permissions") else {
-        return Err("its `permissions` is not a JSON object".into());
+        return Err(say!("its `permissions` is not a JSON object"));
     };
     if !permissions.iter().any(|(key, _)| key == "allow") {
         permissions.push(("allow".into(), Json::Array(Vec::new())));
     }
     let Some((_, Json::Array(allow))) = permissions.iter_mut().find(|(key, _)| key == "allow") else {
-        return Err("its `permissions.allow` is not a JSON list".into());
+        return Err(say!("its `permissions.allow` is not a JSON list"));
     };
     allow.retain(|rule| !rule.as_str().is_some_and(retired));
     for rule in trust_rules() {
@@ -245,14 +246,14 @@ pub fn add_hooks(text: Option<&str>, oyez: &Path, harness: Harness, resume: &str
         fields.push(("hooks".into(), Json::Object(Vec::new())));
     }
     let Some((_, Json::Object(events))) = fields.iter_mut().find(|(key, _)| key == "hooks") else {
-        return Err("its `hooks` is not a JSON object".into());
+        return Err(say!("its `hooks` is not a JSON object"));
     };
     for (event, matcher, word) in hooks(harness) {
         if !events.iter().any(|(key, _)| key == event) {
             events.push((event.to_string(), Json::Array(Vec::new())));
         }
         let Some((_, Json::Array(groups))) = events.iter_mut().find(|(key, _)| key == event) else {
-            return Err(format!("its `hooks.{event}` is not a JSON list"));
+            return Err(say!("its `hooks.{event}` is not a JSON list"));
         };
         let handler = Json::object([
             ("type", Json::str("command")),
@@ -559,7 +560,9 @@ impl Profile {
             (Harness::Codex, Piece::Server) => server::toml_state(text, oyez),
             (_, Piece::Server) => server::json_state(text, &server::pi_entry(oyez)),
         };
-        state.map_err(|why| format!("{}: {why}", self.file_of(piece).display()))
+        state.map_err(|why| {
+            say!("oyez could not read {}: {why}. Fix that, then connect again.", shown(&self.file_of(piece)))
+        })
     }
 
     /// A file's text with what connecting puts there.
@@ -570,7 +573,9 @@ impl Profile {
             (Harness::Codex, Piece::Server) => server::add_toml(text, oyez),
             (_, Piece::Server) => server::add_json(text, server::pi_entry(oyez)),
         };
-        added.map_err(|why| format!("{} was left as it is: {why}", self.file_of(piece).display()))
+        added.map_err(|why| {
+            say!("oyez could not add itself to {}: {why}. Fix that, then connect again.", shown(&self.file_of(piece)))
+        })
     }
 
     /// A file's text without what connecting put there: `None`, the file goes (pi's extension).
@@ -581,7 +586,12 @@ impl Profile {
             (Harness::Codex, Piece::Server) => Ok(Some(server::remove_toml(text))),
             (_, Piece::Server) => server::remove_json(text).map(Some),
         };
-        removed.map_err(|why| format!("{} was left as it is: {why}", self.file_of(piece).display()))
+        removed.map_err(|why| {
+            say!(
+                "oyez could not take itself out of {}: {why}. Fix that, then disconnect again.",
+                shown(&self.file_of(piece))
+            )
+        })
     }
 
     /// Whether anything Atelier connected is still in its files: its hooks, its trust in its tools,
@@ -612,10 +622,20 @@ impl Profile {
     fn drop_atelier_extension(&self) -> Result<(), String> {
         match self.atelier_extension().map(std::fs::remove_file) {
             Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(format!("cannot remove Atelier's {}: {e}", renamed::PI_EXTENSION))
+                let folder = shown(&self.folder.join("extensions"));
+                Err(say!(
+                    "Atelier's {} could not be taken out of {folder}: {}. Remove it by hand.",
+                    renamed::PI_EXTENSION,
+                    crate::words::disk(&e)
+                ))
             }
             _ => Ok(()),
         }
+    }
+
+    /// The `oyez` its hooks run: none without ours. Reads the disk.
+    pub fn runs(&self) -> Option<PathBuf> {
+        hooks_run(self.harness, &self.read(Piece::Hooks).ok().flatten()?)
     }
 
     /// Whether its files have what connecting writes in them, for this `oyez`. Reads the disk.
@@ -686,13 +706,13 @@ impl Profile {
             write_file(&record, &kept.to_json())?;
             let target = self.target(piece);
             if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
+                std::fs::create_dir_all(parent).map_err(|e| unmade(parent, &e))?;
             }
             meanwhile();
             crate::fs::write_if_unchanged(&target, current.as_deref(), written.as_bytes())
-                .map_err(|e| format!("cannot write {}: {e}", file.display()))
+                .map_err(|e| unwritten(&file, &e))
         };
-        let mut failed = format!("{} kept changing while oyez wrote to it: try again", file.display());
+        let mut failed = kept_changing(&file);
         for _ in 0..ATTEMPTS {
             match attempt() {
                 Ok(true) => return Ok(()),
@@ -708,13 +728,13 @@ impl Profile {
         // the earlier connect's, whose `written` is what the config still holds.
         let restored = match &earlier {
             None => match std::fs::remove_file(&record) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(crate::words::disk(&e)),
                 _ => Ok(()),
             },
             Some(earlier) => write_file(&record, &earlier.to_json()),
         };
         if let Err(e) = restored {
-            failed = format!("{failed}; and oyez's backup {} could not be put back: {e}", record.display());
+            failed = say!("{failed} And oyez's backup of it, {}, could not be put back: {e}.", shown(&record));
         }
         Err(failed)
     }
@@ -732,7 +752,7 @@ impl Profile {
         let mut failed: Vec<String> =
             self.pieces().iter().filter_map(|piece| self.disconnect_piece(*piece, backups, meanwhile).err()).collect();
         failed.extend(self.drop_atelier_extension().err());
-        if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+        if failed.is_empty() { Ok(()) } else { Err(failed.join(" ")) }
     }
 
     fn disconnect_piece(&self, piece: Piece, backups: &Path, meanwhile: &mut dyn FnMut()) -> Result<(), String> {
@@ -740,7 +760,9 @@ impl Profile {
         let record = self.record(piece, backups);
         let kept = Record::load(&record)?;
         let remove = |path: &Path| match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot remove {}: {e}", path.display())),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(say!("{} could not be removed: {}.", shown(path), crate::words::disk(&e)))
+            }
             _ => Ok(()),
         };
         let mut done = false;
@@ -759,13 +781,13 @@ impl Profile {
                 (None, Some(current)) => crate::fs::remove_if_unchanged(&self.target(piece), current),
                 (None, None) => Ok(true),
             }
-            .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            .map_err(|e| unwritten(&file, &e))?;
             if done {
                 break;
             }
         }
         if !done {
-            return Err(format!("{} kept changing while oyez wrote to it: try again", file.display()));
+            return Err(kept_changing(&file));
         }
         // A folder oyez made for its file goes with it, if nothing else is in it.
         if kept.as_ref().is_some_and(|kept| kept.made_folder)
@@ -790,7 +812,7 @@ impl Profile {
     fn registered(&self, oyez: &Path) -> Result<Hooked, String> {
         let path = self.claude_json();
         server::json_state(read_text(&path)?.as_deref(), &server::entry(oyez))
-            .map_err(|why| format!("{}: {why}", path.display()))
+            .map_err(|why| say!("oyez could not read {}: {why}. Fix that, then connect again.", shown(&path)))
     }
 
     /// The servers of ours Claude Code has, by name: oyez's, and Atelier's from before.
@@ -810,9 +832,15 @@ impl Profile {
         let said = format!("claude {}", args[..2].join(" "));
         match crate::process::output_within(command, CLAUDE_TIMEOUT) {
             Ok(Some(out)) if out.status.success() => Ok(()),
-            Ok(Some(out)) => Err(format!("{said} failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
-            Ok(None) => Err(format!("{said} did not answer within {}s", CLAUDE_TIMEOUT.as_secs())),
-            Err(e) => Err(format!("cannot run {}: {e}", program.display())),
+            Ok(Some(out)) => {
+                let printed = String::from_utf8_lossy(&out.stderr).into_owned();
+                let words = say!("Claude Code did not take oyez's tools: `{said}` said no. Try again.");
+                Err(crate::words::Trouble::new(words).printed(printed).to_string())
+            }
+            Ok(None) => {
+                Err(say!("Claude Code did not answer `{said}` within {} s. Try again.", CLAUDE_TIMEOUT.as_secs()))
+            }
+            Err(e) => Err(say!("Claude Code would not start ({}). Try again.", crate::words::disk(&e))),
         }
     }
 
@@ -835,9 +863,10 @@ impl Profile {
         let registered = self.registered(oyez)?;
         self.connect(oyez, backups)?;
         let Some(program) = program else {
-            return Err("Claude Code was not found where your shell looks, so it cannot be given oyez's tools: \
-                        connect again once it is"
-                .into());
+            return Err(say!(
+                "Claude Code was not found where your shell looks, so it cannot be given oyez's tools. \
+                 Connect again once it is."
+            ));
         };
         let entry = server::entry(oyez).to_string();
         // Atelier's server first, under its old name; then how oyez's stands without it.
@@ -869,15 +898,16 @@ impl Profile {
                         failed.extend(self.claude(program, &["mcp", "remove", "--scope", "user", name]).err());
                     }
                 }
-                None if !ours.is_empty() => failed.push(format!(
-                    "Claude Code was not found where your shell looks, so its `{}` server stays in {}",
+                None if !ours.is_empty() => failed.push(say!(
+                    "Claude Code was not found where your shell looks, so its `{}` server stays in {}. \
+                     Disconnect again once it is.",
                     ours.join("` and `"),
-                    self.claude_json().display()
+                    shown(&self.claude_json())
                 )),
                 None => {}
             }
         }
-        if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+        if failed.is_empty() { Ok(()) } else { Err(failed.join(" ")) }
     }
 
     /// Where a file's backup is kept: named after the harness and the folder (and the server's
@@ -904,8 +934,28 @@ fn read_text(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        Err(e) => Err(say!("{} could not be read: {}.", shown(path), crate::words::disk(&e))),
     }
+}
+
+/// A path as a message says it: from your home, `~/.claude/settings.json`.
+fn shown(path: &Path) -> String {
+    crate::paths::tilde(path, std::env::home_dir().as_deref())
+}
+
+/// A folder that could not be made.
+fn unmade(folder: &Path, e: &std::io::Error) -> String {
+    say!("{} could not be made: {}.", shown(folder), crate::words::disk(e))
+}
+
+/// A file that could not be written.
+fn unwritten(file: &Path, e: &std::io::Error) -> String {
+    say!("{} could not be written: {}.", shown(file), crate::words::disk(e))
+}
+
+/// A config its agent rewrote each time oyez read it.
+fn kept_changing(file: &Path) -> String {
+    say!("{} kept changing as oyez wrote to it, so oyez did not change it. Try again.", shown(file))
 }
 
 /// How many times a write is tried while the agent keeps rewriting its config.
@@ -915,25 +965,21 @@ const ATTEMPTS: usize = 3;
 /// backup holds what the config holds (an `env` may have secrets).
 fn private_backups(backups: &Path, record: &Path) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(backups)
-        .map_err(|e| format!("cannot make {}: {e}", backups.display()))?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(backups).map_err(|e| unmade(backups, &e))?;
     if !record.exists() {
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(record)
-            .map_err(|e| format!("cannot write {}: {e}", record.display()))?;
+            .map_err(|e| unwritten(record, &e))?;
     }
     Ok(())
 }
 
 /// Writes a file atomically, keeping the permissions of the one it replaces.
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
-    crate::fs::write_atomic(path, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    crate::fs::write_atomic(path, text.as_bytes()).map_err(|e| unwritten(path, &e))
 }
 
 /// What a connect kept: the file as it was (`None`: there was none), whether oyez made its
@@ -960,20 +1006,23 @@ impl Record {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("cannot read oyez's backup {}: {e}", path.display())),
+            Err(e) => return Err(say!("oyez's backup {} could not be read: {}.", shown(path), crate::words::disk(&e))),
         };
         // Made private, then cut off before a byte of it: the config was never touched (the
         // backup is always written first), so there is nothing to go back to.
         if text.is_empty() {
             return Ok(None);
         }
-        let unreadable = || format!("oyez's backup {} is unreadable", path.display());
-        let json = Json::parse(&text).map_err(|_| unreadable())?;
+        // Garbled: none, as if never kept. A disconnect then takes only what is oyez's out and keeps
+        // the rest; a connect keeps the file as it is now.
+        let Ok(json) = Json::parse(&text) else { return Ok(None) };
+        let text_of = |key: &str| json.get(key).and_then(Json::as_str);
+        let (Some(file), Some(written)) = (text_of("file"), text_of("written")) else { return Ok(None) };
         Ok(Some(Record {
-            file: PathBuf::from(json.get("file").and_then(Json::as_str).ok_or_else(unreadable)?),
-            original: json.get("original").and_then(Json::as_str).map(String::from),
+            file: PathBuf::from(file),
+            original: text_of("original").map(String::from),
             made_folder: json.get("made_folder") == Some(&Json::Bool(true)),
-            written: json.get("written").and_then(Json::as_str).ok_or_else(unreadable)?.to_string(),
+            written: written.to_string(),
         }))
     }
 }
@@ -997,7 +1046,57 @@ pub fn migrate(home: &Path, oyez: &Path, backups: &Path, claude: Option<&Path>) 
             Err(why) => failed.push(why),
         }
     }
-    if failed.is_empty() { Ok(moved) } else { Err(failed.join("; ")) }
+    if failed.is_empty() { Ok(moved) } else { Err(failed.join(" ")) }
+}
+
+/// The profiles connected before that are out of date with this `oyez`: some of what connecting
+/// writes is missing or older. Not one another copy of oyez still on this Mac runs: its own, and
+/// working. Reads the disk.
+pub fn outdated(home: &Path, oyez: &Path) -> Vec<Profile> {
+    let outdated = |profile: &Profile| match profile.linked(oyez) {
+        Ok(state) => to_update(&state, profile.runs().as_deref(), oyez, Path::is_file),
+        Err(_) => false,
+    };
+    profiles(home).into_iter().filter(outdated).collect()
+}
+
+/// Brings `profiles` up to date with this `oyez`, as a connect does (backed up, merged, its first
+/// backup kept for an exact undo): how many were, or what could not be. You connected them;
+/// keeping them working asks nothing more (David, 13 December 2026). Claude Code's is left for
+/// now when `claude` is not found: its tools go through it. Reads and writes the agents' files,
+/// and runs `claude`: off the UI thread.
+pub fn update(profiles: &[Profile], oyez: &Path, backups: &Path, claude: Option<&Path>) -> Result<usize, String> {
+    let mut updated = 0;
+    let mut failed = Vec::new();
+    for profile in profiles.iter().filter(|profile| profile.harness != Harness::Claude || claude.is_some()) {
+        match profile.link(oyez, backups, claude) {
+            Ok(()) => updated += 1,
+            Err(why) => failed.push(why),
+        }
+    }
+    if failed.is_empty() { Ok(updated) } else { Err(failed.join(" ")) }
+}
+
+/// Whether a connection is to be brought up to date with this `oyez`: some of it is missing or
+/// older, and its hooks do not run another oyez that `exists`.
+fn to_update(state: &Hooked, runs: Option<&Path>, oyez: &Path, exists: impl Fn(&Path) -> bool) -> bool {
+    *state == Hooked::Stale && !runs.is_some_and(|runs| runs != oyez && exists(runs))
+}
+
+/// The `oyez` a hooks file runs, as it says: none without ours (Atelier's `atl` is not).
+fn hooks_run(harness: Harness, text: &str) -> Option<PathBuf> {
+    let program = match harness {
+        // pi's extension names it once, as a JSON string.
+        Harness::Pi => {
+            let line = text.lines().find_map(|line| line.strip_prefix("const OYEZ = ")?.strip_suffix(';'))?;
+            Json::parse(line).ok()?.as_str()?.to_string()
+        }
+        _ => {
+            let fields = fields(Some(text)).ok()?;
+            handlers(&fields).into_iter().find_map(ours)?
+        }
+    };
+    (program_name(&program) == "oyez").then(|| PathBuf::from(program))
 }
 
 /// Whether a hooks config still has Atelier's hooks, or its trust in Atelier's tools.
@@ -1128,7 +1227,7 @@ mod tests {
         // The config's folder turns read-only before the write: nothing can be put beside it.
         let why = profile.connect_with(oyez(), &backups, &mut || lock(0o500)).unwrap_err();
         lock(0o700);
-        assert!(why.contains("cannot write"), "{why}");
+        assert!(why.contains("could not be written: oyez is not allowed to write there."), "{why}");
         assert_eq!(std::fs::read_to_string(profile.file()).unwrap(), BEFORE, "untouched");
         assert_eq!(std::fs::read_dir(&backups).map_or(0, |dir| dir.count()), 0, "no backup of a change never made");
         let _ = std::fs::remove_dir_all(backups.parent().unwrap());
@@ -1235,8 +1334,13 @@ mod tests {
         assert!(claude.contains(&line("PostToolUseFailure", "oyez status working")));
         // Its tools, and their trust.
         assert!(claude.contains(&line("mcp server oyez", "oyez mcp")));
-        assert!(claude.contains(&line("asks you first", "run, open_pane, close_pane, open_space")));
-        assert!(described(Harness::Codex).contains(&line("asks you first", "run, open_pane, close_pane, open_space")));
+        assert!(
+            claude.contains(&line("asks you first", "run, open_pane, close_pane, open_space, create_and_start_task"))
+        );
+        assert!(
+            described(Harness::Codex)
+                .contains(&line("asks you first", "run, open_pane, close_pane, open_space, create_and_start_task"))
+        );
         let pi = described(Harness::Pi);
         assert_eq!(pi[0], line("before_agent_start", "oyez status working --turn"), "its task's news, read");
         assert_eq!(pi[2], line("agent_settled", "oyez status done"));
@@ -1251,6 +1355,32 @@ mod tests {
     const CLAUDE: &str = "claude --resume {session}";
     const CODEX: &str = "codex resume {session}";
     const PI: &str = "pi --session {session}";
+
+    #[test]
+    fn a_hooks_file_says_which_oyez_it_runs() {
+        let other = Path::new("/Users/me/dev/oyez.app/Contents/MacOS/oyez");
+        let claude = add_hooks(None, other, Harness::Claude, CLAUDE).unwrap();
+        assert_eq!(hooks_run(Harness::Claude, &claude).as_deref(), Some(other));
+        let codex = add_hooks(None, oyez(), Harness::Codex, CODEX).unwrap();
+        assert_eq!(hooks_run(Harness::Codex, &codex).as_deref(), Some(oyez()));
+        assert_eq!(hooks_run(Harness::Pi, &pi_extension(other, PI)).as_deref(), Some(other));
+        assert_eq!(hooks_run(Harness::Claude, "{\"model\": \"opus\"}"), None, "none of ours");
+        assert_eq!(hooks_run(Harness::Claude, "{ broken"), None);
+        assert_eq!(hooks_run(Harness::Pi, "// mine\n"), None);
+    }
+
+    #[test]
+    fn a_connection_out_of_date_is_brought_up_to_date_unless_another_oyez_still_runs_it() {
+        let here = |_: &Path| true;
+        let gone = |_: &Path| false;
+        let other = Path::new("/Users/me/dev/oyez.app/Contents/MacOS/oyez");
+        assert!(to_update(&Hooked::Stale, Some(oyez()), oyez(), here), "an older oyez wrote fewer of its pieces");
+        assert!(to_update(&Hooked::Stale, None, oyez(), here), "its hooks gone, the rest still there");
+        assert!(to_update(&Hooked::Stale, Some(other), oyez(), gone), "an oyez since moved or deleted: runs nothing");
+        assert!(!to_update(&Hooked::Stale, Some(other), oyez(), here), "another copy's, and it works");
+        assert!(!to_update(&Hooked::Yes, Some(oyez()), oyez(), here), "up to date");
+        assert!(!to_update(&Hooked::No, None, oyez(), here), "never connected: never connected for you");
+    }
 
     #[test]
     fn a_hook_runs_oyez_s_own_oyez_by_its_full_path_saying_how_to_resume() {

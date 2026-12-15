@@ -138,6 +138,7 @@ fn it_lists_the_file_tools_each_with_what_it_takes() {
             "open_pane",
             "close_pane",
             "open_space",
+            "create_and_start_task",
             "open_file"
         ]
     );
@@ -435,14 +436,14 @@ fn what_an_agent_writes_is_told_to_the_app_to_commit_under_its_name() {
 
 #[test]
 fn an_agent_runs_a_command_beside_its_pane_and_waits_for_it() {
-    use oyez_core::protocol::{Reply, Request};
+    use oyez_core::protocol::{PaneRef, Reply, Request};
     use oyez_core::space::PaneId;
     use oyez_core::task::TaskId;
     let vault = Vault::new();
     let (path, heard) = fake_app(
         "run",
         vec![
-            Ok(Reply::Pane { pane: PaneId(3) }),
+            Ok(Reply::Pane { pane: PaneId(3), handle: Some("fabu".into()) }),
             Ok(Reply::Said { text: "still running \u{b7} 1m 00s".into() }),
             Ok(Reply::Said { text: "test drag ... ok".into() }),
             Ok(Reply::Said { text: "pane 1 \u{b7} bash start.sh\nTraceback".into() }),
@@ -450,8 +451,8 @@ fn an_agent_runs_a_command_beside_its_pane_and_waits_for_it() {
     );
     let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), None);
     let (failed, said) = call(&mut server, "run", r#"{"command":"cargo test","name":"tests","show_now":true}"#);
-    assert!(!failed && said.contains("pane 3") && said.contains("wait_for_exit"), "{said}");
-    let (failed, said) = call(&mut server, "wait_for_exit", r#"{"pane":3}"#);
+    assert!(!failed && said.contains("fabu") && !said.contains("pane 3") && said.contains("wait_for_exit"), "{said}");
+    let (failed, said) = call(&mut server, "wait_for_exit", r#"{"pane":"fabu"}"#);
     assert!(!failed && said.starts_with("still running"), "{said}");
     let (_, said) = call(&mut server, "read_pane", r#"{"pane":3,"lines":20}"#);
     assert_eq!(said, "test drag ... ok");
@@ -471,8 +472,13 @@ fn an_agent_runs_a_command_beside_its_pane_and_waits_for_it() {
                 name: Some("tests".into()),
                 now: true,
             },
-            Request::WaitForExit { task: task.clone(), pane: PaneId(3), seconds: 60 },
-            Request::ReadPane { task: task.clone(), caller: Some(PaneId(0)), pane: Some(PaneId(3)), lines: 20 },
+            Request::WaitForExit { task: task.clone(), pane: PaneRef::Named("fabu".into()), seconds: 60 },
+            Request::ReadPane {
+                task: task.clone(),
+                caller: Some(PaneId(0)),
+                pane: Some(PaneRef::Number(PaneId(3))),
+                lines: 20,
+            },
             Request::ReadPane { task, caller: Some(PaneId(0)), pane: None, lines: 100 },
         ],
         "its own pane and task, a minute at most, as asked"
@@ -487,7 +493,7 @@ fn with_agents_panes_off_an_agent_has_no_tool_to_open_one() {
     let answer = ask(&mut server, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
     let tools = answer.get("result").and_then(|r| r.get("tools")).and_then(Json::as_array).unwrap().to_vec();
     let names: Vec<&str> = tools.iter().filter_map(|t| t.get("name").and_then(Json::as_str)).collect();
-    for gone in ["run", "open_pane", "wait_for_exit"] {
+    for gone in ["run", "open_pane", "wait_for_exit", "create_and_start_task"] {
         assert!(!names.contains(&gone), "{gone}: {names:?}");
     }
     assert!(names.contains(&"read_pane") && names.contains(&"open_file"), "the rest stay: {names:?}");
@@ -504,18 +510,21 @@ fn with_agents_panes_off_an_agent_has_no_tool_to_open_one() {
     let call = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run","arguments":{"command":"ls"}}}"#;
     let said = ask(&mut server, call).to_string();
     assert!(said.contains("Settings") && said.contains("own shell"), "{said}");
+    let (_, said) = call_all(&mut server, "create_and_start_task", r#"{"board":"core","title":"Say hello"}"#);
+    assert!(said.contains("own shell"), "{said}");
+    assert!(!vault.0.join("boards/core/say-hello.md").exists(), "nothing created");
 }
 
 #[test]
 fn the_other_live_tools_name_their_pane_and_the_space() {
-    use oyez_core::protocol::{Code, Refusal, Reply, Request};
+    use oyez_core::protocol::{Code, PaneRef, Refusal, Reply, Request};
     use oyez_core::space::PaneId;
     use oyez_core::task::TaskId;
     let vault = Vault::new();
     let (path, heard) = fake_app(
         "panes",
         vec![
-            Ok(Reply::Pane { pane: PaneId(5) }),
+            Ok(Reply::Pane { pane: PaneId(5), handle: None }),
             Err(Refusal::new(Code::Failed, "pane 0 is your own")),
             Ok(Reply::Said { text: "pane 0 \u{b7} Claude Code".into() }),
         ],
@@ -542,7 +551,7 @@ fn the_other_live_tools_name_their_pane_and_the_space() {
                 cwd: Some("/tmp".into()),
                 name: Some("Snyk token".into()),
             },
-            Request::ClosePane { task: task.clone(), caller: Some(PaneId(0)), pane: PaneId(0) },
+            Request::ClosePane { task: task.clone(), caller: Some(PaneId(0)), pane: PaneRef::Number(PaneId(0)) },
             Request::OpenSpace { task },
         ]
     );
@@ -550,12 +559,12 @@ fn the_other_live_tools_name_their_pane_and_the_space() {
 
 #[test]
 fn an_agent_s_requests_carry_its_pane_s_secret_and_one_without_it_hears_to_reconnect() {
-    use oyez_core::callers::{OUTSIDE, Secret};
+    use oyez_core::callers::{Secret, outside};
     use oyez_core::protocol::{Refusal, Reply};
     use oyez_core::space::PaneId;
     let vault = Vault::new();
     let secret = Secret::random();
-    let (path, heard) = fake_app_sent("secret", vec![Ok(Reply::Pane { pane: PaneId(3) })]);
+    let (path, heard) = fake_app_sent("secret", vec![Ok(Reply::Pane { pane: PaneId(3), handle: None })]);
     let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), Some(secret));
     let (failed, said) = call(&mut server, "run", r#"{"command":"ls"}"#);
     assert!(!failed, "{said}");
@@ -563,7 +572,7 @@ fn an_agent_s_requests_carry_its_pane_s_secret_and_one_without_it_hears_to_recon
     let heard = heard.join().unwrap();
     assert_eq!(heard.iter().map(|sent| sent.secret).collect::<Vec<_>>(), [Some(secret)]);
     // Codex passes only what its config names: one connected before the secret names none.
-    let (path, _heard) = fake_app_sent("no-secret", vec![Err(Refusal::failed(OUTSIDE))]);
+    let (path, _heard) = fake_app_sent("no-secret", vec![Err(Refusal::failed(outside()))]);
     let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), None);
     let (failed, said) = call(&mut server, "run", r#"{"command":"ls"}"#);
     assert!(failed && said.contains("If it is, reconnect it in Settings"), "{said}");
@@ -611,4 +620,101 @@ fn an_agent_opens_a_file_beside_its_pane() {
     let opened =
         Request::OpenFile { task, caller: Some(PaneId(0)), path: file.to_string_lossy().into_owned(), line: Some(4) };
     assert_eq!(heard.join().unwrap(), [opened]);
+}
+
+/// As `call`, every text it said, a line each.
+fn call_all(server: &mut Server, tool: &str, arguments: &str) -> (bool, String) {
+    let message = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+    );
+    let answer = ask(server, &message);
+    if let Some(error) = answer.get("error") {
+        return (true, error.to_string());
+    }
+    let result = answer.get("result").unwrap_or_else(|| panic!("a result: {}", answer));
+    let failed = result.get("isError") == Some(&Json::Bool(true));
+    let content = result.get("content").and_then(Json::as_array).unwrap_or_default();
+    let texts: Vec<String> =
+        content.iter().filter_map(|text| text.get("text").and_then(Json::as_str)).map(String::from).collect();
+    (failed, texts.join("\n"))
+}
+
+#[test]
+fn an_agent_creates_a_task_and_starts_an_agent_like_itself_in_it() {
+    use oyez_core::protocol::{Reply, Request};
+    use oyez_core::space::PaneId;
+    use oyez_core::task::TaskId;
+    let vault = Vault::new();
+    let started = "started Claude Code in say-hello \u{b7} pane 0";
+    let (path, heard) = fake_app(
+        "start",
+        vec![
+            Ok(Reply::Said { text: "Claude Code".into() }),
+            Ok(Reply::Noted),
+            Ok(Reply::Said { text: started.into() }),
+        ],
+    );
+    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(2)), None);
+    let (failed, said) =
+        call_all(&mut server, "create_and_start_task", r#"{"board":"core","title":"Say hello","spec":"Hi."}"#);
+    assert!(!failed, "{said}");
+    assert!(
+        said.contains("\"id\":\"say-hello\"") && said.contains(started),
+        "what create_task says, then who started: {said}"
+    );
+    assert!(vault.read("boards/core/say-hello.md").contains("Hi."), "created as create_task creates it");
+    done(&path);
+    let (task, new) = (TaskId::parse("fix-auth").unwrap(), TaskId::parse("say-hello").unwrap());
+    assert_eq!(
+        heard.join().unwrap(),
+        [
+            Request::CanStart { task: task.clone(), caller: Some(PaneId(2)) },
+            Request::Wrote { task: task.clone(), pane: PaneId(2), path: "boards/core/say-hello.md".into() },
+            Request::Start { task, caller: Some(PaneId(2)), new },
+        ],
+        "asked before it creates, started once created"
+    );
+}
+
+#[test]
+fn a_task_is_not_created_to_start_from_a_pane_with_no_agent() {
+    use oyez_core::protocol::Refusal;
+    use oyez_core::space::PaneId;
+    let vault = Vault::new();
+    let (path, heard) = fake_app("no-agent", vec![Err(Refusal::failed(oyez_core::agents::NOT_AN_AGENT))]);
+    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(2)), None);
+    let (failed, said) = call_all(&mut server, "create_and_start_task", r#"{"board":"core","title":"Say hello"}"#);
+    assert!(failed && said == oyez_core::agents::NOT_AN_AGENT, "{said}");
+    assert!(!vault.0.join("boards/core/say-hello.md").exists(), "nothing created");
+    done(&path);
+    assert_eq!(heard.join().unwrap().len(), 1, "asked, and nothing more");
+    // Outside an oyez pane, nothing to ask.
+    let mut outside = vault.server(None);
+    let (failed, said) = call_all(&mut outside, "create_and_start_task", r#"{"board":"core","title":"Say hello"}"#);
+    assert!(failed && said.contains("oyez pane"), "{said}");
+    assert!(!vault.0.join("boards/core/say-hello.md").exists(), "nothing created");
+}
+
+#[test]
+fn creating_to_start_takes_what_create_task_takes_and_no_task_to_point_it_at() {
+    let vault = Vault::new();
+    let mut server = vault.server(Some("fix-auth"));
+    let answer = ask(&mut server, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    let tools = answer.get("result").and_then(|r| r.get("tools")).and_then(Json::as_array).unwrap().to_vec();
+    let schema = |name: &str| {
+        let tool = tools.iter().find(|tool| tool.get("name").and_then(Json::as_str) == Some(name)).unwrap();
+        tool.get("inputSchema").cloned().unwrap()
+    };
+    assert_eq!(schema("create_and_start_task"), schema("create_task"));
+    let (failed, said) =
+        call_all(&mut server, "create_and_start_task", r#"{"board":"core","title":"Again","task":"fix-auth"}"#);
+    assert!(failed && said.contains("`task` is not something create_and_start_task takes"), "{said}");
+    let description = tools
+        .iter()
+        .find(|tool| tool.get("name").and_then(Json::as_str) == Some("create_and_start_task"))
+        .and_then(|tool| tool.get("description"))
+        .and_then(Json::as_str)
+        .unwrap()
+        .to_string();
+    assert!(description.contains("only when the person asks"), "{description}");
 }

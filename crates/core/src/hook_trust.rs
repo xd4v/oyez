@@ -85,7 +85,7 @@ impl Trust {
         let schema = json
             .get("schema")
             .and_then(Json::as_i64)
-            .ok_or_else(|| StateFileError::Invalid("not the hooks trusted: no schema version".into()))?;
+            .ok_or_else(|| StateFileError::Invalid(say!("no schema version")))?;
         if schema > SCHEMA {
             return Err(StateFileError::Newer(schema));
         }
@@ -96,11 +96,6 @@ impl Trust {
         let hooks = json.get("trusted").and_then(Json::as_array).unwrap_or_default();
         Ok(Trust(hooks.iter().filter_map(hook).collect()))
     }
-}
-
-/// A vault's trust that cannot be read, said: a move then asks about every hook.
-pub fn unread(why: &StateFileError) -> String {
-    format!("the hooks you trusted are not read: {why}")
 }
 
 /// Where a vault's trust is kept.
@@ -123,7 +118,7 @@ pub fn load(vault: &Path) -> Result<Trust, StateFileError> {
 
 /// Trusts one more hook, kept at once: read, added, written (disk, off the UI thread).
 pub fn trust(vault: &Path, hook: &Trusted) -> Result<(), StateFileError> {
-    let mut trust = load(vault)?;
+    let mut trust = state::fresh_if_garbled(load(vault))?;
     trust.add(&hook.board, &hook.column, &hook.cmd);
     let path = state::prepare(vault, Path::new(FILE)).map_err(StateFileError::Io)?;
     crate::fs::write_atomic(&path, format!("{}\n", trust.to_json()).as_bytes()).map_err(StateFileError::Io)
@@ -141,7 +136,7 @@ pub fn forget_board(vault: &Path, board: &str) -> Result<(), StateFileError> {
 
 /// The vault's trust as `edit` leaves it, written only if it changed.
 fn rewrite(vault: &Path, edit: impl FnOnce(&mut Trust)) -> Result<(), StateFileError> {
-    let mut trust = load(vault)?;
+    let mut trust = state::fresh_if_garbled(load(vault))?;
     let before = trust.clone();
     edit(&mut trust);
     if trust == before {
@@ -176,12 +171,6 @@ mod tests {
         assert!(trust.asks(true, "core", "done", "cargo test"));
         assert!(trust.asks(true, "web", "done", "git push"), "another board's");
         assert!(!trust.asks(false, "core", "done", "cargo test"), "asking off (Settings › Boards)");
-    }
-
-    #[test]
-    fn what_cannot_be_read_is_said_as_the_app_says_it() {
-        let why = StateFileError::Newer(9);
-        assert!(unread(&why).starts_with("the hooks you trusted are not read: "), "{}", unread(&why));
     }
 
     #[test]

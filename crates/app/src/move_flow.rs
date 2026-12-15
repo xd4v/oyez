@@ -13,7 +13,7 @@ use gpui::{
 };
 use oyez_core::board::Hook;
 use oyez_core::hook_trust::Trust;
-use oyez_core::hooks::{Prepared, Ran};
+use oyez_core::hooks::Prepared;
 use oyez_core::task::TaskId;
 
 use crate::form::{self, Cancel, Confirm};
@@ -62,19 +62,22 @@ impl Moving {
     }
 }
 
-/// A move whose hook failed: what it was, how the hook ended, and the column it took the task
-/// back to (none when the task had moved on since, or had nowhere to go back to).
+/// A move whose hook failed: what it was, what failed, and the column it took the task back to
+/// (none when the task had moved on since, or had nowhere to go back to). One kept when oyez
+/// quit comes back with no hooks prepared: a retry prepares them again.
 pub struct Stopped {
     pub moving: Moving,
-    pub ran: Ran,
     pub back: Option<String>,
+    /// The hook that failed, by its name: a retry goes on from it.
+    pub hook: String,
+    /// What failed, as the status bar says it: `tests failed`.
+    pub failed: String,
 }
 
 impl Stopped {
     /// What failed, as the status bar says it: `tests failed`.
     pub fn failed(&self) -> String {
-        let title = self.moving.hook().map(|hook| hook.title().to_string()).unwrap_or_default();
-        oyez_core::moving::failed_words(&title, &self.ran)
+        self.failed.clone()
     }
 
     /// What it is headed by: `Not moved to done:`, or `In done:` where the task stayed.

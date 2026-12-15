@@ -9,12 +9,22 @@ use gpui::{
 
 use crate::theme::{colour, layout, text};
 
-/// The panel, `width` wide, its items to add: the sheet's grey, a hairline border, rounded, its
-/// shadow; it takes the clicks over what is under it.
+/// The panel, `width` wide, its items to add: its `surface`, with its shadow; it takes the clicks
+/// over what is under it.
 pub fn panel(width: f32) -> Div {
     let (down, blur, strength) = layout::MENU_SHADOW;
+    surface(width).occlude().shadow(vec![gpui::BoxShadow {
+        color: Hsla::black().opacity(strength),
+        offset: gpui::point(px(0.), px(down)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset: false,
+    }])
+}
+
+/// A panel's surface alone, `width` wide: the sheet's grey, a hairline border, rounded, its type.
+pub fn surface(width: f32) -> Div {
     div()
-        .occlude()
         .w(px(width))
         .p(px(layout::MENU_PAD))
         .flex()
@@ -23,13 +33,6 @@ pub fn panel(width: f32) -> Div {
         .border(px(layout::HAIRLINE))
         .border_color(colour::HAIRLINE)
         .rounded(px(layout::MENU_RADIUS))
-        .shadow(vec![gpui::BoxShadow {
-            color: Hsla::black().opacity(strength),
-            offset: gpui::point(px(0.), px(down)),
-            blur_radius: px(blur),
-            spread_radius: px(0.),
-            inset: false,
-        }])
         .text_size(px(text::BODY))
         .line_height(relative(text::LINE_HEIGHT))
         .text_color(colour::TEXT)

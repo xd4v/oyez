@@ -32,18 +32,25 @@ pub enum Request {
     /// Runs `command` (MCP `run`): in `pane` if given, else in a new pane beside the agent's own
     /// (`caller`), named `name` if given (as ⌘R names it); shown at once when `now` (something the
     /// person types into), else once it has run `runs::SHOW_AFTER`. Answered `Pane`, at once.
-    Run { task: TaskId, caller: Option<PaneId>, pane: Option<PaneId>, command: String, name: Option<String>, now: bool },
+    Run {
+        task: TaskId,
+        caller: Option<PaneId>,
+        pane: Option<PaneRef>,
+        command: String,
+        name: Option<String>,
+        now: bool,
+    },
     /// Waits for what runs in `pane` to end, at most `seconds` (MCP `wait_for_exit`). Answered
     /// `Said`: how it ended, or that it goes on.
-    WaitForExit { task: TaskId, pane: PaneId, seconds: u64 },
+    WaitForExit { task: TaskId, pane: PaneRef, seconds: u64 },
     /// A pane's last `lines` lines, scrollback included (MCP `read_pane`). Answered `Said`. No
     /// `pane`: the caller's task's other pane, or, with several, which there are.
-    ReadPane { task: TaskId, caller: Option<PaneId>, pane: Option<PaneId>, lines: u64 },
+    ReadPane { task: TaskId, caller: Option<PaneId>, pane: Option<PaneRef>, lines: u64 },
     /// A shell pane beside the agent's own, right or `down`, named `name` if given (MCP
     /// `open_pane`). Answered `Pane`.
     OpenPane { task: TaskId, caller: Option<PaneId>, down: bool, cwd: Option<String>, name: Option<String> },
     /// Closes `pane`, never the agent's own (MCP `close_pane`). Answered `Said`.
-    ClosePane { task: TaskId, caller: Option<PaneId>, pane: PaneId },
+    ClosePane { task: TaskId, caller: Option<PaneId>, pane: PaneRef },
     /// Starts a task's space if it is not running (MCP `open_space`). Answered `Said`: its panes.
     OpenSpace { task: TaskId },
     /// Opens the file at `path` (absolute) in a tab beside `caller`, at `line` if given, the
@@ -52,9 +59,58 @@ pub enum Request {
     /// Types `text` into the pane of the task's agent that last said something, and sends it, as
     /// ⌘L does (`oyez send`, from you or a column's hook). Answered `Said`: who got it.
     Send { task: TaskId, text: String },
+    /// Whether the agent in `caller`, a pane of `task`, could start one like it in a new task (MCP
+    /// `create_and_start_task`, asked before the task is made). Answered `Said`: the agent's name.
+    CanStart { task: TaskId, caller: Option<PaneId> },
+    /// Starts an agent like the one in `caller`, a pane of `task`, in `new`, the task it just made:
+    /// its space opened behind, its first pane running its setup, then the agent on `start` (MCP
+    /// `create_and_start_task`). Answered `Said`: which agent, where.
+    Start { task: TaskId, caller: Option<PaneId>, new: TaskId },
     /// An agent wrote `path` of the vault (relative to it) through its MCP tools, from `pane` of
     /// `task`: its edit, to be committed under its name (decisions.md §12). Answered `Noted`.
     Wrote { task: TaskId, pane: PaneId, path: String },
+}
+
+/// A pane as an agent names it (decisions.md §10): its number, or its handle (`fabu`) or its
+/// address (`fix-auth/fabu`), which the app reads against the task's panes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaneRef {
+    Number(PaneId),
+    Named(String),
+}
+
+impl PaneRef {
+    /// A pane as written: digits are its number, anything else a name.
+    pub fn parse(text: &str) -> PaneRef {
+        let text = text.trim();
+        match text.parse::<u64>() {
+            Ok(number) => PaneRef::Number(PaneId(number)),
+            Err(_) => PaneRef::Named(text.to_string()),
+        }
+    }
+
+    fn json(&self) -> Json {
+        match self {
+            PaneRef::Number(pane) => pane_json(*pane),
+            PaneRef::Named(name) => Json::str(name),
+        }
+    }
+
+    fn from_json(json: &Json) -> Option<PaneRef> {
+        match json {
+            Json::Str(text) if !text.trim().is_empty() => Some(PaneRef::parse(text)),
+            _ => json.as_i64().and_then(|n| u64::try_from(n).ok()).map(|n| PaneRef::Number(PaneId(n))),
+        }
+    }
+}
+
+impl fmt::Display for PaneRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PaneRef::Number(pane) => write!(f, "{}", pane.0),
+            PaneRef::Named(name) => f.write_str(name),
+        }
+    }
 }
 
 /// What the app answers when it can.
@@ -65,9 +121,10 @@ pub enum Reply {
         pid: u32,
     },
     Noted,
-    /// The pane a request opened.
+    /// The pane a request opened, and its handle (`pane_handles`).
     Pane {
         pane: PaneId,
+        handle: Option<String>,
     },
     /// What the app tells the agent, in words.
     Said {
@@ -177,7 +234,7 @@ impl Request {
             Request::Run { task, caller, pane, command, name, now } => {
                 fields.extend([("kind", Json::str("run")), ("task", Json::str(task.as_str()))]);
                 fields.extend(caller.map(|caller| ("caller", pane_json(caller))));
-                fields.extend(pane.map(|pane| ("pane", pane_json(pane))));
+                fields.extend(pane.as_ref().map(|pane| ("pane", pane.json())));
                 fields.push(("command", Json::str(command)));
                 fields.extend(name.as_deref().map(|name| ("name", Json::str(name))));
                 fields.extend(now.then_some(("now", Json::Bool(true))));
@@ -185,13 +242,13 @@ impl Request {
             Request::WaitForExit { task, pane, seconds } => fields.extend([
                 ("kind", Json::str("wait_for_exit")),
                 ("task", Json::str(task.as_str())),
-                ("pane", pane_json(*pane)),
+                ("pane", pane.json()),
                 ("seconds", Json::Int(i64::try_from(*seconds).unwrap_or(i64::MAX))),
             ]),
             Request::ReadPane { task, caller, pane, lines } => {
                 fields.extend([("kind", Json::str("read_pane")), ("task", Json::str(task.as_str()))]);
                 fields.extend(caller.map(|caller| ("caller", pane_json(caller))));
-                fields.extend(pane.map(|pane| ("pane", pane_json(pane))));
+                fields.extend(pane.as_ref().map(|pane| ("pane", pane.json())));
                 fields.extend([("lines", Json::Int(i64::try_from(*lines).unwrap_or(i64::MAX)))]);
             }
             Request::OpenPane { task, caller, down, cwd, name } => {
@@ -204,7 +261,7 @@ impl Request {
             Request::ClosePane { task, caller, pane } => {
                 fields.extend([("kind", Json::str("close_pane")), ("task", Json::str(task.as_str()))]);
                 fields.extend(caller.map(|caller| ("caller", pane_json(caller))));
-                fields.push(("pane", pane_json(*pane)));
+                fields.push(("pane", pane.json()));
             }
             Request::OpenSpace { task } => {
                 fields.extend([("kind", Json::str("open_space")), ("task", Json::str(task.as_str()))]);
@@ -223,6 +280,15 @@ impl Request {
                 fields.extend([("kind", Json::str("send")), ("task", Json::str(task.as_str()))]);
                 fields.push(("text", Json::str(text)));
             }
+            Request::CanStart { task, caller } => {
+                fields.extend([("kind", Json::str("can_start")), ("task", Json::str(task.as_str()))]);
+                fields.extend(caller.map(|caller| ("caller", pane_json(caller))));
+            }
+            Request::Start { task, caller, new } => {
+                fields.extend([("kind", Json::str("start")), ("task", Json::str(task.as_str()))]);
+                fields.extend(caller.map(|caller| ("caller", pane_json(caller))));
+                fields.push(("new", Json::str(new.as_str())));
+            }
         }
         fields
     }
@@ -235,45 +301,47 @@ impl Request {
     /// A line as JSON, or why it is not.
     fn parse(line: &str) -> Result<Json, Refusal> {
         Json::parse(line.trim_end())
-            .map_err(|e| Refusal::new(Code::Malformed, format!("not a request oyez understands: {e}")))
+            .map_err(|e| Refusal::new(Code::Malformed, say!("not a request oyez understands: {e}")))
     }
 
     fn from_json(json: &Json) -> Result<Request, Refusal> {
-        let malformed = |why: &str| Refusal::new(Code::Malformed, format!("not a request oyez understands: {why}"));
-        let version = json.get("v").and_then(Json::as_i64).ok_or_else(|| malformed("no version"))?;
+        let malformed = |why: &str| Refusal::new(Code::Malformed, say!("not a request oyez understands: {why}"));
+        let version = json.get("v").and_then(Json::as_i64).ok_or_else(|| malformed(&say!("no version")))?;
         if version > VERSION {
             return Err(Refusal::new(
                 Code::Version,
-                format!("this oyez speaks version {VERSION} of its protocol, not {version}: update oyez"),
+                say!("this oyez speaks version {VERSION} of its protocol, not {version}: update oyez"),
             ));
         }
-        let text = |key: &str| json.get(key).and_then(Json::as_str).ok_or_else(|| malformed(&format!("no {key}")));
+        let text = |key: &str| json.get(key).and_then(Json::as_str).ok_or_else(|| malformed(&say!("no {key}")));
         let task = || TaskId::parse(text("task")?).map_err(|e| malformed(&e.to_string()));
         let number = |key: &str| json.get(key).and_then(Json::as_i64).and_then(|n| u64::try_from(n).ok());
-        let pane = |key: &str| number(key).map(PaneId).ok_or_else(|| malformed(&format!("no {key}")));
-        match json.get("kind").and_then(Json::as_str).ok_or_else(|| malformed("no kind"))? {
+        let pane = |key: &str| number(key).map(PaneId).ok_or_else(|| malformed(&say!("no {key}")));
+        // The pane asked about: its number, or a name the app reads.
+        let named = || json.get("pane").and_then(PaneRef::from_json).ok_or_else(|| malformed(&say!("no pane")));
+        match json.get("kind").and_then(Json::as_str).ok_or_else(|| malformed(&say!("no kind")))? {
             "ping" => Ok(Request::Ping),
             "run" => Ok(Request::Run {
                 task: task()?,
                 caller: pane("caller").ok(),
-                pane: pane("pane").ok(),
+                pane: named().ok(),
                 command: text("command")?.to_string(),
                 name: json.get("name").and_then(Json::as_str).map(crate::words::shown),
                 now: json.get("now") == Some(&Json::Bool(true)),
             }),
             "wait_for_exit" => Ok(Request::WaitForExit {
                 task: task()?,
-                pane: pane("pane")?,
-                seconds: number("seconds").ok_or_else(|| malformed("no seconds"))?,
+                pane: named()?,
+                seconds: number("seconds").ok_or_else(|| malformed(&say!("no seconds")))?,
             }),
             "read_pane" => Ok(Request::ReadPane {
                 task: task()?,
                 caller: pane("caller").ok(),
                 pane: match json.get("pane") {
                     None | Some(Json::Null) => None,
-                    Some(_) => Some(pane("pane")?),
+                    Some(_) => Some(named()?),
                 },
-                lines: number("lines").ok_or_else(|| malformed("no lines"))?,
+                lines: number("lines").ok_or_else(|| malformed(&say!("no lines")))?,
             }),
             "open_pane" => Ok(Request::OpenPane {
                 task: task()?,
@@ -282,7 +350,7 @@ impl Request {
                 cwd: json.get("cwd").and_then(Json::as_str).map(String::from),
                 name: json.get("name").and_then(Json::as_str).map(crate::words::shown),
             }),
-            "close_pane" => Ok(Request::ClosePane { task: task()?, caller: pane("caller").ok(), pane: pane("pane")? }),
+            "close_pane" => Ok(Request::ClosePane { task: task()?, caller: pane("caller").ok(), pane: named()? }),
             "open_space" => Ok(Request::OpenSpace { task: task()? }),
             "open_file" => Ok(Request::OpenFile {
                 task: task()?,
@@ -291,14 +359,20 @@ impl Request {
                 line: number("line"),
             }),
             "send" => Ok(Request::Send { task: task()?, text: text("text")?.to_string() }),
+            "can_start" => Ok(Request::CanStart { task: task()?, caller: pane("caller").ok() }),
+            "start" => Ok(Request::Start {
+                task: task()?,
+                caller: pane("caller").ok(),
+                new: TaskId::parse(text("new")?).map_err(|e| malformed(&e.to_string()))?,
+            }),
             "wrote" => Ok(Request::Wrote { task: task()?, pane: pane("pane")?, path: text("path")?.to_string() }),
             "status" => {
                 let task = TaskId::parse(text("task")?).map_err(|e| malformed(&e.to_string()))?;
                 let pane = json.get("pane").and_then(Json::as_i64).and_then(|pane| u64::try_from(pane).ok());
-                let pane = PaneId(pane.ok_or_else(|| malformed("no pane"))?);
+                let pane = PaneId(pane.ok_or_else(|| malformed(&say!("no pane")))?);
                 let word = text("report")?;
                 let report = Report::parse(word)
-                    .ok_or_else(|| malformed(&format!("`{word}` is not a state: working, waiting or done")))?;
+                    .ok_or_else(|| malformed(&say!("`{word}` is not a state: working, waiting or done")))?;
                 let said = |key: &str| json.get(key).and_then(Json::as_str).map(String::from);
                 // What is shown, made safe to show; what is typed (a session, how to resume) as said.
                 let shown = |key: &str| said(key).as_deref().map(crate::words::shown);
@@ -315,7 +389,7 @@ impl Request {
                 };
                 Ok(Request::Status { task, pane, report, detail })
             }
-            kind => Err(Refusal::new(Code::Unknown, format!("this oyez does not know `{kind}`: update oyez"))),
+            kind => Err(Refusal::new(Code::Unknown, say!("this oyez does not know `{kind}`: update oyez"))),
         }
     }
 }
@@ -349,7 +423,11 @@ pub fn response_line(response: &Response) -> String {
                 ("pid", Json::Int(i64::from(*pid))),
             ]),
         ),
-        Ok(Reply::Pane { pane }) => ("ok", Json::object([("kind", Json::str("pane")), ("pane", pane_json(*pane))])),
+        Ok(Reply::Pane { pane, handle }) => {
+            let mut fields = vec![("kind", Json::str("pane")), ("pane", pane_json(*pane))];
+            fields.extend(handle.as_deref().map(|handle| ("handle", Json::str(handle))));
+            ("ok", Json::object(fields))
+        }
         Ok(Reply::Said { text }) => ("ok", Json::object([("kind", Json::str("said")), ("text", Json::str(text))])),
         Ok(Reply::Sent { agent, pane }) => (
             "ok",
@@ -370,24 +448,26 @@ pub fn response_line(response: &Response) -> String {
 
 /// An answer as read from a line.
 pub fn response_from_line(line: &str) -> Result<Response, String> {
-    let garbled = |why: &str| format!("oyez's answer could not be read ({why}): update oyez or oyez");
+    let garbled = |why: &str| say!("oyez's answer could not be read ({why}): update this oyez, or the app");
     let json = Json::parse(line.trim_end()).map_err(|e| garbled(&e.to_string()))?;
     if let Some(error) = json.get("error") {
-        let code = error.get("code").and_then(Json::as_str).and_then(Code::parse).ok_or_else(|| garbled("its code"))?;
+        let code =
+            error.get("code").and_then(Json::as_str).and_then(Code::parse).ok_or_else(|| garbled(&say!("its code")))?;
         let message = error.get("message").and_then(Json::as_str).unwrap_or_default();
         return Ok(Err(Refusal::new(code, message)));
     }
-    let ok = json.get("ok").ok_or_else(|| garbled("neither ok nor error"))?;
+    let ok = json.get("ok").ok_or_else(|| garbled(&say!("no answer in it")))?;
     match ok.get("kind").and_then(Json::as_str) {
         Some("pong") => {
-            let version = ok.get("version").and_then(Json::as_str).ok_or_else(|| garbled("no version"))?;
+            let version = ok.get("version").and_then(Json::as_str).ok_or_else(|| garbled(&say!("no version")))?;
             let pid = ok.get("pid").and_then(Json::as_i64).and_then(|pid| u32::try_from(pid).ok());
-            Ok(Ok(Reply::Pong { version: version.to_string(), pid: pid.ok_or_else(|| garbled("no pid"))? }))
+            Ok(Ok(Reply::Pong { version: version.to_string(), pid: pid.ok_or_else(|| garbled(&say!("no pid")))? }))
         }
         Some("noted") => Ok(Ok(Reply::Noted)),
         Some("pane") => {
             let pane = ok.get("pane").and_then(Json::as_i64).and_then(|pane| u64::try_from(pane).ok());
-            Ok(Ok(Reply::Pane { pane: PaneId(pane.ok_or_else(|| garbled("no pane"))?) }))
+            let handle = ok.get("handle").and_then(Json::as_str).map(String::from);
+            Ok(Ok(Reply::Pane { pane: PaneId(pane.ok_or_else(|| garbled(&say!("no pane")))?), handle }))
         }
         Some("said") => {
             let agent = ok.get("agent").and_then(Json::as_str);
@@ -395,10 +475,10 @@ pub fn response_from_line(line: &str) -> Result<Response, String> {
             if let (Some(agent), Some(pane)) = (agent, pane) {
                 return Ok(Ok(Reply::Sent { agent: agent.to_string(), pane: PaneId(pane) }));
             }
-            let text = ok.get("text").and_then(Json::as_str).ok_or_else(|| garbled("no text"))?;
+            let text = ok.get("text").and_then(Json::as_str).ok_or_else(|| garbled(&say!("no text")))?;
             Ok(Ok(Reply::Said { text: text.to_string() }))
         }
-        _ => Err(garbled("an answer of a kind it does not know")),
+        _ => Err(garbled(&say!("an answer of a kind it does not know"))),
     }
 }
 
@@ -489,13 +569,20 @@ mod tests {
             Request::Run {
                 task: task(),
                 caller: None,
-                pane: Some(PaneId(4)),
+                pane: Some(PaneRef::Number(PaneId(4))),
                 command: "ls".into(),
                 name: None,
                 now: false,
             },
-            Request::WaitForExit { task: task(), pane: PaneId(3), seconds: 60 },
-            Request::ReadPane { task: task(), caller: None, pane: Some(PaneId(3)), lines: 100 },
+            Request::WaitForExit { task: task(), pane: PaneRef::Number(PaneId(3)), seconds: 60 },
+            Request::WaitForExit { task: task(), pane: PaneRef::Named("fabu".into()), seconds: 60 },
+            Request::ReadPane { task: task(), caller: None, pane: Some(PaneRef::Number(PaneId(3))), lines: 100 },
+            Request::ReadPane {
+                task: task(),
+                caller: None,
+                pane: Some(PaneRef::Named("fix-auth/fabu".into())),
+                lines: 9,
+            },
             Request::ReadPane { task: task(), caller: Some(PaneId(0)), pane: None, lines: 100 },
             Request::OpenPane {
                 task: task(),
@@ -505,7 +592,8 @@ mod tests {
                 name: Some("server".into()),
             },
             Request::OpenPane { task: task(), caller: None, down: false, cwd: None, name: None },
-            Request::ClosePane { task: task(), caller: Some(PaneId(0)), pane: PaneId(3) },
+            Request::ClosePane { task: task(), caller: Some(PaneId(0)), pane: PaneRef::Number(PaneId(3)) },
+            Request::ClosePane { task: task(), caller: Some(PaneId(0)), pane: PaneRef::Named("tamo".into()) },
             Request::OpenSpace { task: task() },
             Request::Wrote { task: task(), pane: PaneId(2), path: "boards/core/fix-auth.md".into() },
             Request::OpenFile {
@@ -516,6 +604,9 @@ mod tests {
             },
             Request::OpenFile { task: task(), caller: None, path: "/w/a b.yml".into(), line: None },
             Request::Send { task: task(), text: "/quality-check and \"x\"\nthen more".into() },
+            Request::CanStart { task: task(), caller: Some(PaneId(0)) },
+            Request::CanStart { task: task(), caller: None },
+            Request::Start { task: task(), caller: Some(PaneId(2)), new: TaskId::parse("say-hello").unwrap() },
         ];
         for request in requests {
             let line = request.to_line();
@@ -527,11 +618,27 @@ mod tests {
         let no_pane = r#"{"v":1,"kind":"wait_for_exit","task":"fix-auth","seconds":5}"#;
         assert_eq!(Request::from_line(no_pane).unwrap_err().code, Code::Malformed);
         // A pane read may name none, never a garbled one: that is refused, not read as none.
-        let garbled = r#"{"v":1,"kind":"read_pane","task":"fix-auth","pane":"x","lines":5}"#;
+        let garbled = r#"{"v":1,"kind":"read_pane","task":"fix-auth","pane":true,"lines":5}"#;
         assert_eq!(Request::from_line(garbled).unwrap_err().code, Code::Malformed);
-        for reply in [Reply::Pane { pane: PaneId(3) }, Reply::Said { text: "ok \u{b7} exit 0\nlast".into() }] {
+        let replies = [
+            Reply::Pane { pane: PaneId(3), handle: Some("fabu".into()) },
+            Reply::Pane { pane: PaneId(3), handle: None },
+            Reply::Said { text: "ok \u{b7} exit 0\nlast".into() },
+        ];
+        for reply in replies {
             assert_eq!(response_from_line(&response_line(&Ok(reply.clone()))), Ok(Ok(reply)));
         }
+    }
+
+    #[test]
+    fn a_pane_is_named_by_its_number_or_its_handle_or_its_address() {
+        assert_eq!(PaneRef::parse("3"), PaneRef::Number(PaneId(3)));
+        assert_eq!(PaneRef::parse(" fabu "), PaneRef::Named("fabu".into()));
+        assert_eq!(PaneRef::parse("fix-auth/fabu"), PaneRef::Named("fix-auth/fabu".into()));
+        // As an agent may write it, an integer as text or a number.
+        let as_text = r#"{"v":1,"kind":"close_pane","task":"fix-auth","pane":"3"}"#;
+        let Request::ClosePane { pane, .. } = Request::from_line(as_text).unwrap() else { panic!() };
+        assert_eq!(pane, PaneRef::Number(PaneId(3)));
     }
 
     #[test]

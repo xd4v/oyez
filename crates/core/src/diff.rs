@@ -187,14 +187,20 @@ pub fn read(dir: &std::path::Path, max_lines: u64) -> Result<Vec<FileDiff>, Stri
     let untracked = git::run_untrimmed(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     for path in untracked.split('\0').filter(|path| !path.is_empty()) {
         let at = dir.join(path);
-        let lines = std::fs::File::open(&at).and_then(changes::added_lines).map_err(|e| format!("{path}: {e}"))?;
+        // Gone since git listed it: not there. Not readable: a file whose lines are not shown.
+        let lines = match std::fs::File::open(&at).and_then(changes::added_lines) {
+            Ok(lines) => lines,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => None,
+        };
+        let unshown = || FileDiff { binary: true, ..wholly_added(path, "") };
         files.push(match lines {
-            None => FileDiff { binary: true, ..wholly_added(path, "") },
+            None => unshown(),
             Some(lines) if lines > max_lines => large(path, lines, 0, Status::Added),
-            Some(_) => {
-                let text = std::fs::read(&at).map_err(|e| format!("{path}: {e}"))?;
-                wholly_added(path, &String::from_utf8_lossy(&text))
-            }
+            Some(_) => match std::fs::read(&at) {
+                Ok(text) => wholly_added(path, &String::from_utf8_lossy(&text)),
+                Err(_) => unshown(),
+            },
         });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));

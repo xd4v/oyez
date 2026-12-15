@@ -72,8 +72,8 @@ pub fn stopped_by(hook: &Hook, ran: Option<Vec<Ran>>) -> Option<Ran> {
         Some(ran) if !ran.is_empty() => {
             ran.into_iter().find(|ran| !matches!(ran.outcome, Outcome::Ok | Outcome::NotRun))
         }
-        Some(_) => Some(crate::hooks::not_started(hook, "it ran nowhere")),
-        None => Some(crate::hooks::not_started(hook, "its run stopped short: oyez has a bug")),
+        Some(_) => Some(crate::hooks::not_started(hook, &say!("it ran nowhere"))),
+        None => Some(crate::hooks::not_started(hook, &say!("its run stopped short: oyez has a bug"))),
     }
 }
 
@@ -81,12 +81,12 @@ pub fn stopped_by(hook: &Hook, ran: Option<Vec<Ran>>) -> Option<Ran> {
 /// among several repos (`cargo test failed in api`).
 pub fn failed_words(title: &str, ran: &Ran) -> String {
     let how = match &ran.outcome {
-        Outcome::TimedOut => format!("{title} was stopped after {} minutes", TIMEOUT.as_secs() / 60),
-        Outcome::NotStarted(why) => format!("{title} could not start: {why}"),
-        _ => format!("{title} failed"),
+        Outcome::TimedOut => say!("{title} was stopped after {} minutes", TIMEOUT.as_secs() / 60),
+        Outcome::NotStarted(why) => say!("{title} could not start: {why}"),
+        _ => say!("{title} failed"),
     };
     match (&ran.outcome, &ran.step.place.repo) {
-        (Outcome::Failed(_), Some(repo)) => format!("{how} in {repo}"),
+        (Outcome::Failed(_), Some(repo)) => say!("{how} in {repo}"),
         _ => how,
     }
 }
@@ -103,18 +103,18 @@ pub fn back_to<'a>(from: &'a str, to: &str, now_in: Option<&str>, columns: &[Str
 /// back, else `In done:`, where it stays (moved on since, or nowhere to go back to).
 pub fn failed_heading(to: &str, back: bool) -> String {
     match back {
-        true => format!("Not moved to {to}:"),
-        false => format!("In {to}:"),
+        true => say!("Not moved to {to}:"),
+        false => say!("In {to}:"),
     }
 }
 
 /// What a failure left, after its words: where the task went back to, then what ran besides it
 /// (`back in review · nothing else ran`).
 pub fn left_words(back: Option<&str>, ran_before: usize) -> String {
-    let after = if ran_before == 0 { "nothing else ran" } else { "nothing after it ran" };
+    let after = if ran_before == 0 { say!("nothing else ran") } else { say!("nothing after it ran") };
     match back {
-        Some(back) => format!("back in {back} \u{b7} {after}"),
-        None => after.to_string(),
+        Some(back) => say!("back in {back} \u{b7} {after}"),
+        None => after,
     }
 }
 
@@ -144,28 +144,28 @@ pub fn hooks_said(
     confirm: bool,
 ) -> String {
     if hooks.is_empty() {
-        return format!("no hooks run for {column}");
+        return say!("no hooks run for {column}");
     }
     let all = hooks.iter().map(Hook::title).collect::<Vec<_>>().join(", ");
     let asked: Vec<String> =
         hooks.iter().filter(|hook| trust.asks(confirm, board, column, &hook.cmd)).map(Hook::title).collect();
     // How they end is the agent's news at its next turn (`news`).
     let when = match asked.as_slice() {
-        [] => format!("{column}'s hooks run now, in order: {all}"),
+        [] => say!("{column}'s hooks run now, in order: {all}"),
         _ if asked.len() == hooks.len() => {
-            format!("{column}'s hooks run once the person confirms them in oyez, in order: {all}")
+            say!("{column}'s hooks run once the person confirms them in oyez, in order: {all}")
         }
-        [one] => format!("{column}'s hooks run in order: {all}; {one} waits for the person to confirm it in oyez"),
-        [several @ .., last] => format!(
+        [one] => say!("{column}'s hooks run in order: {all}; {one} waits for the person to confirm it in oyez"),
+        [several @ .., last] => say!(
             "{column}'s hooks run in order: {all}; {} and {last} wait for the person to confirm them in oyez",
             several.join(", ")
         ),
     };
     match from {
         Some(from) => {
-            format!("{when}; if one fails, the task goes back to {from}. How they end reaches your next turn.")
+            say!("{when}; if one fails, the task goes back to {from}. How they end reaches your next turn.")
         }
-        None => format!("{when}. How they end reaches your next turn."),
+        None => say!("{when}. How they end reaches your next turn."),
     }
 }
 

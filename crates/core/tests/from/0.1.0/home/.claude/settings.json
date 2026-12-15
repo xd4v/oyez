@@ -1,0 +1,88 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status working --harness claude --resume 'claude --resume {session}'"
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status waiting --harness claude --resume 'claude --resume {session}'"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status waiting --harness claude --resume 'claude --resume {session}'"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status done --harness claude --resume 'claude --resume {session}'"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status running --harness claude --resume 'claude --resume {session}'"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status working --harness claude --resume 'claude --resume {session}'"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status working --harness claude --resume 'claude --resume {session}'"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "mcp__oyez__list_boards",
+      "mcp__oyez__create_board",
+      "mcp__oyez__list_tasks",
+      "mcp__oyez__get_task",
+      "mcp__oyez__create_task",
+      "mcp__oyez__update_task",
+      "mcp__oyez__wait_for_exit",
+      "mcp__oyez__read_pane",
+      "mcp__oyez__open_file"
+    ]
+  }
+}

@@ -31,8 +31,12 @@ objc2 = "0.6"
 # lost while macOS asks. Both are already in the tree through GPUI's macOS layer.
 block2 = "0.6"
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSDockTile", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSBundle", "NSData", "NSError", "NSFileManager", "NSString", "NSURL"] }
+# The menu bar item oyez stays in while its window is closed (`menu_bar.rs`): its status item, menu
+# and views, and Core Animation for its breathing dots. Both already built for GPUI's macOS layer, at
+# these versions: more of their generated modules, no new crate.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSBezierPath", "NSButton", "NSColor", "NSControl", "NSDockTile", "NSEvent", "NSFont", "NSGraphics", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSText", "NSTextField", "NSView", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSBundle", "NSData", "NSError", "NSFileManager", "NSGeometry", "NSObject", "NSString", "NSURL", "NSValue"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CAAnimation", "CALayer", "CAMediaTiming", "CAMediaTimingFunction", "objc2-core-foundation"] }
 # The update feed's signature, checked by the system (`updates.rs`), so no cryptography of ours.
 # Both already built through GPUI's macOS layer: two generated modules of Security more.
 objc2-security = { version = "0.3.2", default-features = false, features = ["std", "SecBase", "SecKey", "SecItem"] }

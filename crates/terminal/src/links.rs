@@ -85,8 +85,8 @@ pub enum Kind {
     Package,
 }
 
-/// What ⌘-click opens: a folder (in Finder), a file (at a line), a URL (in the browser), or a task
-/// (its space), by its id as the vault says it.
+/// What ⌘-click opens: a folder (in Finder), a file (at a line), a URL (in the browser), a task
+/// (its space), by its id as the vault says it, or a pane of the space, by its handle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Opens {
     Folder(PathBuf),
@@ -99,6 +99,7 @@ pub enum Opens {
     },
     Url(String),
     Task(String),
+    Pane(String),
 }
 
 /// A link found on a line: what it opens, and the characters of the line it covers.
@@ -111,20 +112,89 @@ pub struct Link {
 /// The link at character `index` of `line`, if any: an OSC 8 link the program printed, when it
 /// goes to the web or a file here (its address is not on screen, so nothing else it might name
 /// opens); else the first candidate that is a URL or a path that exists, as `kind_of` says (the
-/// disk: called off the UI thread, a dozen times at most); else the first that names a task, as
-/// `task` says.
+/// disk: called off the UI thread, a dozen times at most); else the first that names a pane or a
+/// task, as `named` says.
 pub fn find(
     line: &TextLine,
     index: usize,
     folder: Option<&Path>,
     home: Option<&Path>,
     kind_of: impl Fn(&Path) -> Option<Kind>,
-    task: impl Fn(&str) -> Option<String>,
+    named: impl Fn(&str) -> Option<Opens>,
 ) -> Option<Link> {
     if let Some((url, chars)) = line.link_at(index).filter(|(url, _)| unseen_opens(url)) {
         return open_url(url, &kind_of).map(|opens| Link { opens, chars });
     }
-    find_in_text(&line.text, index, folder, home, kind_of, task)
+    find_in_text(&line.text, index, folder, home, kind_of, named)
+}
+
+/// What the status bar says a ⌘-click opens, after `open` (`oyez-link-address`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    /// What a click does: `open`, `go to` for a pane.
+    pub verb: &'static str,
+    /// Where it goes: an address without `https://`, a whole path (`~` for home), a task's id.
+    pub text: String,
+    /// The bytes of `text` said brightest: an address's host, else all of it.
+    pub bright: Range<usize>,
+    /// A web page sent without https, not on this Mac: the open lock before it.
+    pub insecure: bool,
+    /// It opens in Finder: `in Finder` after it.
+    pub in_finder: bool,
+}
+
+/// What `opens` is said as while ⌘ is held over it, `home` written `~`.
+pub fn said(opens: &Opens, home: Option<&Path>) -> Said {
+    let whole =
+        |text: String, in_finder| Said { verb: "open", bright: 0..text.len(), text, insecure: false, in_finder };
+    match opens {
+        Opens::Url(url) => said_url(&oyez_core::words::shown(url)),
+        Opens::File { path, line, column } => {
+            let place = [line, column].into_iter().flatten().map(|n| format!(":{n}")).collect::<String>();
+            whole(format!("{}{place}", from_home(path, home)), false)
+        }
+        Opens::Folder(path) => whole(format!("{}/", from_home(path, home).trim_end_matches('/')), true),
+        Opens::Package(path) => whole(from_home(path, home), true),
+        Opens::Task(id) => whole(oyez_core::words::shown(id), false),
+        Opens::Pane(handle) => Said { verb: "go to", ..whole(oyez_core::words::shown(handle), false) },
+    }
+}
+
+/// An address said: a web page's without its scheme, its host (after any `name@`) brightest, and
+/// insecure when it is `http` to somewhere not this Mac.
+fn said_url(url: &str) -> Said {
+    let web = ["https", "http"].into_iter().find(|scheme| scheme_is(url, scheme));
+    let text = match web {
+        Some(scheme) => url[scheme.len()..].trim_start_matches(':').trim_start_matches('/'),
+        None => url,
+    };
+    let authority = text.find("://").map_or(0, |at| at + 3);
+    let end = text[authority..].find(['/', '?', '#']).map_or(text.len(), |at| authority + at);
+    let host = text[authority..end].rfind('@').map_or(authority, |at| authority + at + 1);
+    let name = text[host..end].to_ascii_lowercase();
+    // Its port aside: `[::1]:3000` and `localhost:3000`.
+    let name = match name.split_once(']') {
+        Some((v6, _)) => format!("{v6}]"),
+        None => name.split(':').next().unwrap_or_default().to_string(),
+    };
+    let local = name == "localhost" || name.ends_with(".localhost") || name == "127.0.0.1" || name == "[::1]";
+    Said {
+        verb: "open",
+        bright: host..end,
+        insecure: web == Some("http") && !local,
+        in_finder: false,
+        text: text.to_string(),
+    }
+}
+
+/// A path as said: from `~` when it is under `home`.
+fn from_home(path: &Path, home: Option<&Path>) -> String {
+    let shown = |path: &Path| oyez_core::words::shown(&path.to_string_lossy());
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", shown(rest)),
+        None => shown(path),
+    }
 }
 
 /// Whether an address you cannot see may open: a web page (the browser shows where it went) or a
@@ -141,7 +211,7 @@ pub fn find_in_text(
     folder: Option<&Path>,
     home: Option<&Path>,
     kind_of: impl Fn(&Path) -> Option<Kind>,
-    task: impl Fn(&str) -> Option<String>,
+    named: impl Fn(&str) -> Option<Opens>,
 ) -> Option<Link> {
     let candidates = candidates(text, index);
     let there = candidates.iter().find_map(|candidate| {
@@ -151,11 +221,11 @@ pub fn find_in_text(
         };
         Some(Link { opens, chars: candidate.columns.clone() })
     });
-    // A task only once no candidate is a path that is there: a path is what it says.
+    // A pane or a task only once no candidate is a path that is there: a path is what it says.
     there.or_else(|| {
         candidates.into_iter().find_map(|candidate| match candidate.target {
             Target::Path { path, line: None, column: None } => {
-                Some(Link { opens: Opens::Task(task(&path)?), chars: candidate.columns })
+                Some(Link { opens: named(&path)?, chars: candidate.columns })
             }
             _ => None,
         })
@@ -171,7 +241,7 @@ pub fn all_in_text(
     folders: &[Option<&Path>],
     home: Option<&Path>,
     kind_of: impl Fn(&Path) -> Option<Kind>,
-    task: impl Fn(&str) -> Option<String>,
+    task: impl Fn(&str) -> Option<Opens>,
 ) -> Vec<Link> {
     let chars: Vec<char> = text.chars().collect();
     let mut links = Vec::new();
@@ -195,7 +265,7 @@ pub fn all_in_text(
         };
         let opens =
             folders.iter().find_map(|folder| opens_path(resolve(&path, *folder, home)?, line, column, &kind_of));
-        let opens = opens.or(named.map(Opens::Task));
+        let opens = opens.or(named);
         links.extend(opens.map(|opens| Link { opens, chars: columns }));
     }
     links
@@ -417,16 +487,16 @@ mod tests {
     fn a_link_is_found_in_plain_text_and_an_address_opens() {
         let there = |path: &Path| (path == Path::new("/notes/docs/plan.md")).then_some(Kind::File);
         let folder = Some(Path::new("/notes"));
-        let text = "see docs/plan.md or https://whimsical.com/learn";
+        let text = "see docs/plan.md or https://example.com/help";
         let link = find_in_text(text, 6, folder, None, there, no_task).expect("the path");
         assert_eq!(link.opens, Opens::File { path: "/notes/docs/plan.md".into(), line: None, column: None });
         assert_eq!(link.chars, 4..16);
         let url = find_in_text(text, 30, folder, None, there, no_task).expect("the URL");
-        assert_eq!(url.opens, Opens::Url("https://whimsical.com/learn".into()));
+        assert_eq!(url.opens, Opens::Url("https://example.com/help".into()));
         assert_eq!(find_in_text(text, 1, folder, None, there, no_task), None, "a word that is no path");
         assert_eq!(
-            opens_address("https://whimsical.com", folder, None, there),
-            Some(Opens::Url("https://whimsical.com".into()))
+            opens_address("https://example.com", folder, None, there),
+            Some(Opens::Url("https://example.com".into()))
         );
         assert_eq!(
             opens_address("docs/plan.md#spec", folder, None, there),
@@ -436,18 +506,33 @@ mod tests {
         assert_eq!(opens_address("missing.md", folder, None, there), None, "not there: nothing");
     }
 
-    /// A vault with no task.
-    fn no_task(_: &str) -> Option<String> {
+    /// A vault with no task, a space with no pane.
+    fn no_task(_: &str) -> Option<Opens> {
         None
     }
 
-    /// A vault with `fix-auth` (on board `oyez`) and `crates`.
-    fn tasks(written: &str) -> Option<String> {
+    /// A vault with `fix-auth` (on board `oyez`) and `crates`, and a space with a pane `rizu`.
+    fn tasks(written: &str) -> Option<Opens> {
         match written {
-            "fix-auth" | "oyez/fix-auth" | "task/fix-auth" => Some("fix-auth".into()),
-            "crates" => Some("crates".into()),
+            "fix-auth" | "oyez/fix-auth" | "task/fix-auth" => Some(Opens::Task("fix-auth".into())),
+            "crates" => Some(Opens::Task("crates".into())),
+            "rizu" | "fix-auth/rizu" => Some(Opens::Pane("rizu".into())),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_pane_s_handle_on_a_row_is_a_link_to_it_said_go_to() {
+        let pane = |row: &str, pointer: &str| {
+            find_in_text(row, pointer.find('^').expect("a ^"), None, None, disk(&[], &[]), tasks)
+        };
+        let rizu = |chars: Range<usize>| Some(Link { opens: Opens::Pane("rizu".into()), chars });
+        assert_eq!(pane("results in rizu.", "           ^"), rizu(11..15));
+        assert_eq!(pane("see fix-auth/rizu", "    ^"), rizu(4..17), "its address, as copied");
+        assert_eq!(pane("see zofi", "    ^"), None, "no pane of that handle here");
+        let said = said(&Opens::Pane("rizu".into()), None);
+        assert_eq!((said.verb, said.text.as_str(), said.in_finder), ("go to", "rizu", false));
+        assert_eq!(super::said(&Opens::Task("fix-auth".into()), None).verb, "open");
     }
 
     #[test]
@@ -667,6 +752,77 @@ mod tests {
             Some(Opens::Url("https://e.com/b".into())),
             "what you read is what opens"
         );
+    }
+
+    #[test]
+    fn a_link_is_said_as_where_it_goes_its_host_brightest() {
+        let home = Some(Path::new("/Users/me"));
+        let url = |url: &str| said(&Opens::Url(url.into()), home);
+        let bright = |said: &Said| said.text[said.bright.clone()].to_string();
+        let docs = url("https://github.com/alacritty/alacritty/releases/tag/v0.15.0");
+        assert_eq!(docs.text, "github.com/alacritty/alacritty/releases/tag/v0.15.0", "https:// left out");
+        assert_eq!((bright(&docs), docs.insecure, docs.in_finder), ("github.com".into(), false, false));
+        assert_eq!(url("HTTPS://docs.rs").text, "docs.rs");
+        // The host is what goes after the last `@`: the words before it are a name, not a place.
+        let trick = url("https://docs.rs@evil.example/login");
+        assert_eq!((trick.text.as_str(), bright(&trick).as_str()), ("docs.rs@evil.example/login", "evil.example"));
+        assert_eq!(bright(&url("https://e.example?q=a/b")), "e.example");
+        // Any other scheme is said as written: it is not a web page.
+        let ssh = url("ssh://git.example.org/repo");
+        assert_eq!(
+            (ssh.text.as_str(), bright(&ssh).as_str(), ssh.insecure),
+            ("ssh://git.example.org/repo", "git.example.org", false)
+        );
+    }
+
+    #[test]
+    fn a_web_page_without_https_is_insecure_unless_it_is_on_this_mac() {
+        let url = |url: &str| said(&Opens::Url(url.into()), None);
+        let wiki = url("http://wiki.example.org/setup/vpn");
+        assert_eq!((wiki.text.as_str(), wiki.insecure), ("wiki.example.org/setup/vpn", true));
+        for local in [
+            "http://localhost:3000/board",
+            "HTTP://LOCALHOST",
+            "http://127.0.0.1:8080",
+            "http://[::1]:3000/",
+            "http://app.localhost/",
+        ] {
+            assert!(!url(local).insecure, "{local}: a dev server is not at risk");
+        }
+        assert_eq!(url("http://localhost:3000/board").text, "localhost:3000/board");
+        let local = url("http://localhost:3000/board");
+        assert_eq!(&local.text[local.bright], "localhost:3000");
+        assert!(url("http://localhost.evil.example/").insecure, "only a name that ends in localhost");
+        assert!(url("http://me@localhost.example/").insecure);
+    }
+
+    #[test]
+    fn a_path_is_said_whole_from_home_and_a_task_by_its_id() {
+        let home = Some(Path::new("/Users/me"));
+        let say = |opens: Opens| {
+            let said = said(&opens, home);
+            assert_eq!(said.bright, 0..said.text.len(), "all of it bright");
+            (said.text, said.in_finder)
+        };
+        let file = |path: &str, line, column| Opens::File { path: path.into(), line, column };
+        assert_eq!(say(file("/Users/me/w/src/grid.rs", Some(42), None)), ("~/w/src/grid.rs:42".into(), false));
+        assert_eq!(say(file("/Users/me/w/a.rs", Some(4), Some(2))).0, "~/w/a.rs:4:2");
+        assert_eq!(say(file("/etc/hosts", None, None)).0, "/etc/hosts");
+        assert_eq!(say(file("/Users/meg/a", None, None)).0, "/Users/meg/a", "another's home is not yours");
+        assert_eq!(say(Opens::Folder("/Users/me/w/crates".into())), ("~/w/crates/".into(), true));
+        assert_eq!(say(Opens::Folder("/Users/me".into())), ("~/".into(), true));
+        assert_eq!(
+            say(Opens::Package("/Applications/Calculator.app".into())),
+            ("/Applications/Calculator.app".into(), true)
+        );
+        assert_eq!(say(Opens::Task("fix-auth".into())), ("fix-auth".into(), false));
+    }
+
+    #[test]
+    fn what_a_link_is_said_as_shows_no_control_or_direction_marks() {
+        let said = said(&Opens::Url("https://e.example/\u{202e}gpj.exe\u{7}".into()), None);
+        assert_eq!(said.text, "e.example/gpj.exe ");
+        assert_eq!(&said.text[said.bright], "e.example");
     }
 
     #[test]

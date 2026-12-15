@@ -1,6 +1,16 @@
 //! Everything in oyez that is not UI: boards, tasks, frontmatter, git, logs and the socket
 //! protocol. `cli`, `mcp` and `app` are thin layers over this crate.
 
+/// A message a person or an agent reads (decisions.md §16 "Messages"): `format!`, marked so
+/// `docs/messages.md` lists it, and a test holds the two together. Defined before the modules, so
+/// each says it as `say!`; the other crates, as `oyez_core::say!`.
+#[macro_export]
+macro_rules! say {
+    ($($words:tt)+) => {
+        ::std::format!($($words)+)
+    };
+}
+
 pub mod actions;
 pub mod agents;
 pub mod autocommit;
@@ -29,13 +39,16 @@ pub mod goto;
 pub mod highlight;
 pub mod histories;
 pub mod history;
+pub mod hook_run;
 pub mod hook_trust;
 pub mod hooks;
 pub mod ink;
+pub mod install;
 pub mod json;
 pub mod kept;
 pub mod lighten;
 pub mod limits;
+pub mod live;
 pub mod looked;
 pub mod machine;
 pub mod markdown;
@@ -45,6 +58,7 @@ pub mod news;
 pub mod notify;
 pub mod ops;
 pub mod output;
+pub mod pane_handles;
 pub mod pasted;
 pub mod paths;
 pub mod process;
@@ -55,6 +69,7 @@ pub mod repos_file;
 pub mod results;
 pub mod review;
 pub mod runs;
+pub mod samples;
 pub mod search;
 pub mod selection;
 pub mod settings;

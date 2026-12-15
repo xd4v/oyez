@@ -27,9 +27,12 @@ pub fn prepare(vault: &Path, relative: &Path) -> io::Result<PathBuf> {
 pub fn not_in_git(vault: &Path) -> Result<(), StateFileError> {
     match crate::sync::holds_state(vault) {
         Ok(None) => Ok(()),
-        Ok(Some(folder)) => Err(StateFileError::Invalid(crate::sync::state_refused("this vault", &folder))),
+        Ok(Some(folder)) => Err(StateFileError::InGit(say!(
+            "the vault has {folder}/ in git, which holds each Mac's own settings, so none of it is used: \
+             remove it with git rm -rf {folder}, then commit, in the vault"
+        ))),
         Err(why) => {
-            Err(StateFileError::Invalid(format!("cannot tell whether this vault's git holds {STATE_DIR}/: {why}")))
+            Err(StateFileError::Invalid(say!("git could not say whether the vault has {STATE_DIR}/ in it ({why})")))
         }
     }
 }
@@ -63,17 +66,48 @@ pub enum StateFileError {
     /// Written by a newer oyez: left as it is.
     Newer(i64),
     Invalid(String),
+    /// Refused while the vault's git holds oyez's state (`not_in_git`): never taken for garbled,
+    /// so never started fresh and written over.
+    InGit(String),
 }
 
+/// Why, in plain words, after a message's colon.
 impl fmt::Display for StateFileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            StateFileError::Io(e) => write!(f, "{e}"),
-            StateFileError::Json(e) => write!(f, "{e}"),
-            StateFileError::Newer(version) => write!(f, "written by a newer oyez (file version {version})"),
-            StateFileError::Invalid(why) => f.write_str(why),
+            StateFileError::Io(e) => f.write_str(&crate::words::disk(e)),
+            StateFileError::Json(e) => f.write_str(&say!("it is garbled ({e})")),
+            StateFileError::Newer(_) => f.write_str(&say!("a newer oyez wrote it: update this one")),
+            StateFileError::Invalid(why) | StateFileError::InGit(why) => f.write_str(why),
         }
     }
 }
 
 impl std::error::Error for StateFileError {}
+
+/// What a read of one of oyez's own files leaves to build on: a file garbled (not JSON, or not
+/// one oyez wrote) is as none, so the next write starts it fresh; one a newer oyez wrote, or one
+/// the disk would not give, stays an error, never written over.
+pub fn fresh_if_garbled<T: Default>(read: Result<T, StateFileError>) -> Result<T, StateFileError> {
+    match read {
+        Err(StateFileError::Json(_) | StateFileError::Invalid(_)) => Ok(T::default()),
+        read => read,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_of_oyez_s_own_that_is_garbled_starts_fresh_and_a_newer_one_is_kept() {
+        let garbled = crate::json::Json::parse("{ not json").map(|_| 0).map_err(StateFileError::Json);
+        assert_eq!(fresh_if_garbled(garbled).ok(), Some(0));
+        let foreign: Result<i32, _> = Err(StateFileError::Invalid("no schema version".into()));
+        assert_eq!(fresh_if_garbled(foreign).ok(), Some(0));
+        let newer: Result<i32, _> = Err(StateFileError::Newer(9));
+        assert!(matches!(fresh_if_garbled(newer), Err(StateFileError::Newer(9))), "a newer oyez's: never written over");
+        let unread: Result<i32, _> = Err(StateFileError::Io(io::Error::from(io::ErrorKind::PermissionDenied)));
+        assert!(matches!(fresh_if_garbled(unread), Err(StateFileError::Io(_))), "the disk's no: said");
+    }
+}

@@ -212,7 +212,7 @@ impl TaskFileView {
             changed_at: Instant::now(),
             armed: false,
             saving: false,
-            trouble: board.is_none().then(|| "this task is gone".into()),
+            trouble: board.is_none().then(|| oyez_core::say!("This task is gone from the vault.").into()),
             in_strip: false,
             preview: false,
             blocks: None,
@@ -249,7 +249,7 @@ impl TaskFileView {
 
     /// What its tab shows: the file's name. It saves itself, so it is never unsaved for long.
     pub fn face(&self) -> pane::Face {
-        pane::Face { label: self.title(), dot: None, unsaved: false }
+        pane::Face { handle: None, label: self.title(), dot: None, unsaved: false }
     }
 
     /// What its header says at the right: an agent's edit clashing with yours, and the choice;
@@ -415,7 +415,9 @@ impl TaskFileView {
         let disk = match read {
             Ok(disk) => disk,
             Err(e) => {
-                self.trouble = Some(format!("cannot read {}: {e}", self.title()).into());
+                let why = oyez_core::words::unread(&e);
+                self.trouble =
+                    Some(oyez_core::say!("{} could not be read ({why}): it shows as last read.", self.title()).into());
                 cx.notify();
                 return;
             }
@@ -497,7 +499,14 @@ impl TaskFileView {
                     // Nothing written: the watcher reports the change, it is merged into the text,
                     // and that edit saves again. No retry here, so nothing spins.
                     Ok(Saved::Changed) => {}
-                    Err(e) => view.trouble = Some(format!("could not save {}: {e}", view.title()).into()),
+                    Err(e) => {
+                        let why = oyez_core::words::disk(&e);
+                        let said = oyez_core::say!(
+                            "{} was not saved: {why}. Your text stays here: save again once that is fixed.",
+                            view.title()
+                        );
+                        view.trouble = Some(said.into())
+                    }
                 }
                 cx.notify();
             });
@@ -551,7 +560,12 @@ impl TaskFileView {
         cx.spawn(async move |this, cx| {
             if let Err(e) = written.await {
                 let _ = this.update(cx, |view, cx| {
-                    view.trouble = Some(format!("could not keep a draft of {}: {e}", view.title()).into());
+                    let why = oyez_core::words::disk(&e);
+                    let said = oyez_core::say!(
+                        "Your side of {} could not be kept aside ({why}): copy it out before you go on.",
+                        view.title()
+                    );
+                    view.trouble = Some(said.into());
                     cx.notify();
                 });
             }
@@ -606,6 +620,7 @@ impl Render for TaskFileView {
                 let (this, linked) = (cx.entity().downgrade(), cx.entity().downgrade());
                 let hovering = cx.entity().downgrade();
                 let owner = preview::Owner {
+                    view: self.editor.entity_id(),
                     written,
                     folders: self.links.folders(cx),
                     hovered: self.link_hovered.clone(),
@@ -638,6 +653,8 @@ impl Render for TaskFileView {
                 .debug_selector(|| "task-file-editor".into())
                 // ⌘ held over a link underlines it, the pointer still or not.
                 .on_modifiers_changed(crate::file_links::command_changed)
+                .id("task-file-editor")
+                .on_hover(crate::file_links::left(self.editor.entity_id()))
                 // ⌘-click, as in a terminal: the link where the click put the cursor, unless its
                 // press opened it; a relative path beside the file, then in the task's copies.
                 .on_mouse_up(

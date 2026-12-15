@@ -5,6 +5,7 @@ use std::path::Path;
 
 use oyez_core::actions::{self, Action, Change};
 use oyez_core::json::Json;
+use oyez_core::say;
 use oyez_core::task::Value;
 
 use crate::INVALID_PARAMS;
@@ -20,6 +21,23 @@ pub(crate) struct Tool {
 /// The task a tool acts on: in an oyez pane, the pane's own when none is named.
 pub(crate) const TASK: (&str, &str, &str, bool) =
     ("task", "string", "The task's id (`fix-auth`) or board/id; defaults to this oyez pane's task.", false);
+
+/// What `create_task` takes, and `create_and_start_task` with it.
+pub(crate) const CREATE_TASK: &[(&str, &str, &str, bool)] = &[
+    ("board", "string", "Its board.", true),
+    ("title", "string", "What it is, concise but precise: 40 characters at most, or it is cut where it shows.", true),
+    ("spec", "string", "What it asks, in markdown.", false),
+    (
+        "repos",
+        "array",
+        "The repos it works in, by address (github.com/owner/name); those of the task you work in if \
+             omitted.",
+        // The vault's repos are added to this when listed (`list`).
+        false,
+    ),
+    ("status", "string", "Its column; the board's first if omitted.", false),
+    ("id", "string", "Its id, a slug; made from the title if omitted.", false),
+];
 
 const TOOLS: [Tool; 6] = [
     Tool { name: "list_boards", description: "The boards, their columns and how many tasks each holds.", takes: &[] },
@@ -46,26 +64,7 @@ const TOOLS: [Tool; 6] = [
         description: "Creates a task on a board. Set its repos to those the work happens in: opening it makes their \
                       copies, on its branch task/<id>, so give it an id that names the work (made from the title \
                       if omitted).",
-        takes: &[
-            ("board", "string", "Its board.", true),
-            (
-                "title",
-                "string",
-                "What it is, concise but precise: 40 characters at most, or it is cut where it shows.",
-                true,
-            ),
-            ("spec", "string", "What it asks, in markdown.", false),
-            (
-                "repos",
-                "array",
-                "The repos it works in, by address (github.com/owner/name); those of the task you work in if \
-                 omitted.",
-                // The vault's repos are added to this when listed (`list`).
-                false,
-            ),
-            ("status", "string", "Its column; the board's first if omitted.", false),
-            ("id", "string", "Its id, a slug; made from the title if omitted.", false),
-        ],
+        takes: CREATE_TASK,
     },
     Tool {
         name: "update_task",
@@ -98,7 +97,9 @@ pub(crate) fn list(known: &[String], panes: bool) -> Json {
     let tools = offered.map(|tool| {
         let properties = tool.takes.iter().map(|(name, kind, description, _)| {
             let description = match (tool.name, *name, known) {
-                ("create_task", "repos", [_, ..]) => format!("{description} This vault's: {}.", known.join(", ")),
+                ("create_task" | "create_and_start_task", "repos", [_, ..]) => {
+                    format!("{description} This vault's: {}.", known.join(", "))
+                }
                 _ => description.to_string(),
             };
             let mut schema = vec![("type", Json::str(*kind)), ("description", Json::str(description))];
@@ -136,23 +137,33 @@ pub(crate) fn call(
 ) -> Result<Json, (i64, String)> {
     let name = params.and_then(|params| params.get("name")).and_then(Json::as_str).unwrap_or_default();
     if !panes && live::PANES.contains(&name) {
-        return Err((INVALID_PARAMS, format!("`{name}` is off: {}", oyez_core::settings::PANES_OFF)));
+        return Err((INVALID_PARAMS, say!("`{name}` is off: {}", oyez_core::settings::PANES_OFF)));
     }
     let Some(tool) = every().find(|tool| tool.name == name) else {
-        return Err((INVALID_PARAMS, format!("no tool `{name}`")));
+        return Err((INVALID_PARAMS, say!("no tool `{name}`")));
     };
     let empty = Json::Object(Vec::new());
     let arguments = params.and_then(|params| params.get("arguments")).unwrap_or(&empty);
-    let done = taken(tool, arguments).and_then(|()| match live::TOOLS.iter().any(|live| live.name == name) {
-        true => live::call(name, arguments, here, app).map(|said| (said, None)),
-        false => {
-            action(name, arguments, here).and_then(|action| actions::perform(root, action, true, today)).map(|done| {
-                if let Some(wrote) = &done.wrote {
-                    crate::live::wrote(app, here, root, wrote);
-                }
-                (done.out, done.problems)
-            })
+    let perform = |name: &str| {
+        action(name, arguments, here).and_then(|action| actions::perform(root, action, true, today)).inspect(|done| {
+            if let Some(wrote) = &done.wrote {
+                crate::live::wrote(app, here, root, wrote);
+            }
+        })
+    };
+    let done = taken(tool, arguments).and_then(|()| match name {
+        // Asked first, so a pane with no agent to start creates nothing; started once created.
+        "create_and_start_task" => live::can_start(here, app).and_then(|()| {
+            let done = perform("create_task")?;
+            let id = Json::parse(&done.out).ok().and_then(|out| out.get("id").and_then(Json::as_str).map(String::from));
+            let id = id.ok_or_else(|| say!("created, and not started: oyez could not read the new task's id"))?;
+            let started = live::start(here, app, &id).unwrap_or_else(|why| say!("created, and not started: {why}"));
+            Ok((format!("{}\n{started}", done.out.trim_end()), done.problems))
+        }),
+        name if live::TOOLS.iter().any(|live| live.name == name) => {
+            live::call(name, arguments, here, app).map(|said| (said, None))
         }
+        name => perform(name).map(|done| (done.out, done.problems)),
     });
     Ok(match done {
         Ok((out, problems)) => {
@@ -171,11 +182,11 @@ fn text(text: &str) -> Json {
 /// Whether every argument is one `tool` takes: a misspelt one is refused, never dropped, or the
 /// agent would think it was done.
 fn taken(tool: &Tool, arguments: &Json) -> Result<(), String> {
-    let Json::Object(given) = arguments else { return Err("arguments are an object".into()) };
+    let Json::Object(given) = arguments else { return Err(say!("arguments are an object")) };
     let takes: Vec<&str> = tool.takes.iter().map(|taken| taken.0).collect();
     match given.iter().find(|(key, _)| !takes.contains(&key.as_str())) {
-        Some((key, _)) if takes.is_empty() => Err(format!("`{key}`: {} takes nothing", tool.name)),
-        Some((key, _)) => Err(format!("`{key}` is not something {} takes: {}", tool.name, takes.join(", "))),
+        Some((key, _)) if takes.is_empty() => Err(say!("`{key}`: {} takes nothing", tool.name)),
+        Some((key, _)) => Err(say!("`{key}` is not something {} takes: {}", tool.name, takes.join(", "))),
         None => Ok(()),
     }
 }
@@ -185,25 +196,25 @@ pub(crate) fn arg(arguments: &Json, key: &str) -> Result<Option<String>, String>
     match arguments.get(key) {
         None | Some(Json::Null) => Ok(None),
         Some(Json::Str(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(format!("`{key}` is a string")),
+        Some(_) => Err(say!("`{key}` is a string")),
     }
 }
 
 /// The action a tool call asks for, or why it cannot be one.
 fn action(name: &str, arguments: &Json, here: Option<&str>) -> Result<Action, String> {
     let optional = |key: &str| arg(arguments, key);
-    let required = |key: &str| optional(key)?.ok_or_else(|| format!("`{key}` is required"));
+    let required = |key: &str| optional(key)?.ok_or_else(|| say!("`{key}` is required"));
     let task = || {
         optional("task")?
             .or_else(|| here.map(String::from))
-            .ok_or_else(|| "name the `task`: outside an oyez pane there is none of its own".to_string())
+            .ok_or_else(|| say!("name the `task`: outside an oyez pane there is none of its own"))
     };
     match name {
         "list_boards" => Ok(Action::BoardList),
         "create_board" => {
             let columns = match arguments.get("columns") {
                 None => None,
-                Some(columns) => Some(strings(columns).ok_or("`columns` is a list of strings")?),
+                Some(columns) => Some(strings(columns).ok_or_else(|| say!("`columns` is a list of strings"))?),
             };
             Ok(Action::BoardNew { name: required("name")?, columns })
         }
@@ -217,7 +228,7 @@ fn action(name: &str, arguments: &Json, here: Option<&str>) -> Result<Action, St
             spec: optional("spec")?,
             repos: match arguments.get("repos") {
                 None | Some(Json::Null) => None,
-                Some(repos) => Some(strings(repos).ok_or("`repos` is a list of strings")?),
+                Some(repos) => Some(strings(repos).ok_or_else(|| say!("`repos` is a list of strings"))?),
             },
             from: here.map(String::from),
         }),
@@ -233,11 +244,11 @@ fn update(arguments: &Json, task: String) -> Result<Action, String> {
         edits.push(Change::Title(title));
     }
     if let Some(fields) = arguments.get("fields") {
-        let Json::Object(fields) = fields else { return Err("`fields` is an object of fields to set".into()) };
+        let Json::Object(fields) = fields else { return Err(say!("`fields` is an object of fields to set")) };
         for (key, value) in fields {
             let value = match value {
                 Json::Str(text) => Value::Text(text.clone()),
-                list => Value::List(strings(list).ok_or_else(|| format!("`{key}` is a string or a list of strings"))?),
+                list => Value::List(strings(list).ok_or_else(|| say!("`{key}` is a string or a list of strings"))?),
             };
             edits.push(Change::Field(key.clone(), value));
         }
@@ -247,7 +258,7 @@ fn update(arguments: &Json, task: String) -> Result<Action, String> {
     }
     let board = arg(arguments, "board")?;
     if edits.is_empty() && board.is_none() {
-        return Err("nothing to update: give a status, title, fields or board".into());
+        return Err(say!("nothing to update: give a status, title, fields or board"));
     }
     Ok(Action::TaskEdit { task, edits, board })
 }

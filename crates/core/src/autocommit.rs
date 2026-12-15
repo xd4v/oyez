@@ -190,11 +190,45 @@ pub fn group(changed: &[Changed], agents: &HashMap<String, String>) -> Vec<(Opti
     groups
 }
 
-/// What waits to be committed under the vault's boards, each file with its line. `Err` with why
-/// when the vault is not a repository, or git fails.
+/// How old a lock git left in the vault is before it is taken for one a git that ended (a crash)
+/// left: no commit of a vault's takes this long.
+pub const LOCK_LEFT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// What a commit that failed in git's words `printed` says, if anything: nothing when another git
+/// holds the vault (it is tried again with the next change).
+pub fn not_committed(printed: &str) -> Option<crate::words::Trouble> {
+    let says = |words: &[&str]| words.iter().any(|words| printed.to_ascii_lowercase().contains(words));
+    if says(&["index.lock"]) {
+        return None;
+    }
+    let said = match says(&["please tell me who you are", "empty ident", "unable to auto-detect email"]) {
+        true => say!(
+            "The vault's changes are not committed: git does not know your name. \
+             Set it (git config --global user.name, then user.email), and oyez commits them."
+        ),
+        false => say!("The vault's changes are not committed. oyez tries again with the next change."),
+    };
+    Some(crate::words::Trouble::new(said).printed(printed))
+}
+
+/// Takes away the lock a git that ended long ago (a crash) left in the vault's repository, as git
+/// says to: one younger than `LOCK_LEFT` is another git's, at work.
+fn take_away_lock_left(vault: &Path) {
+    let Ok(git_dir) = git::run(vault, &["rev-parse", "--absolute-git-dir"]) else { return };
+    let lock = Path::new(&git_dir).join("index.lock");
+    let modified = std::fs::metadata(&lock).and_then(|lock| lock.modified());
+    if modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOCK_LEFT)) {
+        // Not taken away: the commit says so, as any.
+        let _ = std::fs::remove_file(&lock);
+    }
+}
+
+/// What waits to be committed under the vault's boards, each file with its line; none in a vault
+/// that is no repository. `Err` with why when git fails.
 pub fn pending(vault: &Path) -> Result<Vec<(Changed, Line)>, String> {
+    // A vault made by hand without git is its owner's choice: nothing to commit, nothing to say.
     if git::run(vault, &["rev-parse", "--is-inside-work-tree"]).is_err() {
-        return Err("the vault is not a git repository: its changes are not versioned".into());
+        return Ok(Vec::new());
     }
     let status = git::run_untrimmed(
         vault,
@@ -221,6 +255,7 @@ pub fn pending(vault: &Path) -> Result<Vec<(Changed, Line)>, String> {
 pub fn commit_all(vault: &Path, changes: &[(Changed, Line)], agents: &HashMap<String, String>) -> Result<(), String> {
     let changed: Vec<Changed> = changes.iter().map(|(changed, _)| changed.clone()).collect();
     let line_of = |changed: &Changed| changes.iter().find(|(c, _)| c == changed).map(|(_, line)| line.clone());
+    take_away_lock_left(vault);
     for (author, files) in group(&changed, agents) {
         // A renamed file's old path goes too: its removal is part of the move.
         let mut paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
@@ -250,6 +285,19 @@ pub fn commit_all(vault: &Path, changes: &[(Changed, Line)], agents: &HashMap<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_commit_git_refused_says_what_to_do_and_one_another_git_held_says_nothing() {
+        let who = "Author identity unknown\n\n*** Please tell me who you are.\n\nRun\n  git config --global user.email";
+        let said = not_committed(who).expect("yours to do");
+        assert!(said.words.starts_with("The vault's changes are not committed: git does not know your name."));
+        assert_eq!(said.output.as_deref(), Some(who), "git's words, behind copy output");
+        let other = not_committed("fatal: something else").expect("said");
+        assert_eq!(other.words, "The vault's changes are not committed. oyez tries again with the next change.");
+        let held =
+            "fatal: Unable to create '/v/.git/index.lock': File exists.\n\nAnother git process seems to be running";
+        assert_eq!(not_committed(held), None);
+    }
 
     #[test]
     fn a_burst_is_committed_once_it_settles_or_has_waited_long_enough() {

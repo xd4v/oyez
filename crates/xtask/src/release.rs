@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use oyez_core::json::Json;
-use oyez_core::updates::Version;
+use oyez_core::updates::{Earlier, Version};
 
 use crate::bundle::Signing;
 
@@ -75,6 +75,49 @@ pub fn shippable(version: &str) -> Result<(), String> {
     }
 }
 
+/// Writes `version`'s samples into `crates/core/tests/from/<version>/` under `root`, with this
+/// version's own code (`docs/RELEASING.md`, Upgrades): once, never over a release's that is
+/// there; made beside it first, so a failure leaves nothing half written.
+pub fn write_samples(root: &Path, version: &str) -> Result<PathBuf, String> {
+    let from = root.join("crates/core/tests/from");
+    let folder = from.join(version);
+    if folder.exists() {
+        return Err(format!("{version}'s samples are there already: a release's are never written over"));
+    }
+    let making = from.join(format!(".{version}-making"));
+    let _ = std::fs::remove_dir_all(&making);
+    let made = oyez_core::samples::write(&making)
+        .and_then(|()| std::fs::rename(&making, &folder).map_err(|e| format!("{}: {e}", folder.display())));
+    if made.is_err() {
+        let _ = std::fs::remove_dir_all(&making);
+    }
+    made.map(|()| folder)
+}
+
+/// The note beside a DMG made whole (every step passed), in its folder.
+pub const MADE: &str = "made.txt";
+
+/// What the note says of the DMG: the commit and version it was made from, and its SHA-256.
+pub fn made_note(commit: &str, version: &str, sha256: &str) -> String {
+    format!("commit {commit}\nversion {version}\nsha256 {sha256}\n")
+}
+
+/// The DMG's SHA-256, if `note` says it was made from `commit` as `version`: one the review made
+/// is published as it is, never made and notarized again.
+pub fn made_from(note: &str, commit: &str, version: &str) -> Option<String> {
+    let said = |key: &str| note.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(' '));
+    let sha256 = said("sha256").filter(|sum| !sum.is_empty())?;
+    (said("commit") == Some(commit) && said("version") == Some(version)).then(|| sha256.to_string())
+}
+
+/// Whether `version`'s samples are in, so the next version has what it wrote to read.
+pub fn samples_written(root: &Path, version: &str) -> Result<(), String> {
+    let folder = root.join("crates/core/tests/from").join(version);
+    folder.join("app/settings.json").is_file().then_some(()).ok_or_else(|| {
+        format!("{version}'s samples are not in {}: cargo xtask release --samples, then commit them", folder.display())
+    })
+}
+
 /// What notarization said of a submission it did not accept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
@@ -106,6 +149,9 @@ pub struct Entry {
     pub date: Option<String>,
 }
 
+/// The longest headline, in characters (decisions.md §14, `oyez-update-hover`).
+pub const MAX_HEADLINE: usize = 140;
+
 /// The top entry of `changelog`, which must be `version`'s, with a headline.
 pub fn changelog_entry(changelog: &str, version: &str) -> Result<Entry, String> {
     // `## <version> · <date>`, its headline on the next line, then the rest up to the next entry.
@@ -117,15 +163,27 @@ pub fn changelog_entry(changelog: &str, version: &str) -> Result<Entry, String> 
     if top != version {
         return Err(format!("CHANGELOG.md opens with {top}, not {version}: write {version}'s entry first"));
     }
-    let headline = lines.next().unwrap_or("").trim();
-    if headline.is_empty() || headline.starts_with(['-', '*', '#']) {
+    let Some(headline) = headline(lines.next().unwrap_or("")) else {
         return Err(format!(
             "CHANGELOG.md's {version} has no headline: one line under its heading, a change a user would feel"
+        ));
+    };
+    let length = headline.chars().count();
+    if length > MAX_HEADLINE {
+        return Err(format!(
+            "CHANGELOG.md's {version} headline is {length} characters: at most {MAX_HEADLINE}, what the update card shows"
         ));
     }
     let body: Vec<&str> = lines.take_while(|line| !line.starts_with("## ")).collect();
     let date = heading.split_once('·').map(|(_, date)| date.trim().to_string()).filter(|date| !date.is_empty());
     Ok(Entry { headline: headline.to_string(), body: body.join("\n").trim().to_string(), date })
+}
+
+/// The headline an entry's first line under its heading gives: a line of words, not a list item
+/// or a heading.
+fn headline(line: &str) -> Option<&str> {
+    let line = line.trim();
+    (!line.is_empty() && !line.starts_with(['-', '*', '#'])).then_some(line)
 }
 
 /// Whether this checkout can be published: nothing uncommitted (`git status --porcelain`), and
@@ -152,17 +210,49 @@ pub fn notes(entry: &Entry, commit: &str, sha256: &str) -> String {
 
 /// Where each release's notes are on the site: a page of its docs (`oyez-site`,
 /// `src/content/docs/releases/`), under the only address the app follows a link to.
-pub const NOTES: &str = "https://oyez.sh/docs/releases/";
+pub const NOTES: &str = oyez_core::updates::NOTES;
 /// The site's repository, which the feed and the notes go to, last.
 pub const SITE_REPO: &str = "xd4v/oyez-site";
 /// The feed's private key, in the login keychain (`docs/plans/app-updates.md`).
 pub const FEED_KEY: &str = "oyez feed key";
 
+/// The entries of `changelog` after its top one, newest first, as many as the feed lists: each
+/// with a version and a headline, the others left out.
+pub fn changelog_earlier(changelog: &str) -> Vec<Earlier> {
+    let mut lines = changelog.lines().peekable();
+    let mut entries = Vec::new();
+    while let Some(line) = lines.next() {
+        let Some(heading) = line.strip_prefix("## ") else { continue };
+        let version = heading.split_whitespace().next().and_then(Version::parse);
+        let said = lines.peek().copied().and_then(headline);
+        entries.push(version.zip(said).map(|(version, said)| Earlier { version, headline: said.to_string() }));
+    }
+    entries.into_iter().skip(1).flatten().take(oyez_core::updates::EARLIER).collect()
+}
+
+/// The SHA-256 GitHub says of the release's DMG, from `gh release view`'s lines (`name\tdigest`,
+/// the digest `sha256:<hex>`): what the feed names is what GitHub serves.
+pub fn served_sha256(said: &str) -> Option<String> {
+    let digest = said.lines().find_map(|line| line.strip_prefix(DMG)?.strip_prefix('\t'))?;
+    let hex = digest.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
+}
+
 /// The feed's first line, what its signature covers: the release as the app reads it.
-pub fn feed_line(version: &str, headline: &str) -> String {
+pub fn feed_line(version: &str, headline: &str, earlier: &[Earlier], sha256: &str) -> String {
     let notes = format!("{NOTES}{version}");
-    Json::object([("version", Json::str(version)), ("headline", Json::str(headline)), ("notes", Json::str(notes))])
-        .to_string()
+    let dmg = format!("{}v{version}/{DMG}", oyez_core::updates::DOWNLOADS);
+    let earlier = earlier.iter().map(|listed| {
+        Json::object([("version", Json::str(listed.version.to_string())), ("headline", Json::str(&listed.headline))])
+    });
+    Json::object([
+        ("version", Json::str(version)),
+        ("headline", Json::str(headline)),
+        ("notes", Json::str(notes)),
+        ("earlier", Json::Array(earlier.collect())),
+        ("dmg", Json::object([("url", Json::str(dmg)), ("sha256", Json::str(sha256))])),
+    ])
+    .to_string()
 }
 
 /// A feed key's public half (an uncompressed P-256 point, base64, as the app holds it) as the PEM
@@ -181,6 +271,24 @@ pub fn public_key_pem(point: &str) -> Option<String> {
     Some(format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n", lines.join("\n")))
 }
 
+/// The docs' bounds on a page's description, in characters (oyez-site, src/content.config.ts).
+const DESCRIPTION: std::ops::RangeInclusive<usize> = 50..=170;
+
+/// `text` in at most `most` characters: whole when it fits, else cut after its last whole word
+/// that leaves room for `…`.
+fn cut_at_word(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let room: String = text.chars().take(most.saturating_sub(1)).collect();
+    let next = text.chars().nth(room.chars().count());
+    let kept = match next {
+        Some(' ') => room.as_str(),
+        _ => room.rsplit_once(' ').map_or(room.as_str(), |(words, _)| words),
+    };
+    format!("{}\u{2026}", kept.trim_end_matches([' ', ',', ';', ':']))
+}
+
 /// The release's notes page for the site's docs: its frontmatter, then the headline and the rest.
 pub fn release_page(version: &str, entry: &Entry) -> Result<String, String> {
     let Some(release) = Version::parse(version) else {
@@ -190,11 +298,14 @@ pub fn release_page(version: &str, entry: &Entry) -> Result<String, String> {
         entry.date.as_deref().and_then(date_in_words).ok_or_else(|| {
             format!("CHANGELOG.md's {version} has no date its page can say: `## {version} · YYYY-MM-DD`")
         })?;
-    // The docs' bounds on a description (oyez-site, src/content.config.ts), checked here so the
-    // site's build never refuses what a release wrote.
-    let description = format!("What changed in oyez {version}, released {date}: {}", entry.headline);
-    if !(50..=170).contains(&description.chars().count()) {
-        return Err(format!("CHANGELOG.md's {version} headline is too long for its page: a few words"));
+    // Kept within the docs' bounds here, so the site's build never refuses what a release wrote:
+    // a long headline is cut there at a word, and is whole on the page.
+    let said = format!("What changed in oyez {version}, released {date}: ");
+    let description = format!("{said}{}", cut_at_word(&entry.headline, DESCRIPTION.end() - said.chars().count()));
+    if !DESCRIPTION.contains(&description.chars().count()) {
+        return Err(format!(
+            "CHANGELOG.md's {version} headline is too short for its page's description: {description}"
+        ));
     }
     let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
     // Newest first in the docs' sidebar.
@@ -354,6 +465,24 @@ pub fn assess(app: &Path, dmg: &Path) -> Result<(), String> {
     assess_dmg(dmg)
 }
 
+/// What a copy of oyez without Homebrew does with the DMG at `dmg` (`core::install`), run here
+/// on a copy of `app` in a folder of its own, with a release's trust: checked (its SHA-256, the
+/// Developer ID of oyez's team, Gatekeeper, `version`) and swapped in. So a release its own
+/// updater would refuse is never published.
+pub fn updater_installs(app: &Path, dmg: &Path, version: &str) -> Result<(), String> {
+    use oyez_core::install::{self, APP, Trust};
+    let version = Version::parse(version).ok_or_else(|| format!("{version} is not a version"))?;
+    let dir = dmg.with_file_name("updater");
+    let _ = std::fs::remove_dir_all(&dir);
+    let copy = dir.join(APP);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    run(Command::new("ditto").arg(app).arg(&copy))?;
+    let sum = install::sha256(dmg).map_err(|e| format!("{}: {e}", dmg.display()))?;
+    let installed = install::install_from(dmg, &sum, version, &copy, &Trust::release(), &dir.join("scratch"));
+    let _ = std::fs::remove_dir_all(&dir);
+    installed
+}
+
 /// Gatekeeper's verdict on a DMG alone.
 pub fn assess_dmg(dmg: &Path) -> Result<(), String> {
     run(Command::new("spctl").args(["--assess", "--type", "open", "--context", "context:primary-signature"]).arg(dmg))
@@ -409,6 +538,23 @@ pub fn sign_with(key: &[u8], line: &str, scratch: &Path) -> Result<String, Strin
         (Some(Ok(())), true, Ok(signed)) if !signed.is_empty() => Ok(oyez_core::base64::encode(&signed)),
         _ => Err(format!("openssl could not sign the feed: {}", String::from_utf8_lossy(&out.stderr).trim())),
     }
+}
+
+/// Where a user's download of `version` comes from: the cask's URL, then the site's latest.
+pub fn downloads(version: &str) -> [String; 2] {
+    [
+        format!("https://github.com/{REPO}/releases/download/v{version}/{DMG}"),
+        format!("https://github.com/{REPO}/releases/latest/download/{DMG}"),
+    ]
+}
+
+/// Whether the live feed names `version`: until the site has deployed, it names the one before.
+/// Its signature is `feed_verifies`'s to check.
+pub fn feed_names(feed: &str, version: &str) -> Result<(), String> {
+    let read = oyez_core::updates::read(feed, |_, _| true)
+        .map_err(|refused| format!("the live feed does not read as the app reads it: {refused:?}"))?;
+    let named = read.version.to_string();
+    (named == version).then_some(()).ok_or_else(|| format!("the live feed names {named}, not {version}"))
 }
 
 /// Whether `feed` reads as the app reads it, its signature checked against the app's own keys.
@@ -579,15 +725,82 @@ mod tests {
     }
 
     #[test]
+    fn the_releases_before_the_top_are_its_earlier_ones_newest_first_at_most_twenty() {
+        let earlier = changelog_earlier(CHANGELOG);
+        assert_eq!(earlier, [Earlier { version: Version::parse("0.1.0").unwrap(), headline: "The first oyez".into() }]);
+        let many: String =
+            (0..30).rev().map(|patch| format!("## 0.1.{patch} · 2026-12-13\nFix {patch}\n\n- a fix\n\n")).collect();
+        let earlier = changelog_earlier(&format!("# Changelog\n\n{many}"));
+        assert_eq!(earlier.len(), oyez_core::updates::EARLIER);
+        assert_eq!((earlier[0].version.to_string(), earlier[0].headline.as_str()), ("0.1.28".into(), "Fix 28"));
+        assert_eq!(earlier[19].version.to_string(), "0.1.9");
+    }
+
+    #[test]
+    fn an_earlier_entry_without_a_version_or_headline_is_left_out() {
+        let changelog = "## 0.4.0 · 2026-12-27\nTop\n\n## 0.3.0 · 2026-12-20\n- no headline\n\n## unreleased\nSoon\n\n## 0.2.0\nReorder your boards\n";
+        let earlier = changelog_earlier(changelog);
+        assert_eq!(earlier.iter().map(|listed| listed.version.to_string()).collect::<Vec<_>>(), ["0.2.0"]);
+    }
+
+    const SUM: &str = "b4859a3fe09f1faac56a6c9f8aa77a56362166f141a4a04ad34d6c8b8649feb5";
+
+    #[test]
+    fn the_app_in_the_dmg_is_the_one_a_copy_updating_itself_looks_for() {
+        assert_eq!(format!("{}.app", crate::bundle::NAME), oyez_core::install::APP);
+        assert_eq!(IDENTIFIER, oyez_core::updates::RELEASE_IDENTIFIER, "the identifier its trust asks");
+    }
+
+    #[test]
+    fn the_feed_line_names_the_dmg_on_github_with_its_sha256_as_the_app_reads_it() {
+        let line = feed_line("0.2.0", "Reorder kanban boards", &[], SUM);
+        let release = oyez_core::updates::read(&format!("{line}\nAAAA\n"), |_, _| true).unwrap();
+        let dmg = release.dmg.expect("named");
+        assert_eq!(dmg.url, "https://github.com/xd4v/oyez/releases/download/v0.2.0/oyez.dmg");
+        assert_eq!(dmg.sha256, SUM);
+    }
+
+    #[test]
+    fn github_says_the_sha256_of_the_dmg_it_serves() {
+        let said = "false\noyez.dmg\tsha256:B4859A3FE09F1FAAC56A6C9F8AA77A56362166F141A4A04AD34D6C8B8649FEB5\nnotes.md\tsha256:00";
+        assert_eq!(served_sha256(said), Some(SUM.to_string()));
+        assert_eq!(served_sha256("false\nnotes.md\tsha256:00"), None, "no DMG");
+        assert_eq!(served_sha256("false\noyez.dmg\t"), None, "no digest yet");
+    }
+
+    #[test]
+    fn the_feed_line_lists_the_earlier_releases_as_the_app_reads_them() {
+        let earlier = changelog_earlier(CHANGELOG);
+        let line = feed_line("0.2.0", "Reorder kanban boards", &earlier, SUM);
+        let release = oyez_core::updates::read(&format!("{line}\nAAAA\n"), |_, _| true).unwrap();
+        assert_eq!(release.earlier, earlier);
+    }
+
+    #[test]
+    fn the_fullest_feed_is_within_what_every_copy_reads() {
+        // Every headline at its longest, each character four bytes in UTF-8.
+        let longest = "\u{10348}".repeat(MAX_HEADLINE);
+        let earlier: Vec<Earlier> = (0..oyez_core::updates::EARLIER)
+            .map(|patch| Earlier {
+                version: Version::parse(&format!("10.10.{patch}")).unwrap(),
+                headline: longest.clone(),
+            })
+            .collect();
+        let line = feed_line("10.11.0", &longest, &earlier, SUM);
+        let signature = "A".repeat(100);
+        assert!(line.len() + signature.len() + 2 <= oyez_core::updates::MAX_FEED, "{} bytes", line.len());
+    }
+
+    #[test]
     fn the_feed_line_is_what_the_app_reads_and_links_only_to_the_site() {
-        let line = feed_line("0.1.0", "Never leave an agent waiting.");
+        let line = feed_line("0.1.0", "Never leave an agent waiting.", &[], SUM);
         assert!(!line.contains('\n'), "one line: {line}");
         let release = oyez_core::updates::read(&format!("{line}\nAAAA\n"), |_, _| true).unwrap();
         assert_eq!(release.version.to_string(), "0.1.0");
         assert_eq!(release.headline, "Never leave an agent waiting.");
         assert_eq!(release.notes, "https://oyez.sh/docs/releases/0.1.0");
         assert!(NOTES.starts_with(oyez_core::updates::SITE));
-        let quoted = feed_line("0.1.0", "Say \"done\"");
+        let quoted = feed_line("0.1.0", "Say \"done\"", &[], SUM);
         assert_eq!(
             oyez_core::updates::read(&format!("{quoted}\nAAAA\n"), |_, _| true).unwrap().headline,
             "Say \"done\""
@@ -627,8 +840,24 @@ mod tests {
         assert!(page.contains("https://github.com/xd4v/oyez/releases/tag/v0.2.0"), "{page}");
         let undated = Entry { date: None, ..entry.clone() };
         assert!(release_page("0.2.0", &undated).unwrap_err().contains("date"));
-        let long = Entry { headline: "word ".repeat(40), ..entry };
-        assert!(release_page("0.2.0", &long).unwrap_err().contains("headline"));
+        // The longest headline a changelog takes: the description cuts it at a word, the page
+        // keeps it whole.
+        let longest = format!("{}words", "word ".repeat(27));
+        assert_eq!(longest.chars().count(), 140);
+        let long = Entry { headline: longest.clone(), ..entry };
+        let page = release_page("0.2.0", &long).unwrap();
+        let description = page.lines().find_map(|line| line.strip_prefix("description: ")).unwrap().trim_matches('"');
+        assert!((50..=170).contains(&description.chars().count()), "the docs' bounds: {description}");
+        assert!(description.ends_with("word\u{2026}"), "cut at a word: {description}");
+        assert!(page.contains(&format!("**{longest}**")), "{page}");
+    }
+
+    #[test]
+    fn a_headline_is_at_most_140_characters() {
+        let entry = |headline: &str| changelog_entry(&format!("## 0.2.0 · 2026-12-20\n{headline}\n"), "0.2.0");
+        assert!(entry(&"a".repeat(140)).is_ok());
+        let why = entry(&"a".repeat(141)).unwrap_err();
+        assert!(why.contains("141") && why.contains("140"), "{why}");
     }
 
     #[test]
@@ -676,5 +905,31 @@ mod tests {
         }
         assert!(!cask.contains("auto_updates"), "brew outdated and brew upgrade see oyez");
         assert!(!cask.contains("quit"), "Homebrew never quits oyez and its agents");
+    }
+
+    #[test]
+    fn a_dmg_made_from_this_commit_and_version_is_reused() {
+        let note = made_note("abc123", "0.2.0", "f00d");
+        assert_eq!(made_from(&note, "abc123", "0.2.0").as_deref(), Some("f00d"));
+        assert_eq!(made_from(&note, "def456", "0.2.0"), None, "main moved on: made again");
+        assert_eq!(made_from(&note, "abc123", "0.2.1"), None);
+        assert_eq!(made_from("", "abc123", "0.2.0"), None);
+        assert_eq!(made_from("commit abc123\nversion 0.2.0\n", "abc123", "0.2.0"), None, "no sum, no reuse");
+    }
+
+    #[test]
+    fn a_user_s_download_is_the_cask_s_and_the_latest() {
+        let [cask_url, latest] = downloads("0.2.0");
+        assert!(cask("0.2.0", "f00d").contains(&cask_url.replace("v0.2.0", "v#{version}")), "{cask_url}");
+        assert_eq!(latest, "https://github.com/xd4v/oyez/releases/latest/download/oyez.dmg");
+    }
+
+    #[test]
+    fn the_live_feed_names_this_release_once_the_site_has_deployed() {
+        let feed = |version: &str| format!("{}\nAAAA\n", feed_line(version, "Reorder", &[], SUM));
+        assert_eq!(feed_names(&feed("0.2.0"), "0.2.0"), Ok(()));
+        let before = feed_names(&feed("0.1.0"), "0.2.0").unwrap_err();
+        assert!(before.contains("0.1.0") && before.contains("0.2.0"), "{before}");
+        assert!(feed_names("<html>not found</html>", "0.2.0").is_err());
     }
 }

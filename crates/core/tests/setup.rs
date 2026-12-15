@@ -74,7 +74,7 @@ fn a_task_s_copies_are_made_and_come_with_their_setup_and_what_went_wrong() {
     assert!(copies[0].dir.join("README").is_file(), "the copy made");
     assert_eq!(copies[0].setup[0].cmd, "npm install");
     assert_eq!(copies[0].main_checkout, api);
-    assert!(trouble.iter().any(|why| why.contains("github.com/org/gone")), "{trouble:?}");
+    assert!(trouble.iter().any(|why| why.starts_with("org/gone is not on this Mac")), "{trouble:?}");
     assert!(trouble.iter().any(|why| why.contains("repos.yml line 3")), "{trouble:?}");
     assert!(oyez_core::setup::of_task(&vault, &machine, "nothing", None).is_err(), "no such task: said");
     std::fs::remove_dir_all(&root).unwrap();

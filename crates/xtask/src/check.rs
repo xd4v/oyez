@@ -31,6 +31,51 @@ struct Wants {
     whole: bool,
 }
 
+/// The budget tests, each its label and `cargo test`'s arguments: timed against a budget, ignored
+/// in a plain run, measured in optimized code as people run it. CI and a release's review run them
+/// (`cargo xtask check --budgets`).
+pub const BUDGETS: [(&str, &[&str]); 4] = [
+    (
+        "terminal budgets",
+        &[
+            "--release",
+            "--locked",
+            "-p",
+            "oyez-terminal",
+            "--test",
+            "budget",
+            "--",
+            "--ignored",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ],
+    ),
+    // A 1,000-task board, drawn with the real text system: scrolling and an edited file.
+    (
+        "board budget",
+        &["--profile", "budget", "--locked", "-p", "oyez-app", "a_thousand", "--", "--ignored", "--nocapture"],
+    ),
+    // An 8 MB file opened at its middle, drawn with the real text system.
+    (
+        "file reader budget",
+        &["--profile", "budget", "--locked", "-p", "oyez-app", "a_large_file", "--", "--ignored", "--nocapture"],
+    ),
+    (
+        "vault load budget",
+        &["--release", "--locked", "-p", "oyez-core", "--test", "vault_budget", "--", "--ignored", "--nocapture"],
+    ),
+];
+
+/// How much past its budget a run may take where it runs among other work: CI's shared runners, a
+/// release reviewed while agents build.
+pub const BUDGET_FACTOR: &str = "2";
+
+/// Each crate's test of what every release wrote, run by any change to its code (`docs/RELEASING.md`,
+/// Upgrades): a file's format can change in any of core's modules, and an argument in any of the
+/// CLI's that agents' hooks pass.
+const FROM_PAST: [(&str, &str); 2] = [("oyez-core", "samples"), ("oyez-cli", "hooks_from_past")];
+
 /// The workspace's own files: a change to one may change any crate's build.
 const WORKSPACE: [&str; 3] = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"];
 
@@ -53,6 +98,9 @@ pub fn plan(changed: &[&str], packages: &[Package]) -> Vec<Run> {
             ("src", Some(module)) => {
                 let module = module.strip_suffix("/mod").unwrap_or(module);
                 want.modules.insert(format!("{}::", module.replace('/', "::")));
+                if let Some((_, test)) = FROM_PAST.iter().find(|(crate_name, _)| *crate_name == package.name) {
+                    want.files.insert(test.to_string());
+                }
             }
             ("tests", Some(file)) if !file.contains('/') => {
                 want.files.insert(file.to_string());
@@ -128,7 +176,7 @@ mod tests {
 
     fn packages() -> Vec<Package> {
         let package = |dir: &str, name: &str, lib: bool| Package { dir: dir.into(), name: name.into(), lib };
-        vec![package("app", "oyez-app", false), package("core", "oyez-core", true)]
+        vec![package("app", "oyez-app", false), package("cli", "oyez-cli", false), package("core", "oyez-core", true)]
     }
 
     fn runs(changed: &[&str]) -> Vec<String> {
@@ -164,16 +212,53 @@ mod tests {
     }
 
     #[test]
+    fn any_change_to_core_s_code_reads_again_what_each_release_wrote() {
+        assert_eq!(
+            runs(&["crates/core/src/settings.rs"]),
+            ["-p oyez-core --all-features --lib -- settings::", "-p oyez-core --all-features --test samples"]
+        );
+        assert_eq!(
+            runs(&["crates/core/src/space_file.rs", "crates/core/tests/ops.rs"]),
+            [
+                "-p oyez-core --all-features --lib -- space_file::",
+                "-p oyez-core --all-features --test ops --test samples"
+            ]
+        );
+        assert_eq!(
+            runs(&["crates/app/src/board.rs"]),
+            ["-p oyez-app --all-features --bins -- board::"],
+            "not the app's"
+        );
+        assert_eq!(
+            runs(&["crates/cli/src/main.rs"]),
+            ["-p oyez-cli --all-features"],
+            "the CLI's root runs it whole, hooks_from_past with it"
+        );
+        assert_eq!(
+            runs(&["crates/cli/src/args.rs"]),
+            ["-p oyez-cli --all-features --bins -- args::", "-p oyez-cli --all-features --test hooks_from_past"],
+            "the hooks each release wrote, run by today's oyez"
+        );
+    }
+
+    #[test]
     fn a_module_changed_runs_its_tests_and_a_crate_s_modules_run_together() {
         assert_eq!(runs(&["crates/app/src/space_view.rs"]), ["-p oyez-app --all-features --bins -- space_view::"]);
         assert_eq!(
             runs(&["crates/core/src/vault.rs", "crates/core/src/task/frontmatter.rs", "crates/core/src/task/mod.rs"]),
-            ["-p oyez-core --all-features --lib -- task:: task::frontmatter:: vault::"],
+            [
+                "-p oyez-core --all-features --lib -- task:: task::frontmatter:: vault::",
+                "-p oyez-core --all-features --test samples"
+            ],
             "one run a crate, its filters in order, once each"
         );
         assert_eq!(
             runs(&["crates/core/src/goto.rs", "crates/app/src/palette.rs"]),
-            ["-p oyez-app --all-features --bins -- palette::", "-p oyez-core --all-features --lib -- goto::"]
+            [
+                "-p oyez-app --all-features --bins -- palette::",
+                "-p oyez-core --all-features --lib -- goto::",
+                "-p oyez-core --all-features --test samples"
+            ]
         );
     }
 

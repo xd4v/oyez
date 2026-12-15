@@ -64,7 +64,9 @@ pub fn admit(origin: Origin, cx: &gpui::App) -> Option<Pass> {
 impl AppSocket {
     /// Listens at `preferred` (or beside it, if another app has it) and starts answering.
     pub fn start(preferred: &Path) -> Result<AppSocket, String> {
-        let cannot = |e: std::io::Error| format!("agents cannot report to oyez: {e}");
+        let cannot = |e: std::io::Error| {
+            oyez_core::say!("Agents cannot report to oyez this time ({e}): quit oyez and open it again.")
+        };
         let listener = socket::listen(preferred).map_err(cannot)?;
         let acceptor = listener.acceptor().map_err(cannot)?;
         let inbox = Arc::new(Inbox::default());
@@ -171,7 +173,8 @@ fn serve(acceptor: Acceptor, inbox: Arc<Inbox>, callers: Callers) {
             }
         };
         let busy = |mut stream: UnixStream| {
-            let refusal = Refusal::new(Code::Busy, "oyez is busy with other requests: try again");
+            let refusal =
+                Refusal::new(Code::Busy, oyez_core::say!("oyez is busy with other requests: try again in a moment"));
             let _ = socket::answer(&mut stream, &Err(refusal));
         };
         let Some(counted) = Counted::admit(&open) else {
@@ -228,16 +231,18 @@ fn answer(sent: Sent, inbox: &Inbox, callers: &Callers) -> Response {
     let origin = secret.and_then(|secret| callers.origin(&secret));
     match request {
         Request::Ping => Ok(Reply::Pong { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id() }),
-        request if origin.is_none() && callers::needs_proof(&request) => Err(Refusal::failed(callers::OUTSIDE)),
+        request if origin.is_none() && callers::needs_proof(&request) => Err(Refusal::failed(callers::outside())),
         request => {
             let request_waits = waits(&request);
             let (reply, answered) = mpsc::sync_channel(1);
             let asked = Asked { request, vault, origin, reply };
             inbox.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(asked);
             inbox.wakeup.signal();
-            answered
-                .recv_timeout(wait_for(&request_waits))
-                .unwrap_or_else(|_| Err(Refusal::failed("oyez did not get to it: its window is busy or stuck")))
+            answered.recv_timeout(wait_for(&request_waits)).unwrap_or_else(|_| {
+                Err(Refusal::failed(oyez_core::say!(
+                    "oyez did not answer in time: its window is busy. Try again in a moment."
+                )))
+            })
         }
     }
 }
@@ -345,7 +350,7 @@ mod tests {
         // Its pane closed: the secret is no longer known.
         drop(pass);
         let refused = socket::call(&dir.socket(), &sent, crate::test_support::HANG).unwrap().unwrap_err();
-        assert_eq!(refused.message, callers::OUTSIDE);
+        assert_eq!(refused.message, callers::outside());
     }
 
     #[test]

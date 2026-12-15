@@ -56,6 +56,8 @@ pub enum Command {
     ResizeRight,
     EvenOut,
     RenameTab,
+    /// ⌘L: what the focused tab is, a terminal's address or a file's path (`oyez-pane-names`).
+    CopyAddress,
     NewTab,
     OpenFile,
     ReopenTab,
@@ -259,6 +261,8 @@ pub const DEFAULTS: &[Binding] = &[
     bind(Command::ResizeRight, "ctrl-shift-l", Scope::Space),
     bind(Command::EvenOut, "ctrl-shift-cmd-=", Scope::Space),
     bind(Command::RenameTab, "cmd-r", Scope::Space),
+    // In a diff and a hook's output, nearer, ⌘L sends to the agent.
+    bind(Command::CopyAddress, "cmd-l", Scope::Space),
     // tabs: ⇧⌘] and ⌥⇧⌘] reach GPUI as `cmd-}` and `alt-cmd-}`, the character Shift makes
     bind(Command::NewTab, "cmd-t", Scope::Space),
     bind(Command::OpenFile, "cmd-o", Scope::Space),
@@ -460,6 +464,7 @@ pub const ROWS: &[Row] = {
         row(Panes, "Resize pane right", &[ResizeRight]),
         row(Panes, "Even out splits", &[EvenOut]),
         row(Panes, "Rename tab", &[RenameTab]),
+        row(Panes, "Copy pane address or path", &[CopyAddress]),
         row(Panes, "Show or hide the task file", &[ShowTaskFile]),
         row(Panes, "Edit or preview a markdown file", &[TogglePreview]),
         row(Panes, "Save file", &[Save]),
@@ -630,6 +635,7 @@ impl Command {
             CloseTab => "Close tab",
             EvenOut => "Even out splits",
             RenameTab => "Rename tab",
+            CopyAddress => "Copy pane address or path",
             NewTab => "New tab",
             OpenFile => "Open file",
             ReopenTab => "Reopen closed tab",
@@ -970,6 +976,7 @@ mod tests {
             (ResizeRight, "ctrl-shift-l", Scope::Space),
             (EvenOut, "ctrl-shift-cmd-=", Scope::Space),
             (RenameTab, "cmd-r", Scope::Space),
+            (CopyAddress, "cmd-l", Scope::Space),
             // tabs (`oyez-tabs`, §6): ⇧⌘] and ⌥⇧⌘] are `cmd-}` and `alt-cmd-}` as macOS reports them
             (NewTab, "cmd-t", Scope::Space),
             (OpenFile, "cmd-o", Scope::Space),

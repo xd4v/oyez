@@ -121,7 +121,12 @@ pub fn backdrop(id: &'static str, viewport: gpui::Size<gpui::Pixels>) -> Statefu
 /// A dialog that asks before something is done (`oyez-task-delete`, `oyez-vault-remove`):
 /// the sheet, placed in `viewport` and padded, its parts to add in a column.
 pub fn dialog(viewport: gpui::Size<gpui::Pixels>) -> Div {
-    let width = layout::DIALOG_WIDTH.min(f32::from(viewport.width) - 2.0 * layout::SHEET_MARGIN).max(0.0);
+    dialog_of_width(viewport, layout::DIALOG_WIDTH)
+}
+
+/// As `dialog`, `width` wide: one whose buttons ask for more (`oyez-quit`).
+pub fn dialog_of_width(viewport: gpui::Size<gpui::Pixels>, width: f32) -> Div {
+    let width = width.min(f32::from(viewport.width) - 2.0 * layout::SHEET_MARGIN).max(0.0);
     let (pad_y, pad_x) = layout::DIALOG_PAD;
     sheet()
         .absolute()
@@ -191,6 +196,31 @@ pub fn solid_button(id: &'static str, label: &'static str, shortcut: Option<Stri
                 div()
                     .text_size(px(text::META))
                     .text_color(Hsla::from(colour::ON_YOU).opacity(layout::BUTTON_SHORTCUT_STRENGTH))
+                    .child(shortcut),
+            )
+        })
+}
+
+/// A destructive action that is not the main one: coral text, its shortcut after it (`Stop agents
+/// and quit`).
+pub fn danger_button(id: &'static str, label: &'static str, shortcut: Option<String>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .h(px(layout::BUTTON_HEIGHT))
+        .px(px(layout::TEXT_BUTTON_PAD_X))
+        .flex()
+        .items_center()
+        .gap(px(layout::BUTTON_SHORTCUT_GAP))
+        .text_color(colour::FAILED)
+        .text_size(px(text::BODY))
+        .cursor_pointer()
+        .child(label)
+        .when_some(shortcut, |button, shortcut| {
+            button.child(
+                div()
+                    .text_size(px(text::META))
+                    .text_color(Hsla::from(colour::FAILED).opacity(layout::BUTTON_SHORTCUT_STRENGTH))
                     .child(shortcut),
             )
         })
@@ -467,10 +497,10 @@ mod tests {
     #[test]
     fn typing_narrows_a_select_to_the_options_holding_it() {
         let options: Vec<SharedString> =
-            ["no repo", "github.com/WhimsicalCode/data", "github.com/WhimsicalCode/website"].map(Into::into).to_vec();
+            ["no repo", "github.com/acme/data", "github.com/acme/website"].map(Into::into).to_vec();
         assert_eq!(matching(&options, ""), [0, 1, 2], "nothing typed: all");
         assert_eq!(matching(&options, "data"), [1]);
-        assert_eq!(matching(&options, "WHIMSICAL"), [1, 2], "letters in any case");
+        assert_eq!(matching(&options, "ACME"), [1, 2], "letters in any case");
         assert!(matching(&options, "zzz").is_empty());
     }
 
@@ -478,7 +508,7 @@ mod tests {
     fn typing_in_a_select_narrows_its_list_and_return_picks(cx: &mut gpui::TestAppContext) {
         // David, 9 December 2026: typing data shows the repo, Return takes it.
         let options: Vec<SharedString> =
-            ["no repo", "github.com/WhimsicalCode/data", "github.com/WhimsicalCode/website"].map(Into::into).to_vec();
+            ["no repo", "github.com/acme/data", "github.com/acme/website"].map(Into::into).to_vec();
         let (select, cx) = cx.add_window_view(|_, cx| Select::new("repo", options, 0, cx));
         cx.update(|window, cx| window.focus(&select.read(cx).focus.clone(), cx));
         let shown = |cx: &mut gpui::VisualTestContext| {
@@ -509,7 +539,7 @@ mod tests {
                 div().w(px(160.)).child(self.0.clone())
             }
         }
-        let options: Vec<SharedString> = ["no repo", "github.com/WhimsicalCode/mcp-server"].map(Into::into).to_vec();
+        let options: Vec<SharedString> = ["no repo", "github.com/acme/mcp-server"].map(Into::into).to_vec();
         let (narrow, cx) = cx.add_window_view(|_, cx| Narrow(cx.new(|cx| Select::new("repo", options, 0, cx))));
         let select = narrow.read_with(cx, |narrow, _| narrow.0.clone());
         select.update(cx, |select, cx| select.set_open(true, cx));

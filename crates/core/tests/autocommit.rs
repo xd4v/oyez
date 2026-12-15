@@ -122,3 +122,33 @@ fn a_file_being_rewritten_is_only_ever_committed_whole() {
     let files = git(&vault.0, &["log", "--name-only", "--format="]);
     assert!(!files.contains("oyez-tmp"), "never a temp file: {files}");
 }
+
+#[test]
+fn a_vault_with_no_git_has_nothing_to_commit_and_is_left_as_it_was() {
+    // Made by hand without one, its owner's choice: oyez works without git. Made a repository, its
+    // done tasks would all have got there now (the timeline reads when from its history).
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.0.join("boards/b")).unwrap();
+    fs::write(dir.0.join("boards/b/old.md"), "---\nstatus: todo\n---\n# Old\n").unwrap();
+    assert_eq!(pending(&dir.0).unwrap(), Vec::new());
+    assert!(!dir.0.join(".git").exists(), "no repository made");
+}
+
+#[test]
+fn a_lock_a_git_left_long_ago_is_taken_away_and_a_fresh_one_waited_for() {
+    let vault = vault();
+    fs::write(vault.0.join("boards/b/old.md"), "---\nstatus: doing\n---\n# Old\n").unwrap();
+    let lock = vault.0.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let changes = pending(&vault.0).unwrap();
+    // Another git at work in the vault: tried again with the next change, nothing said.
+    let busy = commit_all(&vault.0, &changes, &HashMap::new()).unwrap_err();
+    assert_eq!(oyez_core::autocommit::not_committed(&busy), None, "{busy}");
+    assert!(lock.exists(), "a fresh lock is another git's");
+    // Left by a git that ended long ago (a crash): taken away, as git says to.
+    let long_ago = std::time::SystemTime::now() - oyez_core::autocommit::LOCK_LEFT - std::time::Duration::from_secs(1);
+    fs::File::options().write(true).open(&lock).unwrap().set_modified(long_ago).unwrap();
+    commit_all(&vault.0, &changes, &HashMap::new()).unwrap();
+    assert!(!lock.exists());
+    assert_eq!(git(&vault.0, &["rev-list", "--count", "HEAD"]).trim(), "2", "committed");
+}

@@ -43,14 +43,14 @@ fn vault_with_a_task() -> TempDir {
 fn create_board_writes_its_columns_and_creates_the_vault_if_needed() {
     let dir = TempDir::new();
     let root = dir.0.join("vault");
-    let (path, columns) = ops::create_board(&root, &Vault::default(), "monom-core", None).unwrap();
+    let (path, columns) = ops::create_board(&root, &Vault::default(), "native-app", None).unwrap();
     assert_eq!(columns, ["todo", "ongoing", "review", "done"]);
     assert_eq!(fs::read_to_string(path).unwrap(), "columns: [todo, ongoing, review, done]\n");
     let vault = Vault::load(&root).unwrap();
-    assert_eq!(vault.board("monom-core").unwrap().config().columns, ["todo", "ongoing", "review", "done"]);
+    assert_eq!(vault.board("native-app").unwrap().config().columns, ["todo", "ongoing", "review", "done"]);
 
-    assert!(invalid(ops::create_board(&root, &vault, "monom-core", None)).contains("already"));
-    assert!(invalid(ops::create_board(&root, &vault, "Monom Core", None)).contains("lowercase"));
+    assert!(invalid(ops::create_board(&root, &vault, "native-app", None)).contains("already"));
+    assert!(invalid(ops::create_board(&root, &vault, "Native App", None)).contains("lowercase"));
     assert!(invalid(ops::create_board(&root, &vault, "b", Some(&["x".into(), "x".into()]))).contains("twice"));
 }
 
@@ -216,7 +216,7 @@ fn a_vault_is_made_only_where_nothing_else_is() {
     fs::create_dir_all(code.join("src")).unwrap();
     fs::write(code.join("Cargo.toml"), "").unwrap();
     let why = invalid(ops::create_vault(&code, "tasks"));
-    assert!(why.contains("not empty"), "{why}");
+    assert!(why.contains("holds other files"), "{why}");
     assert!(!code.join("boards").exists(), "nothing added to it");
 
     let empty = dir.0.join("empty");
@@ -293,7 +293,10 @@ fn a_vault_set_up_by_an_agent_opens_on_its_first_task() {
     let code = dir.0.join("code");
     fs::create_dir_all(&code).unwrap();
     fs::write(code.join("Cargo.toml"), "").unwrap();
-    assert!(invalid(first_task::create(&code, "tasks", "2026-12-12")).contains("not empty"), "as Create refuses");
+    assert!(
+        invalid(first_task::create(&code, "tasks", "2026-12-12")).contains("holds other files"),
+        "as Create refuses"
+    );
 }
 
 #[test]
@@ -317,7 +320,7 @@ fn a_team_s_vault_is_cloned_and_must_be_a_vault() {
     ops::clone_vault(&team.to_string_lossy(), &mine).unwrap();
     assert!(Vault::load(&mine).unwrap().board("tasks").is_some());
     let why = invalid(ops::clone_vault(&team.to_string_lossy(), &mine));
-    assert!(why.contains("not empty"), "{why}");
+    assert!(why.contains("holds other files"), "{why}");
 
     let not_a_vault = dir.0.join("plain");
     fs::create_dir_all(&not_a_vault).unwrap();

@@ -604,3 +604,18 @@ fn a_program_that_ends_lets_go_of_its_terminal_while_its_pane_stays() {
     assert!(!std::path::Path::new(&tty).exists(), "{tty} let go of, the session still here");
     drop(session);
 }
+
+#[test]
+fn a_session_with_no_program_shows_what_it_is_fed_from_any_thread_and_takes_no_input() {
+    let mut options = options("/bin/sh", &[]);
+    options.program = None;
+    options.restore = b"before\r\n".to_vec();
+    let session = Session::fed(options);
+    assert_eq!(session.pid(), None, "no program to ask about or signal");
+    let feeder = session.feeder().expect("fed");
+    assert_eq!(feeder.columns(), 40);
+    std::thread::spawn(move || feeder.feed(b"\x1b[32mone\x1b[0m\r\ntwo")).join().unwrap();
+    assert_eq!(session.tail_text(3), "before\none\ntwo");
+    assert!(!session.write(b"typed".as_slice()), "nothing reads what is typed");
+    assert_eq!(session.exit_code(), None, "it never ends on its own");
+}

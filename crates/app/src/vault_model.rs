@@ -44,7 +44,10 @@ pub struct VaultModel {
     /// The last move or rename that could not be written; the next one written clears it. Kept
     /// apart, so reading the vault again never hides it.
     move_trouble: Option<SharedString>,
-    problems: Option<SharedString>,
+    /// What the status bar says of the files it cannot use, and the first of them.
+    problems: Option<(SharedString, PathBuf)>,
+    /// What `repos.yml` gets wrong, as last read (off the UI thread).
+    repos_problem: Option<Problem>,
     /// Why a task just started here has no assignee (you are not known), and whether that was said
     /// this launch: it is said once.
     unassigned: Option<SharedString>,
@@ -70,8 +73,6 @@ pub struct VaultModel {
     checks: HashMap<TaskId, Checks>,
     /// Checks that could not be read as the vault opened, and the last that could not be kept
     /// (said until one is).
-    checks_unread: Option<SharedString>,
-    checks_unkept: Option<SharedString>,
     /// The names its tasks are written by, taken when first asked after a task came or went.
     task_names: std::cell::OnceCell<Arc<TaskNames>>,
     /// What could not be read for want of open files, read again after a while (`read_again_soon`),
@@ -154,7 +155,12 @@ impl VaultModel {
         });
         let (watcher, trouble) = match watcher {
             Ok(watcher) => (Some(watcher), None),
-            Err(e) => (None, Some(format!("the board does not follow its files: {e}").into())),
+            Err(e) => {
+                let said = oyez_core::say!(
+                    "Changes made to this vault outside oyez show only once oyez opens again: it could not follow them ({e})."
+                );
+                (None, Some(said.into()))
+            }
         };
         let follow = watcher.is_some().then(|| {
             let root = root.clone();
@@ -167,6 +173,7 @@ impl VaultModel {
                     let applied = this.update(cx, |model, cx| {
                         model.apply(update, cx);
                         if shared {
+                            model.read_repos(cx);
                             cx.emit(SharedChanged);
                         }
                     });
@@ -176,7 +183,8 @@ impl VaultModel {
                 }
             })
         });
-        let problems = problems_note(&vault.problems()).map(SharedString::from);
+        let problems = problems_note(&vault.problems());
+        let repos_problem = None;
         let you = Arc::new(oyez_core::you::Finder::here(&root, false));
         let mut model = VaultModel {
             you,
@@ -185,6 +193,7 @@ impl VaultModel {
             trouble,
             move_trouble: None,
             problems,
+            repos_problem,
             unassigned: None,
             said_unassigned: false,
             moves: HashMap::new(),
@@ -195,8 +204,6 @@ impl VaultModel {
             crossings: Crossings::default(),
             agents: cx.new(|_| AgentsModel::default()),
             checks: HashMap::new(),
-            checks_unread: None,
-            checks_unkept: None,
             task_names: Default::default(),
             read_again: None,
             read_again_tries: 0,
@@ -206,21 +213,21 @@ impl VaultModel {
         .reading_checks(cx);
         // Read at launch as the system ran short: read again too.
         model.read_again_soon(cx);
+        model.read_repos(cx);
         model
     }
 
-    /// Reads every task's checks off the UI thread; those that cannot be read are said.
+    /// Reads every task's checks off the UI thread; those that cannot be read are as none.
     fn reading_checks(self, cx: &mut Context<Self>) -> VaultModel {
         let root = self.root.clone();
         let reading = cx.background_executor().spawn(async move { oyez_core::checks::load_all(&root) });
         cx.spawn(async move |this, cx| {
-            let (read, said) = reading.await;
+            let read = reading.await;
             let _ = this.update(cx, |model, cx| {
                 // Those set meanwhile are newer.
                 for (task, checks) in read {
                     model.checks.entry(task).or_insert(checks);
                 }
-                model.checks_unread = said.first().map(|said| said.clone().into());
                 cx.emit(ChecksChanged(None));
                 cx.notify();
             });
@@ -234,6 +241,14 @@ impl VaultModel {
         self.checks.get(task)
     }
 
+    /// Each task whose column's hooks are running now: the column, the hook running, since when.
+    pub fn hooks_running(&self) -> impl Iterator<Item = (&TaskId, &str, &str, std::time::SystemTime)> {
+        self.checks.iter().filter_map(|(task, checks)| {
+            let (hook, since) = checks.hook_running()?;
+            Some((task, checks.column.as_str(), hook, since))
+        })
+    }
+
     /// A task's checks as they stand now: shown at once, told to its agents' next turns, kept
     /// off the UI thread; checks that cannot be kept are said.
     pub fn set_checks(&mut self, task: &TaskId, checks: Checks, cx: &mut Context<Self>) {
@@ -244,18 +259,8 @@ impl VaultModel {
         let board = self.vault.board_of(&task).map(String::from);
         cx.emit(ChecksChanged(board));
         cx.notify();
-        let keeping = cx.background_executor().spawn(async move { oyez_core::checks::save(&root, &task, &kept) });
-        cx.spawn(async move |this, cx| {
-            let kept = keeping.await;
-            let _ = this.update(cx, |model, cx| {
-                let said = kept.err().map(|why| SharedString::from(format!("checks not kept: {why}")));
-                if model.checks_unkept != said {
-                    model.checks_unkept = said;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        // Not kept, its card says them until oyez quits: nothing of yours is lost, nothing to do.
+        cx.background_executor().spawn(async move { oyez_core::checks::save(&root, &task, &kept) }).detach();
     }
 
     pub(crate) fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
@@ -387,11 +392,40 @@ impl VaultModel {
                 self.trouble = None;
                 cx.emit(VaultChanged(None));
             }
-            Update::Reload(Err(e), _) => self.trouble = Some(format!("cannot read the vault again: {e}").into()),
+            Update::Reload(Err(e), _) => {
+                let why = oyez_core::words::unread(&e);
+                self.trouble = Some(
+                    oyez_core::say!("The vault could not be read again ({why}): its boards are as last read.").into(),
+                )
+            }
         }
-        self.problems = problems_note(&self.vault.problems()).map(SharedString::from);
+        self.note_problems();
         self.read_again_soon(cx);
         cx.notify();
+    }
+
+    /// What the status bar says of the vault's files it cannot use, its boards' and `repos.yml`.
+    fn note_problems(&mut self) {
+        let mut problems = self.vault.problems();
+        problems.extend(self.repos_problem.clone());
+        self.problems = problems_note(&problems);
+    }
+
+    /// Reads `repos.yml` for what it gets wrong, off the UI thread: at launch, and as it changes.
+    fn read_repos(&mut self, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        let reading = cx.background_executor().spawn(async move { oyez_core::repos_file::problem(&root) });
+        cx.spawn(async move |this, cx| {
+            let problem = reading.await;
+            let _ = this.update(cx, |model, cx| {
+                if model.repos_problem != problem {
+                    model.repos_problem = problem;
+                    model.note_problems();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Reads again, after a while, what could not be read for want of open files: no change on
@@ -574,7 +608,7 @@ impl VaultModel {
                         if model.read_after_move.remove(&path) {
                             model.read_again(path.clone(), cx);
                         }
-                        model.move_trouble = failed.map(|why| format!("could not move {id}: {why}").into());
+                        model.move_trouble = failed.map(|why| oyez_core::say!("{id} was not moved: {why}.").into());
                         // Said until the next move is written, once a launch.
                         model.unassigned = (unknown && !model.said_unassigned).then(|| UNKNOWN.into());
                         model.said_unassigned |= unknown;
@@ -610,7 +644,7 @@ impl VaultModel {
             let (failed, change) = write.await;
             let _ = this.update(cx, |model, cx| {
                 model.apply(Update::Files { changes: vec![change] }, cx);
-                model.move_trouble = failed.map(|why| format!("could not rename {id}: {why}").into());
+                model.move_trouble = failed.map(|why| oyez_core::say!("{id} was not renamed: {why}.").into());
                 cx.notify();
             });
         })
@@ -635,13 +669,17 @@ impl VaultModel {
 
     /// What went wrong following the vault, for the status bar.
     pub fn trouble(&self) -> Option<SharedString> {
-        let checks = || self.checks_unkept.clone().or_else(|| self.checks_unread.clone());
-        self.move_trouble.clone().or_else(|| self.trouble.clone()).or_else(checks)
+        self.move_trouble.clone().or_else(|| self.trouble.clone())
     }
 
     /// Files in the vault it cannot read, for the status bar; worked out when the vault changes.
     pub fn problems(&self) -> Option<SharedString> {
-        self.problems.clone()
+        self.problems.as_ref().map(|(said, _)| said.clone())
+    }
+
+    /// The first file the status bar says it cannot use, from the vault's root: what `open` opens.
+    pub fn problem_file(&self) -> Option<&Path> {
+        self.problems.as_ref().map(|(_, path)| path.as_path())
     }
 }
 
@@ -680,13 +718,18 @@ fn gather(pending: &mut Vec<Event>, events: Vec<Event>, root: &Path) {
 
 /// The status bar's word on files oyez cannot read (decisions.md §4: reported on the file, never
 /// stopping its board): the first one, and how many there are.
-fn problems_note(problems: &[Problem]) -> Option<String> {
+fn problems_note(problems: &[Problem]) -> Option<(SharedString, PathBuf)> {
     let first = problems.first()?;
-    let note = format!("cannot read {}: {}", first.path.display(), first.message);
+    Some((problems_words(problems)?.into(), first.path.clone()))
+}
+
+/// The status bar's words for the files it cannot use: the first, and how many more.
+fn problems_words(problems: &[Problem]) -> Option<String> {
+    let first = problems.first()?;
+    let note = oyez_core::say!("{}: {}", first.path.display(), first.message);
     Some(match problems.len() - 1 {
         0 => note,
-        1 => format!("{note} \u{b7} 1 more file"),
-        more => format!("{note} \u{b7} {more} more files"),
+        more => oyez_core::say!("{note} \u{b7} {}", oyez_core::words::count(more, "more file")),
     })
 }
 
@@ -813,21 +856,48 @@ pub mod tests {
         assert!(read.seq < later, "a read begun earlier ranks {} over {later}", read.seq);
     }
 
+    #[gpui::test]
+    fn what_repos_yml_gets_wrong_is_said_with_the_boards_and_goes_once_fixed(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[("boards/b/one.md", TASK), ("repos.yml", "acme/api:\n  setup: [npm install]\n")]);
+        let model = model(cx, &vault);
+        let said = |cx: &mut TestAppContext| model.read_with(cx, |model, _| model.problems().map(|s| s.to_string()));
+        assert!(
+            crate::test_support::until(|| {
+                settle(cx);
+                said(cx).is_some_and(|said| said.starts_with("repos.yml: line 1: "))
+            }),
+            "{:?}",
+            said(cx)
+        );
+        assert_eq!(
+            model.read_with(cx, |model, _| model.problem_file().map(Path::to_path_buf)),
+            Some("repos.yml".into())
+        );
+        std::fs::write(vault.0.join("repos.yml"), "github.com/acme/api:\n  setup: [npm install]\n").unwrap();
+        // As the watcher hears it change.
+        model.update(cx, |model, cx| model.read_repos(cx));
+        assert!(
+            crate::test_support::until(|| {
+                settle(cx);
+                said(cx).is_none()
+            }),
+            "{:?}",
+            said(cx)
+        );
+    }
+
     #[test]
     fn files_that_cannot_be_read_are_said_first_one_first() {
         let problem = |path: &str, message: &str| Problem { path: path.into(), message: message.into() };
-        assert_eq!(problems_note(&[]), None);
+        assert_eq!(problems_words(&[]), None);
         assert_eq!(
-            problems_note(&[problem("boards/b/x.md", "line 3: a nested map")]).as_deref(),
-            Some("cannot read boards/b/x.md: line 3: a nested map")
+            problems_words(&[problem("boards/b/x.md", "line 3: a nested map")]).as_deref(),
+            Some("boards/b/x.md: line 3: a nested map")
         );
         let two = [problem("boards/b/x.md", "line 3: a nested map"), problem("boards/b/board.yml", "line 1: oops")];
-        assert_eq!(
-            problems_note(&two).as_deref(),
-            Some("cannot read boards/b/x.md: line 3: a nested map \u{b7} 1 more file")
-        );
+        assert_eq!(problems_words(&two).as_deref(), Some("boards/b/x.md: line 3: a nested map \u{b7} 1 more file"));
         let three = [two[0].clone(), two[1].clone(), problem("boards/c/y.md", "z")];
-        assert!(problems_note(&three).unwrap().ends_with("2 more files"));
+        assert!(problems_words(&three).unwrap().ends_with("2 more files"));
     }
 
     fn status(model: &Entity<VaultModel>, cx: &mut TestAppContext, id: &str) -> Option<String> {
@@ -881,18 +951,17 @@ pub mod tests {
         assert_eq!(model.read_with(cx, |model, _| model.checks(&one).cloned()), Some(now.clone()), "at once");
         let kept = crate::test_support::until(|| {
             cx.run_until_parked();
-            checks::load_all(&vault.0).0.get(&one) == Some(&now)
+            checks::load_all(&vault.0).get(&one) == Some(&now)
         });
         assert!(kept, "and on disk");
-        // One that cannot be kept is said, until one is kept again.
+        // One that cannot be kept is shown all the same, and said nowhere: until oyez quits, its
+        // card says it; nothing is yours to do.
         std::fs::remove_dir_all(vault.0.join(".oyez/checks")).unwrap();
         std::fs::write(vault.0.join(".oyez/checks"), "a file where the folder goes").unwrap();
         model.update(cx, |model, cx| model.set_checks(&one, now.clone(), cx));
-        let said = crate::test_support::until(|| {
-            cx.run_until_parked();
-            model.read_with(cx, |model, _| model.trouble().is_some_and(|said| said.contains("checks not kept")))
-        });
-        assert!(said, "said");
+        cx.run_until_parked();
+        assert_eq!(model.read_with(cx, |model, _| model.checks(&one).cloned()), Some(now.clone()), "shown");
+        assert_eq!(model.read_with(cx, |model, _| model.trouble()), None, "said nowhere");
         std::fs::remove_file(vault.0.join(".oyez/checks")).unwrap();
         model.update(cx, |model, cx| model.set_checks(&one, now.clone(), cx));
         let cleared = crate::test_support::until(|| {
@@ -1171,7 +1240,7 @@ pub mod tests {
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(back, "the task goes back to what its file says");
         let trouble = model.read_with(cx, |model, _| model.trouble()).expect("said");
-        assert!(trouble.starts_with("could not move one: "), "{trouble}");
+        assert!(trouble.starts_with("one was not moved: "), "{trouble}");
         assert_eq!(std::fs::read_to_string(vault.0.join("boards/b/one.md")).unwrap(), TASK);
     }
 
@@ -1205,7 +1274,7 @@ pub mod tests {
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(back, "the task goes back to what its file says");
         let trouble = model.read_with(cx, |model, _| model.trouble()).expect("said");
-        assert!(trouble.starts_with("could not rename one: "), "{trouble}");
+        assert!(trouble.starts_with("one was not renamed: "), "{trouble}");
         assert_eq!(std::fs::read_to_string(vault.0.join("boards/b/one.md")).unwrap(), TASK);
     }
 
@@ -1234,7 +1303,10 @@ pub mod tests {
         settle(cx);
         assert_eq!(titles(&model, cx), ["One"], "never an empty board");
         let said = model.read_with(cx, |model, _| model.problems()).expect("said");
-        assert!(said.starts_with("cannot read boards/b: cannot read this board's folder: "), "{said}");
+        assert_eq!(
+            said,
+            "boards/b: its folder could not be read (oyez is not allowed to read it): its tasks are as last read"
+        );
         assert!(gone.borrow().is_empty(), "not read is not gone: {:?}", gone.borrow());
     }
 
@@ -1252,7 +1324,10 @@ pub mod tests {
         settle(cx);
         assert_eq!(titles(&model, cx), ["One"], "as last read");
         let said = model.read_with(cx, |model, _| model.problems()).expect("said");
-        assert!(said.starts_with("cannot read boards/b/one.md: cannot read this file: "), "{said}");
+        assert_eq!(
+            said,
+            "boards/b/one.md: it could not be read (oyez is not allowed to read it): its card is as last read"
+        );
         assert!(gone.borrow().is_empty(), "not read is not gone: {:?}", gone.borrow());
     }
 

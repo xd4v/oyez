@@ -32,12 +32,10 @@ const BY_ADDRESS: &str = "By its address\u{2026}";
 /// What the sheet asks of the workspace.
 pub enum SheetEvent {
     Close,
-    /// The task was made: its space opens if `open`. `unlisted`: why its repo could not be
-    /// listed in `repos.yml`, to say.
+    /// The task was made: its space opens if `open`.
     Created {
         task: TaskId,
         open: bool,
-        unlisted: Option<String>,
     },
 }
 
@@ -137,7 +135,9 @@ impl NewTaskSheet {
                     Ok(None) => {}
                     Err(why) => {
                         let file = oyez_core::template::FILE;
-                        sheet.error = Some(format!("{file} could not be read ({why}): the default is used").into());
+                        let said =
+                            oyez_core::say!("{file} could not be read ({why}), so this task starts from the default.");
+                        sheet.error = Some(said.into());
                     }
                 }
                 cx.notify();
@@ -260,7 +260,9 @@ impl NewTaskSheet {
                 self.leave_address(window, cx);
                 self.offer(repo, cx);
             }
-            None => self.say(format!("`{typed}` is not a repo's address, like github.com/org/repo"), cx),
+            None => {
+                self.say(oyez_core::say!("`{typed}` is not a repo's address: write it like github.com/acme/api."), cx)
+            }
         }
     }
 
@@ -353,8 +355,10 @@ impl NewTaskSheet {
                     let ready = ready.clone();
                     async move {
                         ops::write_task(&ready)?;
-                        let listed = repo.map_or(Ok(()), |repo| oyez_core::repos_file::add_repo(&root, &repo));
-                        Ok::<_, ops::OpError>(listed.err())
+                        // Not listed: nothing breaks, and a repos.yml that cannot take it is named
+                        // in the status bar, where you fix it.
+                        let _ = repo.map(|repo| oyez_core::repos_file::add_repo(&root, &repo));
+                        Ok::<_, ops::OpError>(())
                     }
                 });
                 cx.spawn_in(window, async move |this, cx| {
@@ -362,10 +366,10 @@ impl NewTaskSheet {
                     let _ = this.update(cx, |sheet, cx| {
                         sheet.creating = false;
                         match written {
-                            Ok(unlisted) => {
+                            Ok(()) => {
                                 let path = task_path(&board, &ready.id);
                                 sheet.model.update(cx, |model, cx| model.created(path, ready.contents, cx));
-                                cx.emit(SheetEvent::Created { task: ready.id, open, unlisted });
+                                cx.emit(SheetEvent::Created { task: ready.id, open });
                             }
                             Err(why) => sheet.error = Some(why.to_string().into()),
                         }
@@ -389,7 +393,7 @@ impl NewTaskSheet {
         let title = self.title.read(cx).value();
         let title = title.trim();
         if title.is_empty() {
-            return Err(("a task needs a title".into(), Some(self.title.read(cx).focus_handle(cx))));
+            return Err((oyez_core::say!("a task needs a title"), Some(self.title.read(cx).focus_handle(cx))));
         }
         let branch = self.branch.read(cx).value();
         let Some(id) = branch.trim().strip_prefix("task/") else {

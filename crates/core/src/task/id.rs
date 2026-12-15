@@ -189,8 +189,8 @@ mod tests {
 
     #[test]
     fn is_slug_is_the_id_rule() {
-        assert!(is_slug("monom-core") && is_slug("a1"));
-        assert!(!is_slug("Monom") && !is_slug("a--b") && !is_slug("") && !is_slug("a b"));
+        assert!(is_slug("native-app") && is_slug("a1"));
+        assert!(!is_slug("Native") && !is_slug("a--b") && !is_slug("") && !is_slug("a b"));
     }
 
     #[test]

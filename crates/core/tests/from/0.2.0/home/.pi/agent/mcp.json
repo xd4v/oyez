@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "oyez": {
+      "command": "/Applications/oyez.app/Contents/MacOS/oyez",
+      "args": [
+        "mcp"
+      ],
+      "exposure": "direct"
+    }
+  }
+}

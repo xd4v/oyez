@@ -68,6 +68,9 @@ pub struct Agents {
     /// `wait_for_exit`); off, they run commands in their own shell, as pi and Claude Code do alone
     /// (David, 9 December 2026).
     pub open_panes: bool,
+    /// Each agent in a pane when oyez quit starts again at launch, in its space opened behind the
+    /// window, waiting on you; off, each comes back when its task opens (David, 13 December 2026).
+    pub back_at_launch: bool,
 }
 
 /// What an agent is told when it asks for a pane with them off, and why.
@@ -75,7 +78,7 @@ pub const PANES_OFF: &str = "the person turned off agents opening panes in oyez'
 
 impl Default for Agents {
     fn default() -> Agents {
-        Agents { open_panes: true }
+        Agents { open_panes: true, back_at_launch: false }
     }
 }
 
@@ -133,7 +136,17 @@ impl Settings {
 
 /// A vault's name until you rename it: its folder's.
 pub fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned())
+    crate::words::named(path)
+}
+
+/// Sets a settings file oyez cannot read aside, beside it as `<name>.unreadable.json` (one set
+/// aside before goes), so oyez starts from its defaults and writes a fresh one: nothing of it is
+/// lost, and you can read it back. Where it went.
+pub fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let aside = path.with_file_name(format!("{stem}.unreadable.json"));
+    std::fs::rename(path, &aside)?;
+    Ok(aside)
 }
 
 /// This machine's settings, at `path`; the defaults when there is no file yet.
@@ -145,7 +158,7 @@ pub fn load(path: &Path) -> Result<Settings, StateFileError> {
     };
     let json = Json::parse(&text).map_err(StateFileError::Json)?;
     let schema =
-        json.get("schema").and_then(Json::as_i64).ok_or_else(|| StateFileError::Invalid("no schema version".into()))?;
+        json.get("schema").and_then(Json::as_i64).ok_or_else(|| StateFileError::Invalid(say!("no schema version")))?;
     if schema > SCHEMA {
         return Err(StateFileError::Newer(schema));
     }
@@ -166,7 +179,11 @@ fn read(json: &Json, schema: i64) -> Settings {
     let boards = json.get("boards").map_or_else(Boards::default, Boards::read);
     // Missing, or not a yes or no: on.
     let open_panes = json.get("agents").and_then(|agents| agents.get("open_panes")).and_then(Json::as_bool);
-    let agents = Agents { open_panes: open_panes.unwrap_or(Agents::default().open_panes) };
+    let back_at_launch = json.get("agents").and_then(|agents| agents.get("back_at_launch")).and_then(Json::as_bool);
+    let agents = Agents {
+        open_panes: open_panes.unwrap_or(Agents::default().open_panes),
+        back_at_launch: back_at_launch.unwrap_or(Agents::default().back_at_launch),
+    };
     // Key by key: one that is not a string is left, the others kept.
     let keys = match json.get("keys") {
         Some(Json::Object(fields)) => fields
@@ -340,7 +357,13 @@ fn to_json(settings: &Settings) -> Json {
         ("vaults", Json::Array(vaults.collect())),
         ("current", Json::opt_str(current.as_deref())),
         ("boards", settings.boards.to_json()),
-        ("agents", Json::object([("open_panes", Json::Bool(settings.agents.open_panes))])),
+        (
+            "agents",
+            Json::object([
+                ("open_panes", Json::Bool(settings.agents.open_panes)),
+                ("back_at_launch", Json::Bool(settings.agents.back_at_launch)),
+            ]),
+        ),
         ("general", Json::object([("check_updates", Json::Bool(settings.general.check_updates))])),
         (
             "keys",
@@ -365,9 +388,36 @@ pub fn locate_vault(override_root: Option<&str>, remembered: Option<&Path>, home
     }
 }
 
+/// The vault `oyez` works in: `flag` (`--vault`), else `OYEZ_VAULT`, else the one chosen at the
+/// app's first run, so `oyez` and the app agree, else `~/oyez`. Reads the environment and this
+/// Mac's settings.
+pub fn vault_root(flag: Option<&str>) -> Result<PathBuf, String> {
+    let env = std::env::var("OYEZ_VAULT").ok();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let remembered = home
+        .as_deref()
+        .and_then(|home| load(&file(home)).ok())
+        .and_then(|settings| settings.current().map(PathBuf::from));
+    locate_vault(flag.or(env.as_deref()), remembered.as_deref(), home.as_deref())
+        .ok_or_else(|| say!("This Mac gives no home folder: name the vault, --vault <path>."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_oyez_cannot_read_are_set_aside_beside_and_it_starts_from_defaults() {
+        let dir = std::env::temp_dir().join(format!("oyez-settings-aside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{ garbled").unwrap();
+        let aside = set_aside(&file).unwrap();
+        assert_eq!(aside, dir.join("settings.unreadable.json"));
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ garbled", "kept, to read back");
+        assert!(matches!(load(&file), Ok(settings) if settings == Settings::default()), "defaults, written fresh");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn this_mac_s_settings_are_in_oyez_s_folder() {
@@ -391,8 +441,8 @@ mod tests {
         let path = dir.join("settings.json");
         assert_eq!(load(&path).unwrap(), Settings::default());
         let mut settings = Settings::with(Path::new("/Users/me/oyez"));
-        settings.add(Path::new("/Users/me/Work/whimsical-vault"), Some("whimsical"));
-        settings.current = Some("/Users/me/Work/whimsical-vault".into());
+        settings.add(Path::new("/Users/me/Work/team-vault"), Some("team"));
+        settings.current = Some("/Users/me/Work/team-vault".into());
         save(&path, &settings).unwrap();
         assert_eq!(load(&path).unwrap(), settings);
         let _ = std::fs::remove_dir_all(dir);
@@ -403,12 +453,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oyez-remember-{}", std::process::id()));
         let path = dir.join("settings.json");
         remember(&path, Path::new("/a/personal"), None).unwrap();
-        remember(&path, Path::new("/b/whimsical-vault"), Some("whimsical")).unwrap();
+        remember(&path, Path::new("/b/team-vault"), Some("team")).unwrap();
         remember(&path, Path::new("/a/personal"), Some("renamed?")).unwrap();
         let settings = load(&path).unwrap();
         assert_eq!(
             settings.vaults.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
-            ["personal", "whimsical"],
+            ["personal", "team"],
             "the name given; a vault known keeps its own"
         );
         assert_eq!(settings.current(), Some(Path::new("/a/personal")), "the last remembered is current");
@@ -422,12 +472,12 @@ mod tests {
     fn a_vault_forgotten_or_renamed_changes_that_and_nothing_else() {
         let dir = std::env::temp_dir().join(format!("oyez-forget-{}", std::process::id()));
         let path = dir.join("settings.json");
-        for vault in ["/a/personal", "/b/whimsical", "/c/oss"] {
+        for vault in ["/a/personal", "/b/team", "/c/oss"] {
             remember(&path, Path::new(vault), None).unwrap();
         }
-        remember(&path, Path::new("/b/whimsical"), None).unwrap();
-        rename(&path, Path::new("/b/whimsical"), "team").unwrap();
-        forget(&path, Path::new("/b/whimsical")).unwrap();
+        remember(&path, Path::new("/b/team"), None).unwrap();
+        rename(&path, Path::new("/b/team"), "shared").unwrap();
+        forget(&path, Path::new("/b/team")).unwrap();
         let settings = load(&path).unwrap();
         assert_eq!(settings.vaults.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["personal", "oss"]);
         assert_eq!(settings.current(), Some(Path::new("/c/oss")), "the current one forgotten: the next");
@@ -461,19 +511,19 @@ mod tests {
     fn the_vaults_order_is_written_and_nothing_else_changes() {
         let dir = std::env::temp_dir().join(format!("oyez-order-{}", std::process::id()));
         let path = dir.join("settings.json");
-        let (personal, whimsical) = (PathBuf::from("/a/personal"), PathBuf::from("/b/whimsical-vault"));
-        remember(&path, &whimsical, Some("whimsical")).unwrap();
+        let (personal, team) = (PathBuf::from("/a/personal"), PathBuf::from("/b/team-vault"));
+        remember(&path, &team, Some("team")).unwrap();
         remember(&path, &personal, None).unwrap();
         set_boards(&path, Boards { fold_tests: false, ..Boards::default() }).unwrap();
-        set_agents(&path, Agents { open_panes: false }).unwrap();
+        set_agents(&path, Agents { open_panes: false, ..Agents::default() }).unwrap();
         set_keys(&path, &[("Quit".into(), "cmd-q".into())]).unwrap();
         let before = std::fs::read_to_string(&path).unwrap();
         let settings = load(&path).unwrap();
-        order(&path, &[personal.clone(), whimsical.clone()]).unwrap();
+        order(&path, &[personal.clone(), team.clone()]).unwrap();
         let after = load(&path).unwrap();
-        assert_eq!(after.vaults.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["personal", "whimsical"]);
+        assert_eq!(after.vaults.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["personal", "team"]);
         assert_eq!(Settings { vaults: settings.vaults.iter().rev().cloned().collect(), ..settings }, after);
-        order(&path, &[whimsical, personal]).unwrap();
+        order(&path, &[team, personal]).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "put back, byte for byte");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -482,13 +532,13 @@ mod tests {
     fn a_vault_the_order_does_not_name_keeps_its_place_after_it() {
         let dir = std::env::temp_dir().join(format!("oyez-order-unnamed-{}", std::process::id()));
         let path = dir.join("settings.json");
-        for vault in ["/a/personal", "/b/whimsical", "/c/oss"] {
+        for vault in ["/a/personal", "/b/team", "/c/oss"] {
             remember(&path, Path::new(vault), None).unwrap();
         }
         // Added meanwhile, by another window: the order let go of never knew it.
-        order(&path, &["/b/whimsical".into(), "/gone".into(), "/a/personal".into()]).unwrap();
+        order(&path, &["/b/team".into(), "/gone".into(), "/a/personal".into()]).unwrap();
         let names: Vec<_> = load(&path).unwrap().vaults.into_iter().map(|v| v.name).collect();
-        assert_eq!(names, ["whimsical", "personal", "oss"]);
+        assert_eq!(names, ["team", "personal", "oss"]);
         std::fs::write(&path, "not json").unwrap();
         assert!(order(&path, &[]).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json", "left as it was");
@@ -525,12 +575,25 @@ mod tests {
     }
 
     #[test]
+    fn agents_back_at_launch_is_kept_and_off_unless_said_on() {
+        let dir = std::env::temp_dir().join(format!("oyez-back-at-launch-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        assert!(!Agents::default().back_at_launch, "off: each comes back when its task opens");
+        set_agents(&path, Agents { back_at_launch: true, ..Agents::default() }).unwrap();
+        let agents = load(&path).unwrap().agents;
+        assert!(agents.back_at_launch && agents.open_panes, "kept, beside the other");
+        let odd = r#"{"schema":2,"agents":{"back_at_launch":"yes"}}"#;
+        assert_eq!(read(&Json::parse(odd).unwrap(), 2).agents, Agents::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn agents_opening_panes_is_kept_and_on_unless_said_off() {
         let dir = std::env::temp_dir().join(format!("oyez-agents-{}", std::process::id()));
         let path = dir.join("settings.json");
         assert!(Agents::default().open_panes, "on, as before");
         remember(&path, Path::new("/a/personal"), None).unwrap();
-        set_agents(&path, Agents { open_panes: false }).unwrap();
+        set_agents(&path, Agents { open_panes: false, ..Agents::default() }).unwrap();
         set_boards(&path, Boards { confirm_hooks: false, ..Boards::default() }).unwrap();
         let settings = load(&path).unwrap();
         assert!(!settings.agents.open_panes, "kept, by the boards set after");
@@ -549,7 +612,7 @@ mod tests {
         assert!(General::default().check_updates, "on");
         remember(&path, Path::new("/a/personal"), None).unwrap();
         set_general(&path, General { check_updates: false }).unwrap();
-        set_agents(&path, Agents { open_panes: false }).unwrap();
+        set_agents(&path, Agents { open_panes: false, ..Agents::default() }).unwrap();
         let settings = load(&path).unwrap();
         assert!(!settings.general.check_updates, "kept, by the agents set after");
         assert!(!settings.agents.open_panes);
@@ -568,7 +631,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, r#"{"schema":2,"username":"xd4v"}"#).unwrap();
         assert_eq!(load(&path).unwrap().username.as_deref(), Some("xd4v"));
-        set_agents(&path, Agents { open_panes: false }).unwrap();
+        set_agents(&path, Agents { open_panes: false, ..Agents::default() }).unwrap();
         assert_eq!(load(&path).unwrap().username.as_deref(), Some("xd4v"), "kept through a switch");
         set_username(&path, Some("jane")).unwrap();
         let settings = load(&path).unwrap();

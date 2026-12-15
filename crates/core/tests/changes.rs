@@ -98,3 +98,25 @@ fn a_new_file_never_added_counts_as_wholly_added() {
     );
     assert_eq!(changes.totals(), (3, 0));
 }
+
+#[test]
+fn a_new_file_that_cannot_be_read_counts_as_not_shown_and_never_stops_the_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new();
+    let repo = dir.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::write(repo.join("a.rs"), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    let locked = repo.join("locked.key");
+    fs::write(&locked, "secret\n").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let changes = read(&repo);
+    let diffs = oyez_core::diff::read(&repo, oyez_core::diff::MAX_LINES);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+    let changes = changes.expect("read, the rest of it");
+    assert_eq!(changes.files, [FileChange { path: "locked.key".into(), added: None, removed: None }], "not counted");
+    let diffs = diffs.expect("read, the rest of it");
+    assert!(diffs[0].binary && diffs[0].path == "locked.key", "as a file not shown");
+}

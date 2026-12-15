@@ -32,11 +32,14 @@ pub const TRUSTED: [&str; 9] = [
 ];
 
 /// oyez's tools an agent asks you for first, as for a shell command of its own: they run
-/// commands, open and close panes, start a space (its agents resume).
-pub const ASKS: [&str; 4] = ["run", "open_pane", "close_pane", "open_space"];
+/// commands, open and close panes, start a space (its agents resume), start an agent.
+pub const ASKS: [&str; 5] = ["run", "open_pane", "close_pane", "open_space", "create_and_start_task"];
 
 /// Said when an `oyez` server is not ours.
-pub const NOT_OURS: &str = "a server named `oyez` that is not oyez's is there: oyez left it as it is";
+/// Why a config is not changed: a server of oyez's name that is someone else's.
+pub fn not_ours() -> String {
+    say!("it holds another server named `oyez`, which oyez never changes")
+}
 
 /// The entry as an agent's JSON config holds it (pi's `mcp.json`, Claude's `.claude.json`).
 pub fn entry(oyez: &Path) -> Json {
@@ -72,14 +75,14 @@ pub fn has_ours_json(text: &str, name: &str) -> bool {
 /// replaced).
 pub fn add_json(text: Option<&str>, entry: Json) -> Result<String, String> {
     if text.is_some_and(|text| super::fields(Some(text)).is_ok_and(|fields| names_another_json(&fields))) {
-        return Err(NOT_OURS.into());
+        return Err(not_ours());
     }
     let mut fields = super::fields(text)?;
     if !fields.iter().any(|(key, _)| key == "mcpServers") {
         fields.push(("mcpServers".into(), Json::Object(Vec::new())));
     }
     let Some((_, Json::Object(servers))) = fields.iter_mut().find(|(key, _)| key == "mcpServers") else {
-        return Err("its `mcpServers` is not a JSON object".into());
+        return Err(say!("its `mcpServers` is not a JSON object"));
     };
     // Atelier's, renamed where it is when there is no oyez yet, else taken out.
     let atelier = servers.iter().position(|(name, server)| name == renamed::SERVER && ours(server));
@@ -126,7 +129,7 @@ pub fn json_state(text: Option<&str>, entry: &Json) -> Result<Hooked, String> {
     Ok(match server {
         None if atelier => Hooked::Stale,
         None => Hooked::No,
-        Some(server) if !ours(server) => return Err(NOT_OURS.into()),
+        Some(server) if !ours(server) => return Err(not_ours()),
         Some(server) if server == entry && !atelier => Hooked::Yes,
         Some(_) => Hooked::Stale,
     })
@@ -226,7 +229,7 @@ fn names_another(text: &str) -> bool {
 pub fn add_toml(text: Option<&str>, oyez: &Path) -> Result<String, String> {
     let mut out = remove_toml(text.unwrap_or_default());
     if names_another(&out) {
-        return Err(NOT_OURS.into());
+        return Err(not_ours());
     }
     if !out.is_empty() {
         if !out.ends_with('\n') {
@@ -255,7 +258,7 @@ pub fn remove_toml(text: &str) -> String {
 pub fn toml_state(text: Option<&str>, oyez: &Path) -> Result<Hooked, String> {
     let text = text.unwrap_or_default();
     if names_another(&remove_toml(text)) {
-        return Err(NOT_OURS.into());
+        return Err(not_ours());
     }
     let atelier = has_atelier_toml(text);
     Ok(match table_span(text) {
@@ -308,8 +311,8 @@ mod tests {
         assert_eq!(json_state(Some(&moved), &entry(oyez())), Ok(Hooked::Stale));
         assert_eq!(json_state(Some(&add_json(Some(&moved), entry(oyez())).unwrap()), &entry(oyez())), Ok(Hooked::Yes));
         let theirs = r#"{"mcpServers": {"oyez": {"command": "npx", "args": ["oyez-mcp"]}}}"#;
-        assert_eq!(json_state(Some(theirs), &entry(oyez())), Err(NOT_OURS.to_string()));
-        assert_eq!(add_json(Some(theirs), entry(oyez())), Err(NOT_OURS.to_string()));
+        assert_eq!(json_state(Some(theirs), &entry(oyez())), Err(not_ours()));
+        assert_eq!(add_json(Some(theirs), entry(oyez())), Err(not_ours()));
         assert_eq!(json(&remove_json(theirs).unwrap()), json(theirs), "never ours to take out");
         assert!(add_json(Some("[1]"), entry(oyez())).is_err(), "not an object");
     }
@@ -393,8 +396,8 @@ mod tests {
         let again = add_toml(Some(&moved), oyez()).unwrap();
         assert_eq!(again, add_toml(Some("model = \"x\"\n"), oyez()).unwrap(), "replaced, not added beside");
         let theirs = "[mcp_servers.oyez]\ncommand = \"npx\"\n";
-        assert_eq!(toml_state(Some(theirs), oyez()), Err(NOT_OURS.to_string()));
-        assert_eq!(add_toml(Some(theirs), oyez()), Err(NOT_OURS.to_string()));
+        assert_eq!(toml_state(Some(theirs), oyez()), Err(not_ours()));
+        assert_eq!(add_toml(Some(theirs), oyez()), Err(not_ours()));
         assert_eq!(remove_toml(theirs), theirs);
         // A path with a quote or a backslash is still one TOML string.
         let odd = add_toml(None, Path::new("/Apps/A \"b\" \\c/oyez")).unwrap();

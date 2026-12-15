@@ -106,7 +106,7 @@ fn a_feed_signed_with_a_key_the_app_holds_verifies_and_nothing_else_does() {
     let (key, point) = test_key(&dir.0);
     let (_, other) = test_key(&folder(dir.0.join("other")));
     let scratch = dir.0.join("scratch");
-    let line = release::feed_line("0.1.0", "Never leave an agent waiting.");
+    let line = release::feed_line("0.1.0", "Never leave an agent waiting.", &[], &"0".repeat(64));
     let signature = release::sign_with(&key, &line, &scratch).unwrap();
     let feed = format!("{line}\n{signature}\n");
     release::feed_verifies_with(&[&point], &feed, &scratch).unwrap();
@@ -149,4 +149,25 @@ fn a_release_commits_as_the_repo_s_own_identity_never_the_global_one() {
     release::commit_as(&clone, &who, "oyez 0.1.0").unwrap();
     let made = said("git", &["-C", path(&clone), "log", "-1", "--format=%an <%ae> | %cn <%ce> | %s"]);
     assert_eq!(made.trim(), "oyez test <own@example.com> | oyez test <own@example.com> | oyez 0.1.0");
+}
+
+#[test]
+fn a_version_writes_its_samples_once() {
+    let root = TempDir::new("samples");
+    let folder = release::write_samples(&root.0, "0.2.0").unwrap();
+    assert_eq!(folder, root.0.join("crates/core/tests/from/0.2.0"));
+    assert!(folder.join("app/settings.json").is_file() && folder.join("vault/boards").is_dir());
+    let again = release::write_samples(&root.0, "0.2.0").unwrap_err();
+    assert!(again.contains("0.2.0") && again.contains("never written over"), "{again}");
+    let entries = std::fs::read_dir(folder.parent().unwrap()).unwrap().count();
+    assert_eq!(entries, 1, "nothing left beside it");
+}
+
+#[test]
+fn a_release_is_made_only_with_its_samples() {
+    let root = TempDir::new("samples-written");
+    let why = release::samples_written(&root.0, "0.2.0").unwrap_err();
+    assert!(why.contains("cargo xtask release --samples"), "{why}");
+    release::write_samples(&root.0, "0.2.0").unwrap();
+    assert_eq!(release::samples_written(&root.0, "0.2.0"), Ok(()));
 }

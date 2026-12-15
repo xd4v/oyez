@@ -1,0 +1,1 @@
+{"schema":1,"trusted":[{"board":"oyez","column":"done","cmd":"cargo test"},{"board":"repos.yml","column":"github.com/sample/app","cmd":"npm install"}]}

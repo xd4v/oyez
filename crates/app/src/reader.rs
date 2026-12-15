@@ -59,13 +59,13 @@ pub fn classify(bytes: Vec<u8>) -> Content {
 pub fn read(path: &Path) -> Content {
     let unreadable = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::NotFound => Content::Gone,
-        _ => Content::Unreadable(e.to_string()),
+        _ => Content::Unreadable(oyez_core::words::unread(&e)),
     };
     match std::fs::metadata(path) {
         Err(e) => return unreadable(e),
-        Ok(metadata) if metadata.is_dir() => return Content::Unreadable("it is a folder".into()),
+        Ok(metadata) if metadata.is_dir() => return Content::Unreadable(oyez_core::say!("it is a folder")),
         // A pipe or a device (`/dev/zero`) says it is empty and never ends.
-        Ok(metadata) if !metadata.is_file() => return Content::Unreadable("it is not a file".into()),
+        Ok(metadata) if !metadata.is_file() => return Content::Unreadable(oyez_core::say!("it is not a file")),
         Ok(metadata) if metadata.len() > MAX_BYTES => return Content::TooLarge(metadata.len()),
         Ok(_) => {}
     }
@@ -285,7 +285,7 @@ impl ReaderView {
     pub fn face(&self) -> pane::Face {
         let name =
             self.path.file_name().map_or_else(|| self.title.clone(), |name| name.to_string_lossy().into_owned().into());
-        pane::Face { label: name, dot: None, unsaved: self.unsaved() }
+        pane::Face { handle: None, label: name, dot: None, unsaved: self.unsaved() }
     }
 
     /// Quitting: an edit not saved is kept as a draft, off the UI thread (quitting waits for it).
@@ -323,7 +323,9 @@ impl ReaderView {
         } else if let Some(clash) = &self.clash {
             Some(said("file-clash", format!("{clash}: {save} writes over it")))
         } else {
-            self.not_following.as_ref().map(|why| said("not-following", format!("not following changes: {why}")))
+            self.not_following.as_ref().map(|why| {
+                said("not-following", oyez_core::say!("Changes made to this file elsewhere do not show here: {why}."))
+            })
         };
         // A markdown file: the icon to its preview, or back to its text, as the task file's.
         let switch = self.previews().then(|| {
@@ -495,7 +497,7 @@ impl ReaderView {
                 (self.clash, self.trouble, self.closing) = (None, None, false);
             }
             Ok(false) => self.clash = Some("changed on disk".into()),
-            Err(e) => self.trouble = Some(format!("not saved: {e}")),
+            Err(e) => self.trouble = Some(oyez_core::say!("Not saved: {}.", oyez_core::words::disk(&e))),
         }
         cx.notify();
     }
@@ -605,7 +607,7 @@ impl ReaderView {
                 })
                 .map_err(|e| e.to_string())
             }
-            None => Err("its folder is not there".into()),
+            None => Err(oyez_core::say!("its folder is not there")),
         };
         let (watcher, not_following) = match watching {
             Ok(watcher) => (Some(watcher), None),
@@ -815,7 +817,7 @@ impl Render for ReaderView {
                 Some((format!("{name} is too large to read here ({})", megabytes(*bytes)), false, true))
             }
             Some(Content::Gone) => Some((format!("{name} is not there any more"), false, false)),
-            Some(Content::Unreadable(why)) => Some((format!("cannot read {name}: {why}"), true, true)),
+            Some(Content::Unreadable(why)) => Some((oyez_core::say!("{name} could not be read: {why}."), true, true)),
             Some(Content::Text(_) | Content::Image(..)) | None => None,
         };
         let picture = match (&self.content, &self.picture) {
@@ -864,6 +866,7 @@ impl Render for ReaderView {
                 let (this, linked) = (cx.entity().downgrade(), cx.entity().downgrade());
                 let hovering = cx.entity().downgrade();
                 let owner = preview::Owner {
+                    view: self.editor.entity_id(),
                     written,
                     folders: self.links.folders(cx),
                     hovered: self.link_hovered.clone(),
@@ -892,6 +895,8 @@ impl Render for ReaderView {
                 .debug_selector(|| "file-reader-text".into())
                 // ⌘ held over a link underlines it, the pointer still or not.
                 .on_modifiers_changed(crate::file_links::command_changed)
+                .id("file-reader-text")
+                .on_hover(crate::file_links::left(self.editor.entity_id()))
                 // ⌘-click, as in a terminal: the link where the click put the cursor (a click,
                 // not a drag selecting text), unless its press opened it.
                 .on_mouse_up(
@@ -1294,6 +1299,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_link_under_the_pointer_in_a_preview_is_told_to_its_window(cx: &mut gpui::TestAppContext) {
+        // `oyez-link-address`: a markdown link's address, or a path written plain under ⌘.
+        use gpui::{Modifiers, point};
+        let dir = TempDir::new();
+        dir.write("docs/plan.md", "# Plan\n");
+        dir.write("Makefile", "all:\n");
+        dir.write("notes.md", "See [the plan](docs/plan.md) now.\n\nOr Makefile here.\n");
+        let (_reader, cx) = opened(&dir, "notes.md", cx);
+        cx.dispatch_action(crate::preview::TogglePreview);
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let window = cx.update(|window, _| window.window_handle().window_id());
+        let pointed = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| crate::pointed::pointed(window, cx));
+        let file =
+            |name: &str| Some(oyez_terminal::links::Opens::File { path: dir.0.join(name), line: None, column: None });
+        let until = |cx: &mut gpui::VisualTestContext, want: &Option<oyez_terminal::links::Opens>| {
+            crate::test_support::until(|| {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                pointed(cx) == *want
+            })
+        };
+        let advance = text::ADVANCE * text::BODY;
+        let first = cx.debug_bounds("preview-block-0").expect("its first paragraph");
+        let second = cx.debug_bounds("preview-block-1").expect("its second paragraph");
+        // `See the plan now.`: on the `p` of `plan`.
+        cx.simulate_modifiers_change(Modifiers::command());
+        cx.simulate_mouse_move(point(first.left() + px(advance * 8.5), first.center().y), None, Modifiers::command());
+        assert!(until(cx, &file("docs/plan.md")), "its address, as a click opens it: {:?}", pointed(cx));
+        // `Or Makefile here.`: a path written plain, a link with ⌘.
+        cx.simulate_mouse_move(point(second.left() + px(advance * 4.5), second.center().y), None, Modifiers::command());
+        assert!(until(cx, &file("Makefile")), "{:?}", pointed(cx));
+        // On a word that opens nothing, then out of the preview.
+        cx.simulate_mouse_move(
+            point(second.left() + px(advance * 13.5), second.center().y),
+            None,
+            Modifiers::command(),
+        );
+        assert!(until(cx, &None), "`here` opens nothing: {:?}", pointed(cx));
+        cx.simulate_mouse_move(point(first.left() + px(advance * 8.5), first.center().y), None, Modifiers::command());
+        assert!(until(cx, &file("docs/plan.md")));
+        cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::command());
+        assert!(until(cx, &None), "gone out of the preview");
+    }
+
+    #[gpui::test]
     fn command_click_on_a_link_in_a_preview_opens_where_it_points(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, point};
         let dir = TempDir::new();
@@ -1446,6 +1498,38 @@ mod tests {
         });
         assert!(found, "⌘ pressed, the pointer still: the path under it");
         let _ = point(px(0.), px(0.));
+    }
+
+    #[gpui::test]
+    fn the_link_under_command_in_a_file_s_text_is_told_to_its_window(cx: &mut gpui::TestAppContext) {
+        // `oyez-link-address`: the status bar says what a click opens, as for a terminal's.
+        let dir = TempDir::new();
+        dir.write("docs/plan.md", "# Plan\n");
+        dir.write("notes.txt", "see docs/plan.md here\n");
+        let (reader, cx) = opened(&dir, "notes.txt", cx);
+        let window = cx.update(|window, _| window.window_handle().window_id());
+        let pointed = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| crate::pointed::pointed(window, cx));
+        let editor = reader.read_with(cx, |reader, _| reader.editor().clone());
+        let ask = |offset: usize, cx: &mut gpui::VisualTestContext| {
+            let asked = cx.update(|window, cx| {
+                let editor = editor.read(cx);
+                let links = editor.lsp().definition_provider.clone().expect("a file's links");
+                links.definitions(&editor.text().clone(), offset, window, cx)
+            });
+            cx.foreground_executor().block_test(asked).expect("asked");
+        };
+        ask(6, cx);
+        let plan = dir.0.join("docs/plan.md");
+        assert_eq!(pointed(cx), Some(oyez_terminal::links::Opens::File { path: plan, line: None, column: None }));
+        ask(18, cx);
+        assert_eq!(pointed(cx), None, "`here` opens nothing");
+        // Out of the text with ⌘ held: the editor asks nothing, and its link is no longer under it.
+        ask(6, cx);
+        let inside = editor.update(cx, |editor, _| editor.range_to_bounds(&(9..10))).map(|b| b.center()).unwrap();
+        cx.simulate_mouse_move(inside, None, gpui::Modifiers::command());
+        cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, gpui::Modifiers::command());
+        cx.run_until_parked();
+        assert_eq!(pointed(cx), None, "gone out of the text");
     }
 
     #[gpui::test]
