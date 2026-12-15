@@ -716,12 +716,9 @@ pub fn tail_text<L: EventListener>(term: &Term<L>, lines: usize) -> String {
     let (top, last) = (grid.topmost_line(), Column(grid.columns() - 1));
     let wraps = |line: Line| grid[line][last].flags.contains(Flags::WRAPLINE);
     let row_text = |line: Line| -> String {
-        let cells = &grid[line];
-        (0..grid.columns())
-            .map(|column| &cells[Column(column)])
-            .filter(|cell| !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER))
-            .flat_map(|cell| std::iter::once(as_text(cell.c)).chain(cell.zerowidth().into_iter().flatten().copied()))
-            .collect()
+        let mut text = String::new();
+        push_row(term, line, &mut text);
+        text
     };
     // From the bottom up, only as far as the lines asked for: a read never walks the whole
     // scrollback. A row the one above wraps into is the end of that row's line.
@@ -742,6 +739,52 @@ pub fn tail_text<L: EventListener>(term: &Term<L>, lines: usize) -> String {
     }
     found.reverse();
     found.join("\n")
+}
+
+/// A row's text, as it reads: a wide character once, its spacer not, the marks on a character
+/// with it.
+fn push_row<L: EventListener>(term: &Term<L>, line: Line, text: &mut String) {
+    let (grid, cells) = (term.grid(), &term.grid()[line]);
+    text.extend(
+        (0..grid.columns())
+            .map(|column| &cells[Column(column)])
+            .filter(|cell| !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER))
+            .flat_map(|cell| std::iter::once(as_text(cell.c)).chain(cell.zerowidth().into_iter().flatten().copied())),
+    );
+}
+
+/// What the screen shows, read in one pass: each line on it by its hash, and the text of those not
+/// known before, so a row drawn again unchanged is never copied. Its buffers are kept between
+/// looks: on the reader thread, once a batch (`session::Tapped`).
+#[derive(Default)]
+pub struct Glance {
+    /// The hash of each line on screen, top to bottom; a blank row is none.
+    pub rows: Vec<u64>,
+    /// The lines `known` did not hold, with their hash.
+    pub new: Vec<(u64, String)>,
+    row: String,
+}
+
+impl Glance {
+    pub fn look<L: EventListener>(&mut self, term: &Term<L>, known: impl Fn(u64) -> bool) {
+        let Glance { rows, new, row } = self;
+        rows.clear();
+        new.clear();
+        let grid = term.grid();
+        for line in 0..grid.screen_lines() {
+            row.clear();
+            push_row(term, Line(line as i32), row);
+            let text = row.trim_end();
+            if text.is_empty() {
+                continue;
+            }
+            let hash = oyez_core::earlier::hash(text);
+            rows.push(hash);
+            if !known(hash) {
+                new.push((hash, text.to_string()));
+            }
+        }
+    }
 }
 
 /// The screen line `line` as text, with the lines it wraps from and into (bounded).
@@ -1112,6 +1155,24 @@ pub(crate) mod tests {
         let mut term = new_term(20, 4, 100, VoidListener);
         Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut term, bytes.as_bytes());
         term
+    }
+
+    #[test]
+    fn a_glance_hashes_each_row_on_screen_and_copies_only_the_rows_not_known() {
+        let mut screen = term("one\r\ntwo  \r\n\r\nfour");
+        let mut glance = Glance::default();
+        glance.look(&screen, |_| false);
+        let texts: Vec<&str> = glance.new.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(texts, ["one", "two", "four"], "trailing blanks dropped, a blank row not a line");
+        assert_eq!(glance.rows.len(), 3);
+        assert_eq!(glance.rows, glance.new.iter().map(|(hash, _)| *hash).collect::<Vec<_>>());
+
+        // The row drawn over is the one copied; the others are known by their hash.
+        let known = glance.rows.clone();
+        Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut screen, b"\x1b[1;1Hzero");
+        glance.look(&screen, |hash| known.contains(&hash));
+        assert_eq!(glance.new.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["zero"]);
+        assert_eq!(glance.rows[1..], known[1..], "the same text, the same hash");
     }
 
     #[test]

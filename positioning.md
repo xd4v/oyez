@@ -133,7 +133,8 @@ copy still lacks named (§5).
 - A long command an agent runs pops into its own pane after 10 seconds, with a timer, and goes
   `quiet 1m` when it stops printing: slow keeps printing, stuck goes quiet (§6).
 - Close the app, come back: the layout, the folders, each agent's session and what each shell
-  showed return (§6). ⇧⌘F finds what any task's terminals printed, closed spaces included.
+  showed return (§6). ⇧⌘F finds what any task's terminals printed, even lines an agent has
+  since drawn over, closed spaces included.
 - Every terminal has a handle, four made-up letters beside what runs in it (`tamo claude`,
   `rizu nodemon`): say it, type it, or copy it with ⌘L, and your agent reads that pane by it (§6).
 

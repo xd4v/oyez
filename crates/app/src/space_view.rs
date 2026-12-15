@@ -14,6 +14,7 @@ use gpui::{
     Styled, Subscription, WeakEntity, Window, actions, canvas, deferred, div, prelude::FluentBuilder, px, relative,
     svg,
 };
+use oyez_core::earlier::Kept;
 use oyez_core::runs::{self, Run};
 use oyez_core::space::{self as layout_tree, Axis, Closed, Direction, Layout, Node, PaneId, SplitId, Tabs};
 use oyez_core::space_file::{self, AgentSession, SavedPane, SavedSpace};
@@ -31,7 +32,7 @@ use crate::preview::Previewed;
 use crate::reader::ReaderView;
 use crate::task_file::TaskFileView;
 use crate::terminal_view::{
-    Answered, Bell, CommandEnded, Exited, GoToPane, Interrupted, NotPasted, OpenFile, Renamed, RunningChanged,
+    Answered, Before, Bell, CommandEnded, Exited, GoToPane, Interrupted, NotPasted, OpenFile, Renamed, RunningChanged,
     SpaceHandles, TerminalView,
 };
 use crate::theme::{colour, layout, motion, text};
@@ -154,6 +155,9 @@ pub struct SpaceView {
     passes: HashMap<PaneId, oyez_core::callers::Pass>,
     /// What shell panes showed when oyez last quit, each taken as its pane opens.
     restoring: HashMap<PaneId, Vec<u8>>,
+    /// What terminal panes drew over before oyez last quit, each taken as its pane opens: an
+    /// agent's too, which is not shown its history again.
+    restoring_earlier: HashMap<PaneId, Vec<Kept>>,
     /// Agent sessions carried from the saved space until agents run in panes (M3.3).
     agents: BTreeMap<PaneId, AgentSession>,
     /// Where the space is saved, when it is.
@@ -245,6 +249,8 @@ pub struct Opened {
     pub diff: Option<DiffSource>,
     /// What its shell panes showed when oyez last quit, each with its `restored` line.
     pub histories: HashMap<PaneId, Vec<u8>>,
+    /// What its terminal panes drew over before oyez last quit (`core::earlier`), agents' too.
+    pub earlier: HashMap<PaneId, Vec<Kept>>,
     /// Its folder just made copies of its repos: its first shell pane sets them up before your
     /// shell (`shell::Oyez`).
     pub setup: bool,
@@ -258,6 +264,13 @@ pub struct Opened {
 pub struct Histories(pub PathBuf);
 
 impl gpui::Global for Histories {}
+
+/// What a task's terminal panes drew over before oyez last quit, as they start with it, read off
+/// the UI thread.
+pub fn load_earlier(root: &Path, vault: &Path, task: &TaskId) -> HashMap<PaneId, Vec<Kept>> {
+    let kept = oyez_core::histories::load_earlier(&oyez_core::histories::dir(root, vault, task));
+    kept.into_iter().map(|(pane, lines)| (PaneId(pane), lines)).collect()
+}
 
 /// A task's kept histories as its panes start with them, read off the UI thread: each with the
 /// line saying it was restored and how long ago.
@@ -275,7 +288,15 @@ impl Opened {
     /// A saved layout alone: no environment, no diff.
     #[cfg(test)]
     pub fn bare(loaded: Result<SavedSpace, StateFileError>) -> Opened {
-        Opened { loaded, env: HashMap::new(), diff: None, histories: HashMap::new(), setup: false, start: None }
+        Opened {
+            loaded,
+            env: HashMap::new(),
+            diff: None,
+            histories: HashMap::new(),
+            earlier: HashMap::new(),
+            setup: false,
+            start: None,
+        }
     }
 }
 
@@ -401,7 +422,7 @@ impl SpaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SpaceView {
-        let Opened { loaded, env, diff, histories, setup, start } = opened;
+        let Opened { loaded, env, diff, histories, earlier, setup, start } = opened;
         // What its first shell pane runs before your shell, when its copies were just made, then
         // the agent asked for.
         let oyez = cx.try_global::<crate::shell::Oyez>().map(|oyez| oyez.0.clone());
@@ -424,6 +445,7 @@ impl SpaceView {
         space.env = env;
         space.task = Some(task);
         space.restoring = histories;
+        space.restoring_earlier = earlier;
         match loaded {
             Ok(saved) => {
                 space.layout = saved.layout;
@@ -477,6 +499,7 @@ impl SpaceView {
                 }
                 // What is left was kept for panes it no longer has: a new pane never starts with it.
                 space.restoring.clear();
+                space.restoring_earlier.clear();
                 space.saving = Some(Saving {
                     store,
                     written: space.layout.clone(),
@@ -1029,6 +1052,7 @@ impl SpaceView {
             opened_in: HashMap::new(),
             passes: HashMap::new(),
             restoring: HashMap::new(),
+            restoring_earlier: HashMap::new(),
             agents: BTreeMap::new(),
             saving: None,
             trouble: None,
@@ -1182,13 +1206,15 @@ impl SpaceView {
         let root = cx.try_global::<Histories>()?.0.clone();
         let store = &self.saving.as_ref()?.store;
         let dir = oyez_core::histories::dir(&root, &store.vault, &store.task);
-        let panes: Vec<(u64, Vec<u8>)> = self
-            .layout
-            .tabs()
-            .into_iter()
-            .filter_map(|pane| Some((pane.0, self.panes.get(&pane)?.read(cx).history())))
-            .collect();
-        Some(move || oyez_core::histories::keep(&dir, &panes))
+        let terminals: Vec<(u64, &TerminalView)> =
+            self.layout.tabs().into_iter().filter_map(|pane| Some((pane.0, self.panes.get(&pane)?.read(cx)))).collect();
+        let panes: Vec<(u64, Vec<u8>)> = terminals.iter().map(|(pane, terminal)| (*pane, terminal.history())).collect();
+        let earlier: Vec<(u64, Vec<Kept>)> =
+            terminals.iter().map(|(pane, terminal)| (*pane, terminal.earlier())).collect();
+        Some(move || {
+            oyez_core::histories::keep(&dir, &panes)?;
+            oyez_core::histories::keep_earlier(&dir, &earlier)
+        })
     }
 
     /// Keeps its shell panes' histories now, on this thread: what quitting does, in tests.
@@ -1667,10 +1693,13 @@ impl SpaceView {
         if let Some(cwd) = &cwd {
             self.opened_in.insert(pane, cwd.clone());
         }
-        let restore = self.restoring.remove(&pane).unwrap_or_default();
+        let before = Before {
+            history: self.restoring.remove(&pane).unwrap_or_default(),
+            earlier: self.restoring_earlier.remove(&pane).unwrap_or_default(),
+        };
         let tasks = self.task_scope();
         let terminal = cx.new(|cx| {
-            let mut terminal = TerminalView::restored(program, cwd, env, restore, first, window, cx);
+            let mut terminal = TerminalView::restored(program, cwd, env, before, first, window, cx);
             terminal.set_text_size(text_size, cx);
             terminal.set_name(name, cx);
             terminal.set_handle(Some(handle), cx);
@@ -2918,6 +2947,40 @@ mod tests {
         settle(cx);
         let text = terminal.read_with(cx, |terminal, _| terminal.tail_text(10));
         assert!(!text.contains("old agent screen"), "its agent redraws it: {text}");
+    }
+
+    #[gpui::test]
+    fn an_agent_pane_reopens_with_what_it_drew_over_and_keeps_it_again_at_quit(cx: &mut TestAppContext) {
+        use oyez_core::earlier::{Kept, hash};
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+        let support = TempDir::new();
+        cx.update(|cx| cx.set_global(Histories(support.0.clone())));
+        let program = with_keymap(cx);
+        let agent = AgentSession { harness: Some("pi".into()), resume: "pi --session x".into(), seen: true };
+        let saved = SavedSpace {
+            layout: Layout::default(),
+            panes: BTreeMap::from([(PaneId(0), SavedPane { agent: Some(agent), ..SavedPane::default() })]),
+            arrange: None,
+        };
+        let said =
+            Kept { hash: hash("why only on push?"), text: "why only on push?".into(), left: SystemTime::UNIX_EPOCH };
+        let histories = HashMap::from([(PaneId(0), b"old agent screen\r\n".to_vec())]);
+        let earlier = HashMap::from([(PaneId(0), vec![said.clone()])]);
+        let opened = Opened { histories, earlier, ..Opened::bare(Ok(saved)) };
+        let store = Store { vault: vault.0.clone(), task: task() };
+        let model = model(cx, &vault.0);
+        let (space, cx) =
+            cx.add_window_view(move |window, cx| SpaceView::reopen(program, store, model, opened, window, cx));
+        let terminal = space.read_with(cx, |space, _| space.panes.get(&PaneId(0)).cloned().unwrap());
+        settle(cx);
+        assert_eq!(
+            terminal.read_with(cx, |terminal, _| terminal.reader().unwrap().earlier()),
+            std::slice::from_ref(&said)
+        );
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.tail_text(10)).contains("old agent screen"));
+        space.update(cx, |space, cx| space.keep_histories_now(cx));
+        let dir = oyez_core::histories::dir(&support.0, &vault.0, &task());
+        assert_eq!(oyez_core::histories::load_earlier(&dir)[&0], [said], "kept again, beside its history");
     }
 
     #[gpui::test]

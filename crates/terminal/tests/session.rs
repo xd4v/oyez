@@ -30,6 +30,8 @@ fn options(program: &str, args: &[&str]) -> Options {
         scrollback: 100,
         restore: Vec::new(),
         palette: PALETTE,
+        glances: true,
+        earlier: Vec::new(),
     }
 }
 
@@ -618,4 +620,62 @@ fn a_session_with_no_program_shows_what_it_is_fed_from_any_thread_and_takes_no_i
     assert_eq!(session.tail_text(3), "before\none\ntwo");
     assert!(!session.write(b"typed".as_slice()), "nothing reads what is typed");
     assert_eq!(session.exit_code(), None, "it never ends on its own");
+}
+
+/// Waits for the program to end, for up to five seconds.
+fn ended(session: &Session) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.exit_code().is_none() && Instant::now() < deadline {
+        sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_line_drawn_over_after_half_a_second_is_kept_and_one_drawn_over_sooner_is_not() {
+    // On the alternate screen, as a full-screen agent draws: nothing reaches the history.
+    let script =
+        r"printf '\033[?1049hfirst'; sleep 0.7; printf '\r\033[Ksecond'; sleep 0.2; printf '\r\033[Kthird'; sleep 0.2";
+    let session = Session::spawn(options("/bin/sh", &["-c", script])).unwrap();
+    ended(&session);
+    let kept: Vec<String> = session.reader().earlier().into_iter().map(|line| line.text).collect();
+    assert_eq!(kept, ["first"]);
+}
+
+#[test]
+fn the_reader_looks_at_most_every_100_ms_however_often_the_screen_is_drawn() {
+    // A line a millisecond, each drawn over the last, for about 300 ms: a look at every batch
+    // would be hundreds; a look every 100 ms, a handful.
+    let script = r#"$|=1; print "\e[?1049h"; for my $f (1..300) { print "\r\e[Kframe $f"; select(undef,undef,undef,0.001) } sleep 1"#;
+    let session = Session::spawn(options("/usr/bin/perl", &["-e", script])).unwrap();
+    ended(&session);
+    let looks = session.reader().looks();
+    assert!((1..=10).contains(&looks), "{looks} looks");
+}
+
+#[test]
+fn a_pane_starts_with_what_it_drew_over_before_a_relaunch() {
+    use oyez_core::earlier::{Kept, hash};
+    let before =
+        Kept { hash: hash("why only on push?"), text: "why only on push?".into(), left: std::time::UNIX_EPOCH };
+    let mut options = options("/bin/sh", &["-c", "true"]);
+    options.earlier = vec![before.clone()];
+    let session = Session::spawn(options).unwrap();
+    assert_eq!(session.reader().earlier(), [before]);
+}
+
+#[test]
+fn clearing_a_pane_forgets_what_it_drew_over_and_keeps_none_of_what_it_clears() {
+    let script = r"echo out 1; echo out 2; printf 'secret answer'; sleep 0.7; printf '\r\033[Kworking'; sleep 0.2; printf .; sleep 1.5; printf '!'; sleep 5";
+    let session = Session::spawn(options("/bin/sh", &["-c", script])).unwrap();
+    let kept = |session: &Session| session.reader().earlier().into_iter().map(|line| line.text).collect::<Vec<_>>();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !kept(&session).contains(&"secret answer".to_string()) && Instant::now() < deadline {
+        sleep(Duration::from_millis(10));
+    }
+    assert_eq!(kept(&session), ["secret answer"]);
+    session.clear();
+    assert_eq!(kept(&session), Vec::<String>::new(), "forgotten with the pane");
+    let mut screen = Screen::default();
+    assert!(wait_for(&session, &mut screen, |s| s.text().contains("working.!")), "{}", screen.text());
+    assert_eq!(kept(&session), Vec::<String>::new(), "the lines it cleared are not kept");
 }
