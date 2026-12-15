@@ -1,9 +1,7 @@
 //! What every pane shares (decisions.md §6 Space): its header, one line of meta text over a
 //! hairline, a terminal's or a file's; and how a file pane's editor draws.
 
-use gpui::{
-    Div, HighlightStyle, InteractiveElement, ParentElement, SharedString, Styled, StyledText, div, px, relative,
-};
+use gpui::{Div, InteractiveElement, ParentElement, SharedString, Styled, div, px, relative};
 
 use crate::dot::DotState;
 use crate::theme::{colour, layout, space, text};
@@ -56,16 +54,25 @@ pub fn name(label: impl Into<SharedString>) -> Div {
         .child(label.into())
 }
 
-/// A terminal's name, in its tab or its header: its handle, then what it is for in grey
-/// (`oyez-pane-names`), cut as one name is, what it is for first.
+/// A terminal's name, in its tab or its header: its handle, then what it is for in grey, the
+/// tab's gap between them, as `oyez-pane-names` draws it; what it is for cut first.
 pub fn named(handle: SharedString, what_for: Option<SharedString>) -> Div {
-    let label: SharedString = match &what_for {
-        Some(what_for) => format!("{handle} {what_for}").into(),
-        None => handle.clone(),
-    };
-    let grey = HighlightStyle { color: Some(colour::TEXT_SECONDARY.into()), ..HighlightStyle::default() };
-    let text = StyledText::new(label.clone()).with_highlights(what_for.map(|_| (handle.len()..label.len(), grey)));
-    div().debug_selector(|| "pane-name".into()).min_w_0().max_w(px(layout::TAB_LABEL_MOST)).truncate().child(text)
+    div()
+        .debug_selector(|| "pane-name".into())
+        .min_w_0()
+        .max_w(px(layout::TAB_LABEL_MOST))
+        .flex()
+        .items_center()
+        .gap(px(layout::TAB_GAP))
+        .child(div().debug_selector(|| "pane-handle".into()).flex_none().child(handle))
+        .children(what_for.map(|what_for| {
+            div()
+                .debug_selector(|| "pane-what-for".into())
+                .min_w_0()
+                .truncate()
+                .text_color(colour::TEXT_SECONDARY)
+                .child(what_for)
+        }))
 }
 
 /// A pane's `copied`, said in its header for a moment (`COPIED_SAID`) once a selection let go of

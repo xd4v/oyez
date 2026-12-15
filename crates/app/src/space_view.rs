@@ -3498,6 +3498,10 @@ mod tests {
         assert_eq!(face.label.as_ref(), "logs");
         let handle = space.read_with(cx, |space, _| space.layout.handle(tab).map(SharedString::from));
         assert!(handle.is_some() && face.handle == handle, "what it is for named, never its handle");
+        // Drawn as `oyez-pane-names`: the handle, the tab's gap, what it is for.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (handle, what_for) = (cx.debug_bounds("pane-handle").unwrap(), cx.debug_bounds("pane-what-for").unwrap());
+        assert_eq!(what_for.origin.x - (handle.origin.x + handle.size.width), px(layout::TAB_GAP));
     }
 
     #[gpui::test]
