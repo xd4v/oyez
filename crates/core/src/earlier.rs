@@ -17,6 +17,12 @@ const GREW_WITHIN: usize = 8;
 /// The most text kept for a pane: about 20,000 lines of what agents say.
 pub const MAX_KEPT_BYTES: usize = 2 * 1024 * 1024;
 
+/// A line's hash, as a look takes it and a kept line keeps it: FNV-1a over its bytes, small, fast,
+/// and the same on every run, so a line kept before a relaunch is known after it.
+pub fn hash(line: &str) -> u64 {
+    line.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// A line the screen no longer shows, and when it left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kept {
@@ -57,6 +63,27 @@ impl Earlier {
         Earlier { shown: HashMap::new(), kept: VecDeque::new(), known: HashSet::new(), bytes: 0, limit, looks: 0 }
     }
 
+    /// Starting with the lines kept before (a pane's, when its space reopens), oldest first.
+    pub fn with(mut self, before: Vec<Kept>) -> Earlier {
+        for line in before {
+            if !self.known.contains(&line.hash) {
+                self.keep(line);
+            }
+        }
+        self
+    }
+
+    /// Keeps a line not kept yet, the oldest dropped past the bound.
+    fn keep(&mut self, line: Kept) {
+        self.known.insert(line.hash);
+        self.bytes += line.text.len();
+        self.kept.push_back(line);
+        while self.bytes > self.limit {
+            let Some(oldest) = self.kept.pop_front() else { break };
+            self.forget(&oldest);
+        }
+    }
+
     /// Whether the line with this hash was on screen at the last look: its text is not needed again.
     pub fn shows(&self, hash: u64) -> bool {
         self.shown.contains_key(&hash)
@@ -94,14 +121,9 @@ impl Earlier {
         gone.sort_by_key(|line| (line.last, line.row));
         for line in gone {
             let long_enough = line.last.duration_since(line.since).unwrap_or_default() >= KEEP_AFTER;
-            if long_enough && self.known.insert(line.hash) {
+            if long_enough && !self.known.contains(&line.hash) {
                 self.drop_what_grew_into(&line);
-                self.bytes += line.text.len();
-                self.kept.push_back(Kept { hash: line.hash, text: line.text, left: line.last });
-                while self.bytes > self.limit {
-                    let Some(oldest) = self.kept.pop_front() else { break };
-                    self.forget(&oldest);
-                }
+                self.keep(Kept { hash: line.hash, text: line.text, left: line.last });
             }
         }
     }
@@ -138,6 +160,28 @@ impl Earlier {
     }
 }
 
+/// Kept lines as text to keep on disk, oldest first: when each left (milliseconds since 1970),
+/// a tab, then the line, a line break in it read as a space.
+pub fn written<'a>(lines: impl IntoIterator<Item = &'a Kept>) -> String {
+    let mut text = String::new();
+    for line in lines {
+        let ms = line.left.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
+        text.push_str(&format!("{ms}\t{}\n", line.text.replace('\n', " ")));
+    }
+    text
+}
+
+/// Kept lines read back from `written`'s text; a line it cannot read is skipped.
+pub fn read(text: &str) -> Vec<Kept> {
+    text.lines()
+        .filter_map(|line| {
+            let (ms, text) = line.split_once('\t')?;
+            let left = SystemTime::UNIX_EPOCH + Duration::from_millis(ms.parse().ok()?);
+            Some(Kept { hash: hash(text), text: text.to_string(), left })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,10 +198,6 @@ mod tests {
         let new: Vec<(u64, String)> =
             lines.iter().filter(|line| !earlier.shows(hash(line))).map(|line| (hash(line), line.to_string())).collect();
         earlier.look(at(ms), Duration::from_millis(still), &rows, new);
-    }
-
-    fn hash(line: &str) -> u64 {
-        line.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
     }
 
     fn kept(earlier: &Earlier) -> Vec<(&str, SystemTime)> {
@@ -250,5 +290,42 @@ mod tests {
         look(&mut earlier, 11_000, 10, &["first line"]);
         look(&mut earlier, 11_100, 10, &[]);
         assert_eq!(kept(&earlier), [("third line", at(5_000)), ("first line", at(11_000))]);
+    }
+
+    #[test]
+    fn it_starts_with_the_lines_kept_before_still_bounded_and_never_kept_twice() {
+        let before = ["old line one", "old line two", "old line three"]
+            .iter()
+            .enumerate()
+            .map(|(n, text)| Kept { hash: hash(text), text: text.to_string(), left: at(n as u64) })
+            .collect();
+        let mut earlier = Earlier::within(30).with(before);
+        assert_eq!(kept(&earlier), [("old line two", at(1)), ("old line three", at(2))], "the latest within 30 bytes");
+        look(&mut earlier, 10_000, 0, &["old line three"]);
+        look(&mut earlier, 11_000, 10, &["old line three"]);
+        look(&mut earlier, 11_100, 10, &[]);
+        assert_eq!(kept(&earlier).len(), 2, "known: not kept again");
+    }
+
+    #[test]
+    fn kept_lines_are_written_as_text_and_read_back_what_cannot_be_read_skipped() {
+        let lines: Vec<Kept> = [("why does the rate limit\tonly hit on push?", 1_765_000_000_123), ("two\nlines", 5)]
+            .iter()
+            .map(|(text, ms)| Kept { hash: hash(text), text: text.to_string(), left: at(*ms) })
+            .collect();
+        let written = written(&lines);
+        assert_eq!(written, "1765000000123\twhy does the rate limit\tonly hit on push?\n5\ttwo lines\n");
+        let read = read(&format!("{written}not a line\n12x\tnor this\n\n"));
+        assert_eq!(
+            read.iter().map(|line| (line.text.as_str(), line.left, line.hash)).collect::<Vec<_>>(),
+            [
+                (
+                    "why does the rate limit\tonly hit on push?",
+                    at(1_765_000_000_123),
+                    hash("why does the rate limit\tonly hit on push?")
+                ),
+                ("two lines", at(5), hash("two lines")),
+            ]
+        );
     }
 }

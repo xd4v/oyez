@@ -777,19 +777,13 @@ impl Glance {
             if text.is_empty() {
                 continue;
             }
-            let hash = line_hash(text);
+            let hash = oyez_core::earlier::hash(text);
             rows.push(hash);
             if !known(hash) {
                 new.push((hash, text.to_string()));
             }
         }
     }
-}
-
-/// FNV-1a over a line's bytes: small, fast, and the same on every run, so a kept line's hash can
-/// be compared with one taken after a relaunch.
-pub fn line_hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// The screen line `line` as text, with the lines it wraps from and into (bounded).

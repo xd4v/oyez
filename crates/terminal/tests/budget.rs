@@ -39,6 +39,7 @@ fn session_with(program: &str, args: &[&str], size: GridSize, glances: bool) -> 
         restore: Vec::new(),
         palette: PALETTE,
         glances,
+        earlier: Vec::new(),
     })
     .unwrap()
 }

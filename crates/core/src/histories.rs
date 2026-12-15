@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::earlier::Kept;
 use crate::task::TaskId;
 
 /// The most read back of one pane: its history's bound, with room.
@@ -29,16 +30,52 @@ pub(crate) fn vault_dir(support: &Path, vault: &Path) -> PathBuf {
 
 /// Keeps `panes` (their numbers and histories) as the task's, and only them: a pane closed since,
 /// or that kept nothing, leaves no file. Each written aside then moved into place. What else the
-/// task keeps here (its run of hooks, `hook_run::keep`) is left as it is.
+/// task keeps here (its run of hooks, `hook_run::keep`, what panes drew over) is left as it is.
 pub fn keep(dir: &Path, panes: &[(u64, Vec<u8>)]) -> io::Result<()> {
-    let kept: Vec<&(u64, Vec<u8>)> = panes.iter().filter(|(_, history)| !history.is_empty()).collect();
+    let files = panes.iter().map(|(pane, history)| (pane.to_string(), history.clone())).collect();
+    keep_files(dir, files, |name| name.parse::<u64>().is_ok())
+}
+
+/// Keeps what `panes` drew over (`core::earlier`) beside their histories, as `keep` keeps those:
+/// a file each, `<pane>.earlier`, only for the panes given that kept something.
+pub fn keep_earlier(dir: &Path, panes: &[(u64, Vec<Kept>)]) -> io::Result<()> {
+    let files = panes
+        .iter()
+        .map(|(pane, lines)| (format!("{pane}{EARLIER}"), crate::earlier::written(lines).into_bytes()))
+        .collect();
+    keep_files(dir, files, |name| name.strip_suffix(EARLIER).is_some_and(|pane| pane.parse::<u64>().is_ok()))
+}
+
+/// What each pane drew over, as `keep_earlier` kept it.
+pub fn load_earlier(dir: &Path) -> HashMap<u64, Vec<Kept>> {
+    let mut found = HashMap::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(pane) = name.to_str().and_then(|name| name.strip_suffix(EARLIER)?.parse::<u64>().ok()) else {
+            continue;
+        };
+        if entry.metadata().is_ok_and(|metadata| metadata.len() <= MAX_BYTES)
+            && let Ok(text) = std::fs::read_to_string(entry.path())
+        {
+            found.insert(pane, crate::earlier::read(&text));
+        }
+    }
+    found
+}
+
+/// The name a pane's lines drawn over are kept under, after its number.
+const EARLIER: &str = ".earlier";
+
+/// Writes `files` (name, bytes) into `dir`, those empty left out, and removes the files `ours`
+/// says are of the same kind that are not among them; the folder goes once nothing is left in it.
+fn keep_files(dir: &Path, files: Vec<(String, Vec<u8>)>, ours: impl Fn(&str) -> bool) -> io::Result<()> {
+    let kept: Vec<(String, Vec<u8>)> = files.into_iter().filter(|(_, bytes)| !bytes.is_empty()).collect();
     if !kept.is_empty() {
         make_dir(dir)?;
     }
-    for (pane, history) in &kept {
-        write_only_yours(&dir.join(pane.to_string()), history)?;
+    for (name, bytes) in &kept {
+        write_only_yours(&dir.join(name), bytes)?;
     }
-    let names: Vec<String> = kept.iter().map(|(pane, _)| pane.to_string()).collect();
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -46,8 +83,8 @@ pub fn keep(dir: &Path, panes: &[(u64, Vec<u8>)]) -> io::Result<()> {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let pane = name.to_str().is_some_and(|name| name.trim_end_matches(".part").parse::<u64>().is_ok());
-        if pane && !names.iter().any(|kept| name == kept.as_str()) {
+        let Some(name) = name.to_str() else { continue };
+        if ours(name.trim_end_matches(".part")) && !kept.iter().any(|(kept, _)| kept == name) {
             std::fs::remove_file(entry.path())?;
         }
     }
@@ -250,6 +287,29 @@ mod tests {
         forget(&task_dir).unwrap();
         assert!(!task_dir.exists(), "the task gone: its histories too");
         assert!(load(&root.join("never")).is_empty(), "nothing kept: nothing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_panes_drew_over_is_kept_beside_their_histories_only_the_panes_kept_last() {
+        use crate::earlier::{Kept, hash};
+        let root = temp("earlier");
+        let task_dir = root.join("histories/v/t");
+        let line = |text: &str| Kept { hash: hash(text), text: text.into(), left: SystemTime::UNIX_EPOCH };
+        keep(&task_dir, &[(0, b"zero".to_vec())]).unwrap();
+        keep_earlier(&task_dir, &[(0, vec![line("why only on push?")]), (3, vec![line("three")])]).unwrap();
+        let back = load_earlier(&task_dir);
+        assert_eq!(back[&0], [line("why only on push?")]);
+        assert_eq!(back[&3], [line("three")]);
+        assert_eq!(std::fs::metadata(task_dir.join("3.earlier")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(load(&task_dir).keys().collect::<Vec<_>>(), [&0], "a history and what a pane drew over apart");
+        keep_earlier(&task_dir, &[(3, vec![line("three again")]), (4, Vec::new())]).unwrap();
+        let back = load_earlier(&task_dir);
+        assert_eq!(back.keys().collect::<Vec<_>>(), [&3], "pane 0 closed since, pane 4 kept nothing");
+        assert_eq!(load(&task_dir).len(), 1, "histories are keep's");
+        keep(&task_dir, &[]).unwrap();
+        keep_earlier(&task_dir, &[]).unwrap();
+        assert!(!task_dir.exists(), "nothing left: no folder");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -31,6 +31,7 @@ fn options(program: &str, args: &[&str]) -> Options {
         restore: Vec::new(),
         palette: PALETTE,
         glances: true,
+        earlier: Vec::new(),
     }
 }
 
@@ -649,4 +650,15 @@ fn the_reader_looks_at_most_every_100_ms_however_often_the_screen_is_drawn() {
     ended(&session);
     let looks = session.reader().looks();
     assert!((1..=10).contains(&looks), "{looks} looks");
+}
+
+#[test]
+fn a_pane_starts_with_what_it_drew_over_before_a_relaunch() {
+    use oyez_core::earlier::{Kept, hash};
+    let before =
+        Kept { hash: hash("why only on push?"), text: "why only on push?".into(), left: std::time::UNIX_EPOCH };
+    let mut options = options("/bin/sh", &["-c", "true"]);
+    options.earlier = vec![before.clone()];
+    let session = Session::spawn(options).unwrap();
+    assert_eq!(session.reader().earlier(), [before]);
 }

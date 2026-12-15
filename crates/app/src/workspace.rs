@@ -2656,14 +2656,18 @@ impl Workspace {
             let (root, task) = (root.clone(), task.clone());
             async move {
                 let opened = task_folder::open(&root, &machine, &board, &task, &repos);
-                let histories = kept
-                    .map(|kept| crate::space_view::load_histories(&kept, &root, &task, std::time::SystemTime::now()))
+                let (histories, earlier) = kept
+                    .map(|kept| {
+                        let histories =
+                            crate::space_view::load_histories(&kept, &root, &task, std::time::SystemTime::now());
+                        (histories, crate::space_view::load_earlier(&kept, &root, &task))
+                    })
                     .unwrap_or_default();
-                (opened, histories)
+                (opened, histories, earlier)
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let ((loaded, env, folder), histories) = load.await;
+            let ((loaded, env, folder), histories, earlier) = load.await;
             let _ = this.update_in(cx, |workspace, window, cx| {
                 workspace.starting.remove(&task);
                 let setup = !folder.added.is_empty();
@@ -2673,7 +2677,7 @@ impl Workspace {
                 let model = workspace.model.clone();
                 let to_start = workspace.to_start.remove(&task);
                 let start = to_start.as_ref().map(|to_start| (to_start.harness, to_start.line.clone()));
-                let opened = crate::space_view::Opened { loaded, env, diff, histories, setup, start };
+                let opened = crate::space_view::Opened { loaded, env, diff, histories, earlier, setup, start };
                 let space = cx.new(|cx| SpaceView::reopen(None, store, model, opened, window, cx));
                 // The status bar reads the space, and the agents what it shows: both follow it.
                 workspace._subscriptions.push(cx.observe_in(&space, window, |workspace, _, window, cx| {

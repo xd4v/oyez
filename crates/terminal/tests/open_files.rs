@@ -52,6 +52,7 @@ fn pane() -> Session {
         restore: Vec::new(),
         palette: PALETTE,
         glances: true,
+        earlier: Vec::new(),
     })
     .expect("a pane starts")
 }

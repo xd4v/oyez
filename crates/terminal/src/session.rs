@@ -54,6 +54,9 @@ pub struct Options {
     /// found later. Always on in the app; off only to measure what looking costs
     /// (`tests/budget.rs`).
     pub glances: bool,
+    /// What the pane drew over before (`core::earlier`), kept when oyez last quit: it starts
+    /// with it, so what it keeps goes on from there.
+    pub earlier: Vec<Kept>,
 }
 
 pub struct Session {
@@ -642,7 +645,7 @@ impl Session {
         }
         let term = Arc::new(FairMutex::new(term));
         let images = Arc::new(Mutex::new(graphics::Store::default()));
-        let earlier = Arc::new(Mutex::new(Earlier::default()));
+        let earlier = Arc::new(Mutex::new(Earlier::default().with(options.earlier)));
         let pty = Tapped {
             pty,
             scanner: Scanner::default(),
