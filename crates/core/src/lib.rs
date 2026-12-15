@@ -1,6 +1,16 @@
 //! Everything in oyez that is not UI: boards, tasks, frontmatter, git, logs and the socket
 //! protocol. `cli`, `mcp` and `app` are thin layers over this crate.
 
+/// A message a person or an agent reads (decisions.md §16 "Messages"): `format!`, marked so
+/// `docs/messages.md` lists it, and a test holds the two together. Defined before the modules, so
+/// each says it as `say!`; the other crates, as `oyez_core::say!`.
+#[macro_export]
+macro_rules! say {
+    ($($words:tt)+) => {
+        ::std::format!($($words)+)
+    };
+}
+
 pub mod actions;
 pub mod agents;
 pub mod autocommit;

@@ -340,7 +340,10 @@ impl TerminalView {
             restore,
             palette: terminal::PALETTE,
         })
-        .map_err(|e| format!("could not start your shell: {e}"));
+        .map_err(|e| {
+            let why = oyez_core::words::disk(&e);
+            oyez_core::say!("Your shell would not start in this pane ({why}). Close it and open another.")
+        });
         drop(spawning);
         #[cfg(test)]
         if let Some(pid) = session.as_ref().ok().and_then(Session::pid) {
@@ -1258,7 +1261,10 @@ impl TerminalView {
                     let saved = saving.await;
                     this.update(cx, |view, cx| match saved {
                         Ok(path) => view.paste_text(&oyez_core::pasted::line(&[path])),
-                        Err(why) => cx.emit(NotPasted(format!("could not save it: {why}"))),
+                        Err(e) => cx.emit(NotPasted(oyez_core::say!(
+                            "it could not be saved ({}).",
+                            oyez_core::words::disk(&e)
+                        ))),
                     })
                 })
                 .detach();

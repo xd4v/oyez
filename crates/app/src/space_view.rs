@@ -357,7 +357,7 @@ struct Saving {
 pub use oyez_core::socket::PANE_ENV;
 
 fn no_pane(pane: PaneId) -> Refusal {
-    Refusal::failed(format!("there is no pane {} in this space", pane.0))
+    Refusal::failed(oyez_core::say!("there is no pane {} in this space", pane.0))
 }
 
 /// Where the answer to an agent's request goes (the socket's connection), once there is one.
@@ -498,7 +498,8 @@ impl SpaceView {
             }
             Err(e) => {
                 // Left as it is, to be repaired or kept: this space is not saved over it.
-                space.trouble = Some(format!("layout not restored: {e}").into());
+                space.trouble =
+                    Some(oyez_core::say!("This space opens fresh: its saved layout could not be read ({e}).").into());
                 let folder = space.folder_for_new(cx);
                 let pane = space.layout.focused();
                 if start.is_some() && setup.is_some() {
@@ -742,7 +743,9 @@ impl SpaceView {
             Some((agent, pane)) => Ok(Reply::Sent { agent: agent.to_string(), pane }),
             None => {
                 let task = self.task.as_ref().map_or_else(String::new, |task| format!(" of `{task}`"));
-                Err(Refusal::failed(format!("no agent in the space{task}: start one in a pane, then again")))
+                Err(Refusal::failed(oyez_core::say!(
+                    "no agent works in the space{task}: start one in a pane, then ask again"
+                )))
             }
         }
     }
@@ -865,7 +868,7 @@ impl SpaceView {
     ) -> Response {
         // One stat, as a ⌘-click's: a file not there opens nothing.
         if !path.is_file() {
-            return Err(Refusal::failed(format!("no file at {}", path.display())));
+            return Err(Refusal::failed(oyez_core::say!("there is no file at {}", path.display())));
         }
         let was = self.layout.focused();
         let from = caller.filter(|caller| self.panes.contains_key(caller)).unwrap_or(was);
@@ -1206,7 +1209,8 @@ impl SpaceView {
     }
 
     fn saved(&mut self, result: Result<(), String>) {
-        self.trouble = result.err().map(|e| format!("layout not saved: {e}").into());
+        self.trouble =
+            result.err().map(|e| oyez_core::say!("This space's layout is not kept for next time: {e}.").into());
     }
 
     /// Runs `command` for an agent (MCP `run`): in `pane` if given, else in a new pane beside its
@@ -1229,7 +1233,7 @@ impl SpaceView {
             let busy =
                 terminal.read(cx).is_running() || self.runs.get(&pane).is_some_and(|entry| entry.run.ended.is_none());
             if busy {
-                return Err(Refusal::failed(format!(
+                return Err(Refusal::failed(oyez_core::say!(
                     "{} is running something: wait for it, or run in a new pane",
                     self.said_pane(pane)
                 )));
@@ -1281,7 +1285,7 @@ impl SpaceView {
                 self.runs.iter().filter(|(_, entry)| entry.made && !entry.run.shown && entry.run.ended.is_some());
             let Some(oldest) = ended_out_of_view.min_by_key(|(_, entry)| entry.run.started).map(|(pane, _)| *pane)
             else {
-                return Err(Refusal::failed(format!(
+                return Err(Refusal::failed(oyez_core::say!(
                     "{} runs are going in this space: wait for one to end, or close one",
                     runs::MAX_RUNS
                 )));
@@ -1354,7 +1358,7 @@ impl SpaceView {
     pub fn wait_for_exit(&mut self, pane: PaneId, seconds: u64, answer: Answer, cx: &mut Context<Self>) {
         let Some(entry) = self.runs.get(&pane) else {
             let why = match self.panes.contains_key(&pane) {
-                true => Refusal::failed(format!("nothing was run in {} with run", self.said_pane(pane))),
+                true => Refusal::failed(oyez_core::say!("nothing was run in {} with run", self.said_pane(pane))),
                 false => no_pane(pane),
             };
             return answer(Err(why));
@@ -1380,9 +1384,9 @@ impl SpaceView {
             let mut others: Vec<PaneId> = self.panes.keys().copied().filter(|pane| Some(*pane) != caller).collect();
             others.sort();
             return match others[..] {
-                [] => Err(Refusal::failed(
-                    "there is no other terminal in this space: open_pane opens one, run runs a command in it",
-                )),
+                [] => Err(Refusal::failed(oyez_core::say!(
+                    "there is no other terminal in this space: open_pane opens one, run runs a command in it"
+                ))),
                 [other] => {
                     let read = self.read_pane(caller, Some(other), lines, cx)?;
                     let Reply::Said { text } = read else { return Ok(read) };
@@ -1430,7 +1434,7 @@ impl SpaceView {
             (false, _) => self.layout.place_for_agent(beside, pane, false),
         };
         if !placed {
-            return Err(Refusal::failed(format!("no place for a pane beside {}", self.said_pane(beside))));
+            return Err(Refusal::failed(oyez_core::say!("no place for a pane beside {}", self.said_pane(beside))));
         }
         let cwd = cwd.or_else(|| caller.and_then(|caller| self.folder_of(caller, cx)));
         self.open(pane, cwd, window, cx);
@@ -1451,8 +1455,10 @@ impl SpaceView {
         match named {
             PaneRef::Number(pane) => Ok(*pane),
             PaneRef::Named(name) => {
-                let task =
-                    self.task.as_ref().ok_or_else(|| Refusal::failed(format!("there is no pane {name} here")))?;
+                let task = self
+                    .task
+                    .as_ref()
+                    .ok_or_else(|| Refusal::failed(oyez_core::say!("there is no pane {name} here")))?;
                 oyez_core::pane_handles::find(name, task, self.layout.handles()).map_err(Refusal::failed)
             }
         }
@@ -1482,7 +1488,7 @@ impl SpaceView {
         cx: &mut Context<Self>,
     ) -> Response {
         if caller == Some(pane) {
-            return Err(Refusal::failed(format!(
+            return Err(Refusal::failed(oyez_core::say!(
                 "{} is your own: an agent never closes its own pane",
                 self.said_pane(pane)
             )));
@@ -1491,12 +1497,18 @@ impl SpaceView {
             return Err(no_pane(pane));
         }
         if self.layout.tabs() == [pane] {
-            return Err(Refusal::failed(format!("{} is the last in its space: it stays", self.said_pane(pane))));
+            return Err(Refusal::failed(oyez_core::say!(
+                "{} is the last in its space: it stays",
+                self.said_pane(pane)
+            )));
         }
         if let Some(FilePane::Reader(view)) = self.files.get(&pane)
             && view.read(cx).unsaved()
         {
-            return Err(Refusal::failed(format!("{} has changes you have not saved: it stays", self.said_pane(pane))));
+            return Err(Refusal::failed(oyez_core::say!(
+                "{} has changes the person has not saved: it stays",
+                self.said_pane(pane)
+            )));
         }
         self.close(pane, window, cx);
         Ok(Reply::Said { text: format!("closed {}", self.said_pane(pane)) })
@@ -1984,7 +1996,7 @@ impl SpaceView {
                 }
                 Ok(Ok(None)) | Err(_) => space.focus_pane(window, cx),
                 Ok(Err(e)) => {
-                    space.trouble = Some(format!("could not ask for a file: {e}").into());
+                    space.trouble = Some(oyez_core::say!("macOS did not show its file picker ({e}).").into());
                     cx.notify();
                 }
             });
@@ -5159,18 +5171,35 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_file_it_cannot_read_is_left_alone_and_said(cx: &mut TestAppContext) {
-        let vault = TempDir::new();
+    fn a_layout_garbled_opens_fresh_and_is_saved_over_saying_nothing(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
         let file = space_file::path(&vault.0, &task());
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{\"schema\":1,").unwrap();
         let (space, cx) = saved_space(cx, &vault.0, &vault.0);
-        assert_eq!(panes(&space, cx).len(), 1, "a fresh space");
-        let trouble = space.read_with(cx, |space, cx| space.trouble(cx)).expect("said");
-        assert!(trouble.starts_with("layout not restored: "), "{trouble}");
+        assert_eq!(panes(&space, cx).len(), 2, "as a space never opened: a shell and its task file");
+        assert_eq!(space.read_with(cx, |space, cx| space.trouble(cx)), None, "nothing of yours lost: nothing said");
         cx.dispatch_action(SplitRight);
         after(2_000, cx);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"schema\":1,", "never written over");
+        assert!(space_file::load(&vault.0, &task()).unwrap().is_some(), "saved over: it opens as you leave it");
+    }
+
+    #[gpui::test]
+    fn a_layout_a_newer_oyez_saved_is_left_alone_and_said(cx: &mut TestAppContext) {
+        let vault = TempDir::new();
+        let file = space_file::path(&vault.0, &task());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{\"schema\":99}").unwrap();
+        let (space, cx) = saved_space(cx, &vault.0, &vault.0);
+        assert_eq!(panes(&space, cx).len(), 1, "a fresh space");
+        let trouble = space.read_with(cx, |space, cx| space.trouble(cx)).expect("said");
+        assert_eq!(
+            trouble,
+            "This space opens fresh: its saved layout could not be read (a newer oyez wrote it: update this one)."
+        );
+        cx.dispatch_action(SplitRight);
+        after(2_000, cx);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"schema\":99}", "never written over");
     }
 
     #[gpui::test]
@@ -5182,7 +5211,7 @@ mod tests {
         cx.dispatch_action(SplitRight);
         after(2_000, cx);
         let trouble = space.read_with(cx, |space, cx| space.trouble(cx)).expect("said");
-        assert!(trouble.starts_with("layout not saved: "), "{trouble}");
+        assert!(trouble.starts_with("This space's layout is not kept for next time: "), "{trouble}");
     }
 
     /// The text on a pane's screen.

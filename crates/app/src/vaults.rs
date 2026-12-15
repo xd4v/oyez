@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use gpui::{AnyWindowHandle, App, AppContext, Entity, Global, SharedString, Window};
 use oyez_core::agents::Lit;
 use oyez_core::protocol::Refusal;
+use oyez_core::say;
 use oyez_core::settings::KnownVault;
 use oyez_core::task::TaskId;
 use oyez_core::vault::Vault;
+use oyez_core::words::Trouble;
 
 use crate::code_model::CodeModel;
 use crate::vault_git::Committer;
@@ -50,7 +52,7 @@ pub struct Vaults {
     settings: Option<PathBuf>,
     shown: Option<usize>,
     /// What went wrong remembering the vault shown, said in the status bar.
-    trouble: Option<SharedString>,
+    trouble: Option<(Trouble, Option<Then>)>,
 }
 
 impl Global for Vaults {}
@@ -109,7 +111,14 @@ fn opened(root: PathBuf, loaded: std::io::Result<Vault>, cx: &mut App) -> usize 
     }
     let mut notes = Vec::new();
     let vault = loaded.unwrap_or_else(|e| {
-        notes.push(format!("cannot read the vault at {}: {e}", root.display()).into());
+        let name = oyez_core::settings::name_of(&root);
+        notes.push(
+            say!(
+                "The {name} vault could not be read: {}. It shows nothing until it can be.",
+                oyez_core::words::disk(&e)
+            )
+            .into(),
+        );
         Vault::default()
     });
     let done = done_tasks(&vault);
@@ -282,8 +291,11 @@ pub fn open_folder(folder: PathBuf, window: &mut Window, cx: &mut App) {
         oyez_core::ops::create_vault(&folder, crate::first_run::FIRST_BOARD).map_err(|e| e.to_string())?;
         let name = oyez_core::settings::name_of(&folder);
         if let Some(settings) = settings {
-            oyez_core::settings::remember(&settings, &folder, Some(&name))
-                .map_err(|e| format!("the vault is there, but this Mac could not remember it: {e}"))?;
+            oyez_core::settings::remember(&settings, &folder, Some(&name)).map_err(|e| {
+                say!(
+                    "The vault is there, but oyez's settings could not be saved ({e}): add it again at the next launch."
+                )
+            })?;
         }
         Ok::<_, String>((folder, name))
     });
@@ -293,7 +305,7 @@ pub fn open_folder(folder: PathBuf, window: &mut Window, cx: &mut App) {
         let _ = handle.update(cx, |_, window, cx| {
             match made {
                 Ok((root, name)) => added(&root, &name, window, cx),
-                Err(why) => say(why, cx),
+                Err(why) => say(Trouble::read(&why), None, cx),
             }
             window.refresh();
         });
@@ -331,7 +343,8 @@ pub fn remove(path: &Path, window: &mut Window, cx: &mut App) {
         let writing = cx.background_executor().spawn(async move { oyez_core::settings::forget(&settings, &forgotten) });
         cx.spawn(async move |cx| {
             if let Err(e) = writing.await {
-                cx.update(|cx| say(format!("this Mac could not forget the vault: {e}"), cx));
+                let said = say!("This vault comes back at the next launch: oyez's settings could not be saved ({e}).");
+                cx.update(|cx| say(Trouble::new(said), None, cx));
             }
         })
         .detach();
@@ -353,7 +366,10 @@ pub fn rename(path: &Path, name: &str, cx: &mut App) {
             cx.background_executor().spawn(async move { oyez_core::settings::rename(&settings, &renamed, &name) });
         cx.spawn(async move |cx| {
             if let Err(e) = writing.await {
-                cx.update(|cx| say(format!("this Mac could not keep the vault's new name: {e}"), cx));
+                let said = say!(
+                    "The vault's new name is not kept for the next launch: oyez's settings could not be saved ({e})."
+                );
+                cx.update(|cx| say(Trouble::new(said), None, cx));
             }
         })
         .detach();
@@ -384,7 +400,8 @@ pub fn reorder(from: usize, slot: usize, cx: &mut App) {
                 if order_of(vaults) == written {
                     put_in_order(vaults, &before);
                 }
-                say(format!("this Mac could not keep the vaults' order: {e}"), cx);
+                let said = say!("The vaults are back in their order: oyez's settings could not be saved ({e}).");
+                say(Trouble::new(said), None, cx);
             });
         }
     })
@@ -428,9 +445,16 @@ pub fn real_of(path: &Path, cx: &App) -> Option<PathBuf> {
     vaults.known_at(path).and_then(|at| vaults.real.get(at)).cloned()
 }
 
-/// Says what went wrong with the vaults (remembering the one shown, showing one in Finder).
-pub fn say(trouble: String, cx: &mut App) {
-    cx.default_global::<Vaults>().trouble = Some(trouble.into());
+/// Where a trouble the whole app says takes you, in blue after it: `open Settings`.
+pub struct Then {
+    pub label: &'static str,
+    pub action: Box<dyn gpui::Action>,
+}
+
+/// Says what needs you of the app as a whole (its vaults, its agents) in the status bar, with
+/// where to go about it.
+pub fn say(trouble: Trouble, then: Option<Then>, cx: &mut App) {
+    cx.default_global::<Vaults>().trouble = Some((trouble, then));
     cx.refresh_windows();
 }
 
@@ -467,9 +491,10 @@ pub fn showing(index: usize, cx: &mut App) {
     crate::notifications::follow(cx);
 }
 
-/// What went wrong remembering the vault shown.
-pub fn trouble(cx: &App) -> Option<SharedString> {
-    cx.try_global::<Vaults>().and_then(|vaults| vaults.trouble.clone())
+/// What needs you of the app as a whole, and where to go about it.
+pub fn trouble(cx: &App) -> Option<(&Trouble, Option<&Then>)> {
+    let (trouble, then) = cx.try_global::<Vaults>()?.trouble.as_ref()?;
+    Some((trouble, then.as_ref()))
 }
 
 /// ⌃⌘1 to ⌃⌘9: the window shows this Mac's `nth` vault, in the switcher's order.
@@ -515,14 +540,10 @@ fn show(index: usize, path: &Path, window: &mut Window, cx: &mut App) {
     if let Some(settings) = vaults.settings.clone() {
         // As settings name it, so it is the vault they know, not a second one by another path.
         let remembered = path.to_path_buf();
-        let writing =
-            cx.background_executor().spawn(async move { oyez_core::settings::remember(&settings, &remembered, None) });
-        cx.spawn(async move |cx| {
-            if let Err(e) = writing.await {
-                cx.update(|cx| say(format!("which vault is shown is not kept for next time: {e}"), cx));
-            }
-        })
-        .detach();
+        // Not kept, the next launch shows the vault it last could: nothing is yours to do.
+        cx.background_executor()
+            .spawn(async move { oyez_core::settings::remember(&settings, &remembered, None) })
+            .detach();
     }
     // Once what asked for it is done (a workspace, Go to's): the window's root is what draws it.
     window.defer(cx, move |window, cx| {
@@ -677,13 +698,14 @@ pub fn next_after(count: usize, removed: usize) -> Option<usize> {
 /// from before several vaults), the one open, else it cannot be told.
 pub fn route(open: &[PathBuf], named: Option<&Path>) -> Result<usize, Refusal> {
     match (named, open) {
-        (Some(named), _) => open
-            .iter()
-            .position(|root| root == named)
-            .ok_or_else(|| Refusal::failed(format!("the vault at {} is not open in this oyez", named.display()))),
+        (Some(named), _) => open.iter().position(|root| root == named).ok_or_else(|| {
+            Refusal::failed(oyez_core::say!("the vault at {} is not open in this oyez", named.display()))
+        }),
         (None, [_]) => Ok(0),
-        (None, []) => Err(Refusal::failed("oyez has no vault open")),
-        (None, _) => Err(Refusal::failed("this oyez names no vault, and several are open: update oyez")),
+        (None, []) => Err(Refusal::failed(oyez_core::say!("oyez has no vault open"))),
+        (None, _) => {
+            Err(Refusal::failed(oyez_core::say!("this oyez names no vault, and several are open: update oyez")))
+        }
     }
 }
 

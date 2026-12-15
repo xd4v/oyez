@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::git;
 use crate::task::Task;
+use crate::words::Trouble;
 use crate::you::Finder;
 
 /// How often the vault syncs on its own: a remote cannot be watched.
@@ -59,8 +60,8 @@ pub enum Outcome {
     Offline { waiting: usize },
     /// The merge stopped on a file (vault-relative), and was undone.
     Conflict { file: String },
-    /// Anything else, in git's words.
-    Failed { why: String },
+    /// Anything else, said, what git printed with it.
+    Failed(Trouble),
 }
 
 /// What the status bar says of the vault's sync, if anything.
@@ -77,9 +78,7 @@ pub enum Said {
     Conflict {
         file: String,
     },
-    Failed {
-        why: String,
-    },
+    Failed(Trouble),
     /// A pull clashed on these files: yours kept, said until you have seen it.
     Clashed(Vec<Clash>),
 }
@@ -97,7 +96,7 @@ impl Said {
             Outcome::Offline { waiting: 0 } => None,
             Outcome::Offline { waiting } => Some(Said::Offline { waiting: *waiting }),
             Outcome::Conflict { file } => Some(Said::Conflict { file: file.clone() }),
-            Outcome::Failed { why } => Some(Said::Failed { why: why.clone() }),
+            Outcome::Failed(trouble) => Some(Said::Failed(trouble.clone())),
         }
     }
 
@@ -109,9 +108,13 @@ impl Said {
             Said::Offline { waiting } => format!("{} not pushed \u{b7} offline", changes(*waiting)),
             Said::Pulled { changes: count, .. } => format!("pulled {}", changes(*count)),
             Said::Conflict { file } => {
-                format!("conflict in {}", file.rsplit('/').next().unwrap_or(file))
+                let file = file.rsplit('/').next().unwrap_or(file);
+                say!(
+                    "{file} changed here and on the remote in a way git cannot merge, so the vault is not synced. \
+                     Merge it by hand (git pull in the vault)."
+                )
             }
-            Said::Failed { why } => format!("sync failed: {}", why.lines().next().unwrap_or_default().trim()),
+            Said::Failed(trouble) => trouble.words.clone(),
             Said::Clashed(clashes) => {
                 let Some(Clash { file, who, kind }) = clashes.first() else { return String::new() };
                 let file = file.rsplit('/').next().unwrap_or(file);
@@ -138,6 +141,69 @@ fn changes(count: usize) -> String {
 /// `1 task assigned to you`, `2 tasks assigned to you`.
 pub fn assigned_words(count: usize) -> String {
     format!("{} assigned to you", crate::words::count(count, "task"))
+}
+
+/// A sync that failed in git's words `printed`: what you can do about it, when its words say.
+pub fn failed(printed: &str) -> Trouble {
+    let said = refused(printed).unwrap_or_else(|| say!("The vault is not synced. oyez tries again in a few minutes."));
+    Trouble::new(said).printed(printed)
+}
+
+/// A push that failed in git's words `printed`, as `failed` says it.
+pub fn not_pushed(printed: &str) -> Trouble {
+    let said = refused(printed).unwrap_or_else(|| {
+        say!("The vault's changes are not pushed: git would not push them. oyez tries again in a few minutes.")
+    });
+    Trouble::new(said).printed(printed)
+}
+
+/// What git's words say of a remote, for what you can do about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitSaid {
+    /// It did not let this Mac in: a key, a token, access.
+    Refused,
+    /// There is no repository at that address.
+    Missing,
+    /// It could not be reached: the network, or nobody answering.
+    Offline,
+    Other,
+}
+
+/// What `printed` (git's words) say of a remote.
+pub fn said_by_git(printed: &str) -> GitSaid {
+    let lower = printed.to_ascii_lowercase();
+    let says = |words: &[&str]| words.iter().any(|words| lower.contains(words));
+    match () {
+        _ if says(&[
+            "permission denied",
+            "authentication failed",
+            "could not read username",
+            "error: 403",
+            "access denied",
+        ]) =>
+        {
+            GitSaid::Refused
+        }
+        _ if says(&["repository not found", "does not appear to be a git repository", "' not found"]) => {
+            GitSaid::Missing
+        }
+        _ if is_offline(printed) => GitSaid::Offline,
+        _ => GitSaid::Other,
+    }
+}
+
+/// What git's words say you can do something about: the remote not letting this Mac in, or not
+/// there at all.
+fn refused(printed: &str) -> Option<String> {
+    match said_by_git(printed) {
+        GitSaid::Refused => Some(say!(
+            "The vault is not synced: its remote did not let this Mac in. Check that git reaches it (git pull in the vault)."
+        )),
+        GitSaid::Missing => Some(say!(
+            "The vault is not synced: its remote is not there. Check its address (git remote -v in the vault)."
+        )),
+        GitSaid::Offline | GitSaid::Other => None,
+    }
 }
 
 /// What git and ssh say when the remote cannot be reached: no network, no such host, nobody
@@ -184,7 +250,9 @@ pub fn run(vault: &Path, you: &Finder, phase: &dyn Fn(Phase)) -> Outcome {
     let git = |args: &[&str]| git::run(vault, args);
     let Some(remote) = remote_of(vault) else { return Outcome::NoRemote };
     let Ok(branch) = git(&["symbolic-ref", "--quiet", "--short", "HEAD"]) else {
-        return Outcome::Failed { why: "the vault is on no branch: nothing is pulled or pushed".into() };
+        let said =
+            say!("The vault is not synced: it is on no branch. Switch it back to its branch, and oyez syncs it.");
+        return Outcome::Failed(Trouble::new(said));
     };
     let count = |range: &[&str]| {
         let args: Vec<&str> = ["rev-list", "--count"].iter().chain(range).copied().collect();
@@ -193,7 +261,7 @@ pub fn run(vault: &Path, you: &Finder, phase: &dyn Fn(Phase)) -> Outcome {
     let waiting = || waiting(vault, &remote);
     let unreachable = |why: String| match is_offline(&why) {
         true => Outcome::Offline { waiting: waiting() },
-        false => Outcome::Failed { why },
+        false => Outcome::Failed(failed(&why)),
     };
     let upstream = format!("{remote}/{branch}");
     let mut pulled = 0;
@@ -210,8 +278,8 @@ pub fn run(vault: &Path, you: &Finder, phase: &dyn Fn(Phase)) -> Outcome {
         if behind > 0 {
             match state_in(vault, &upstream) {
                 Ok(None) => {}
-                Ok(Some(folder)) => return Outcome::Failed { why: state_refused("the remote", &folder) },
-                Err(why) => return Outcome::Failed { why },
+                Ok(Some(folder)) => return Outcome::Failed(Trouble::new(state_refused(Holder::Remote, &folder))),
+                Err(why) => return Outcome::Failed(failed(&why)),
             }
         }
         if behind > 0 {
@@ -226,8 +294,8 @@ pub fn run(vault: &Path, you: &Finder, phase: &dyn Fn(Phase)) -> Outcome {
         // Here already (cloned by hand with it): said, and only its removal is pushed.
         match state_in(vault, "HEAD") {
             Ok(None) => {}
-            Ok(Some(folder)) => return Outcome::Failed { why: state_refused("this vault", &folder) },
-            Err(why) => return Outcome::Failed { why },
+            Ok(Some(folder)) => return Outcome::Failed(Trouble::new(state_refused(Holder::Vault, &folder))),
+            Err(why) => return Outcome::Failed(failed(&why)),
         }
         let ahead = if known { count(&[&format!("{upstream}..HEAD")]) } else { waiting() };
         if ahead == 0 {
@@ -237,11 +305,13 @@ pub fn run(vault: &Path, you: &Finder, phase: &dyn Fn(Phase)) -> Outcome {
         match git(&["push", "--quiet", "-u", &remote, &branch]) {
             Ok(_) => return Outcome::Synced { pushed: ahead, pulled, assigned, clashed },
             Err(why) if is_offline(&why) => return Outcome::Offline { waiting: ahead },
-            Err(why) if !moved_meanwhile(&why) => return Outcome::Failed { why },
+            Err(why) if !moved_meanwhile(&why) => return Outcome::Failed(not_pushed(&why)),
             Err(_) => {}
         }
     }
-    Outcome::Failed { why: "the remote kept moving while the vault pushed: it tries again at the next sync".into() }
+    // The remote kept moving as the vault pushed: what came is in, and what waits goes at the next
+    // sync, as any. Nothing is yours to do.
+    Outcome::Synced { pushed: 0, pulled, assigned, clashed }
 }
 
 /// The folder of oyez's state the commit `rev` holds, if any, named as git has it: what you
@@ -257,13 +327,32 @@ pub fn state_in(vault: &Path, rev: &str) -> Result<Option<String>, String> {
     Ok(names.lines().find(state).map(String::from))
 }
 
-/// Why a vault (`holder`: the remote, this vault, a remote cloned) whose git holds `folder` is not
-/// synced or cloned, and the way out.
-pub fn state_refused(holder: &str, folder: &str) -> String {
-    format!(
-        "{holder} has {folder}/ in git, which is each Mac's own: nothing of it is taken until it is removed \
-         (git rm -r {folder}, then commit)"
-    )
+/// Whose git holds oyez's state.
+pub enum Holder<'a> {
+    /// The remote the vault syncs with.
+    Remote,
+    /// The vault's own branch.
+    Vault,
+    /// A remote cloned as a new vault, by its address.
+    Cloned(&'a str),
+}
+
+/// Why a vault whose git (`holder`'s) holds `folder` is not synced or cloned, and the way out.
+pub fn state_refused(holder: Holder<'_>, folder: &str) -> String {
+    match holder {
+        Holder::Remote => say!(
+            "The vault is not synced: its remote has {folder}/ in git, which holds each Mac's own settings, so nothing \
+             of it is taken. Remove it there (git rm -r {folder}, then commit and push)."
+        ),
+        Holder::Vault => say!(
+            "The vault is not synced: it has {folder}/ in git, which holds each Mac's own settings. \
+             Remove it (git rm -r {folder}, then commit, in the vault)."
+        ),
+        Holder::Cloned(remote) => say!(
+            "{remote} has {folder}/ in git, which holds each Mac's own settings, so it is not cloned. \
+             Remove it there (git rm -r {folder}, then commit and push)."
+        ),
+    }
 }
 
 /// How many commits the vault has that its remote does not: what removing it would leave unpushed.
@@ -310,7 +399,7 @@ fn merge(vault: &Path, upstream: &str, behind: usize) -> Result<Vec<Clash>, Outc
         .collect();
     undo(vault)?;
     if clashes.is_empty() {
-        return Err(Outcome::Failed { why });
+        return Err(Outcome::Failed(failed(&why)));
     }
     // Again, your side of the lines you both changed kept; everything else taken.
     if git(&["merge", "--no-edit", "--quiet", "-X", "ours", "-m", &message, upstream]).is_ok() {
@@ -333,9 +422,13 @@ fn merge(vault: &Path, upstream: &str, behind: usize) -> Result<Vec<Clash>, Outc
 fn undo(vault: &Path) -> Result<(), Outcome> {
     let git = |args: &[&str]| git::run(vault, args);
     match git(&["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]) {
-        Ok(_) => git(&["merge", "--abort"])
-            .map(|_| ())
-            .map_err(|abort| Outcome::Failed { why: format!("a merge stopped and could not be undone: {abort}") }),
+        Ok(_) => git(&["merge", "--abort"]).map(|_| ()).map_err(|abort| {
+            let said = say!(
+                "The vault was left in the middle of a merge oyez could not undo. \
+                 Undo it by hand (git merge --abort, in the vault)."
+            );
+            Outcome::Failed(Trouble::new(said).printed(abort))
+        }),
         Err(_) => Ok(()),
     }
 }
@@ -400,6 +493,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn git_s_words_are_read_for_what_you_can_do() {
+        assert_eq!(said_by_git("git@github.com: Permission denied (publickey)."), GitSaid::Refused);
+        assert_eq!(said_by_git("remote: Repository not found.\nfatal: repository 'x' not found"), GitSaid::Missing);
+        assert_eq!(said_by_git("ssh: Could not resolve hostname github.com"), GitSaid::Offline);
+        assert_eq!(said_by_git("fatal: something new"), GitSaid::Other);
+    }
+
+    #[test]
+    fn a_sync_that_failed_says_what_to_do_when_git_s_words_tell_it() {
+        let printed = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.";
+        let auth = failed(printed);
+        assert_eq!(
+            auth.words,
+            "The vault is not synced: its remote did not let this Mac in. Check that git reaches it (git pull in the vault)."
+        );
+        assert_eq!(auth.output.as_deref(), Some(printed), "what git printed, behind copy output");
+        for refused in [
+            "fatal: Authentication failed for 'https://github.com/a/b.git/'",
+            "remote: Write access to repository not granted.\nfatal: unable to access 'x': The requested URL returned error: 403",
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        ] {
+            assert!(failed(refused).words.contains("did not let this Mac in"), "{refused}");
+        }
+        let gone = failed("remote: Repository not found.\nfatal: repository 'https://github.com/a/b.git/' not found");
+        assert_eq!(
+            gone.words,
+            "The vault is not synced: its remote is not there. Check its address (git remote -v in the vault)."
+        );
+        let other = failed("fatal: something git says one day");
+        assert_eq!(other.words, "The vault is not synced. oyez tries again in a few minutes.");
+        assert_eq!(other.output.as_deref(), Some("fatal: something git says one day"));
+        let pushed = not_pushed("error: failed to push some refs to 'origin'\nno pushing today");
+        assert_eq!(
+            pushed.words,
+            "The vault's changes are not pushed: git would not push them. oyez tries again in a few minutes."
+        );
+        assert!(not_pushed("remote: Permission denied to sam.").words.contains("did not let this Mac in"));
+    }
+
+    #[test]
     fn each_state_says_what_the_mockup_says_and_in_sync_says_nothing() {
         let said = |outcome: Outcome| Said::after(&outcome).map(|said| said.words());
         assert_eq!(said(Outcome::NoRemote), None);
@@ -416,10 +549,18 @@ mod tests {
         assert_eq!(said(Outcome::Offline { waiting: 0 }), None, "nothing waits: nothing to say");
         assert_eq!(
             said(Outcome::Conflict { file: "boards/b/drag-cards.md".into() }).as_deref(),
-            Some("conflict in drag-cards.md")
+            Some(
+                "drag-cards.md changed here and on the remote in a way git cannot merge, so the vault is not synced. \
+                 Merge it by hand (git pull in the vault)."
+            )
         );
-        let failed = Outcome::Failed { why: "remote: Permission denied\nfatal: could not read".into() };
-        assert_eq!(said(failed).as_deref(), Some("sync failed: remote: Permission denied"));
+        let failed = Outcome::Failed(failed("git@github.com: Permission denied (publickey).\nfatal: could not read"));
+        assert_eq!(
+            said(failed).as_deref(),
+            Some(
+                "The vault is not synced: its remote did not let this Mac in. Check that git reaches it (git pull in the vault)."
+            )
+        );
         assert_eq!(Said::Syncing(Phase::Pushing(2)).words(), "pushing 2 changes\u{2026}");
         assert_eq!(Said::Syncing(Phase::Pushing(1)).words(), "pushing 1 change\u{2026}");
         assert_eq!(Said::Syncing(Phase::Pulling).words(), "pulling\u{2026}");

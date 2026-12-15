@@ -114,12 +114,12 @@ pub fn find(named: &str, task: &TaskId, handles: &BTreeMap<PaneId, String>) -> R
         written == id || written.ends_with(&format!("/{id}")) || id.ends_with(&format!("/{written}"))
     };
     if let Some(other) = written.filter(|written| !ours(written)) {
-        return Err(format!("{named} is a pane of task {other}: an agent reaches only its own task's panes"));
+        return Err(say!("{named} is a pane of task {other}: an agent reaches only its own task's panes"));
     }
     let found = handles.iter().find(|(_, given)| given.as_str() == handle).map(|(pane, _)| *pane);
     found.ok_or_else(|| {
         let there: Vec<&str> = handles.values().map(String::as_str).collect();
-        format!("no pane {handle} in {task}: its panes are {}", there.join(", "))
+        say!("no pane {handle} in {task}: its panes are {}", there.join(", "))
     })
 }
 

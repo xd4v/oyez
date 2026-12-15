@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnchoredPositionMode, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Task, Window, actions, anchored, deferred, div, point,
-    px,
+    ParentElement, Render, Styled, Subscription, Task, Window, actions, anchored, deferred, div, point, px,
 };
 use oyez_core::delete;
 use oyez_core::history::History;
@@ -20,6 +19,7 @@ use oyez_core::task::TaskId;
 use oyez_core::task_folder::{self, Folder};
 use oyez_core::vault::task_path;
 use oyez_core::windows::{self, Location};
+use oyez_core::words::Trouble;
 
 use crate::add_vault::{AddVaultEvent, AddVaultSheet};
 use crate::board::{BoardView, DeleteColumn, DeleteTask, EditBoardFile, NewTaskIn, OpenTask, RenameColumn};
@@ -145,7 +145,7 @@ pub struct Workspace {
     focus_on_start: Option<(TaskId, PaneId)>,
     /// What search found in a pane of a space still starting: shown there, once it has.
     find_on_start: Option<(TaskId, PaneId, String, usize)>,
-    trouble: Option<SharedString>,
+    trouble: Option<Trouble>,
     /// What the last delete came to, for the status bar.
     note: Option<Note>,
     /// The dialog asking before a task with live agents is deleted, while it is open.
@@ -503,16 +503,8 @@ impl Workspace {
     fn remember(&mut self, task: &TaskId, cx: &mut Context<Self>) {
         self.recent = goto::opened(&self.recent, task);
         let (root, recent) = (self.model.read(cx).root().to_path_buf(), self.recent.clone());
-        let writing = cx.background_executor().spawn(async move { goto::save_recent(&root, &recent) });
-        cx.spawn(async move |this, cx| {
-            if let Err(e) = writing.await {
-                let _ = this.update(cx, |workspace, cx| {
-                    workspace.trouble = Some(format!("recent tasks not kept: {e}").into());
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        // Not kept, go to's recent tasks are as they were at the next launch: nothing is yours to do.
+        cx.background_executor().spawn(async move { goto::save_recent(&root, &recent) }).detach();
     }
 
     /// What you are looking at, for the agents (decisions.md §7): the tabs shown in the space on
@@ -593,6 +585,17 @@ impl Workspace {
         self.after_folder_job(task.clone(), job, cx);
     }
 
+    /// Makes `task`'s folder and copies again, as opening it does: what was in the way, moved
+    /// away meanwhile, no longer is (a trouble's `try again`). Git off the UI thread.
+    pub fn remake_folder(&mut self, task: &TaskId, cx: &mut Context<Self>) {
+        let (root, machine, board, repos) = self.folder_inputs(task, cx);
+        let job = cx.background_executor().spawn({
+            let task = task.clone();
+            async move { Ok(task_folder::make(&root, &machine, &board, &task, &repos).1) }
+        });
+        self.after_folder_job(task.clone(), job, cx);
+    }
+
     /// Asks where `repo` is on this Mac (the system's folder picker), then links it.
     pub fn ask_to_link(&mut self, task: &TaskId, repo: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_for_folder(task, repo, "Link", false, window, cx);
@@ -654,7 +657,7 @@ impl Workspace {
                     Err(why) => {
                         let folder = workspace.folders.entry(task).or_default();
                         folder.cloning.clear();
-                        folder.errors.push(why);
+                        folder.troubles.push(oyez_core::words::Trouble::read(&why));
                     }
                 }
                 cx.notify();
@@ -714,43 +717,28 @@ impl Workspace {
         let sheet = cx.new(|cx| NewTaskSheet::new(model, board, column, &[], clones_file, window, cx));
         let subscription = cx.subscribe_in(&sheet, window, |workspace, _, event: &SheetEvent, window, cx| {
             workspace.close_sheet(window, cx);
-            if let SheetEvent::Created { task, open, unlisted } = event {
-                if *open {
-                    workspace.open_task(task, window, cx);
-                }
-                // Said where it lands (going elsewhere clears what was said).
-                if let Some(why) = unlisted {
-                    let failed = Some(format!("its repo is not listed in repos.yml: {why}"));
-                    workspace.note = Some(Note::Done { said: format!("{task} created"), failed });
-                }
+            if let SheetEvent::Created { task, open } = event
+                && *open
+            {
+                workspace.open_task(task, window, cx);
             }
         });
         // This machine's clones, those found in the home folder too, and the repos repos.yml lists,
         // join the repos offered once read, off the UI thread.
         let (clones, home) = (self.machine.clones.clone(), self.machine.found_in.clone());
         let root = self.model.read(cx).root().to_path_buf();
+        // A list of clones this Mac cannot read is as none: those in the home folder are found
+        // again. A repos.yml that cannot be read offers nothing: the status bar says why.
         let reading = cx.background_executor().spawn(async move {
             let clones = task_folder::known_clones(&clones, home.as_deref())
-                .map(|clones| clones.into_keys().collect::<Vec<_>>());
-            let listed = oyez_core::repos_file::load(&root)
-                .map(|listed| listed.repos.into_iter().map(|(repo, _)| repo).collect::<Vec<_>>());
-            (clones, listed)
+                .unwrap_or_else(|_| home.as_deref().map(task_folder::found_clones).unwrap_or_default());
+            let listed = oyez_core::repos_file::load(&root).map(|listed| listed.repos).unwrap_or_default();
+            clones.into_keys().chain(listed.into_iter().map(|(repo, _)| repo)).collect::<Vec<_>>()
         });
         let weak = sheet.downgrade();
         cx.spawn(async move |_, cx| {
-            let (clones, listed) = reading.await;
-            let _ = weak.update(cx, |sheet, cx| {
-                let mut known = Vec::new();
-                match clones {
-                    Ok(names) => known.extend(names),
-                    Err(e) => sheet.say(format!("the clones this Mac knows are unreadable, so not offered: {e}"), cx),
-                }
-                match listed {
-                    Ok(names) => known.extend(names),
-                    Err(e) => sheet.say(format!("{e}: its repos are not offered"), cx),
-                }
-                sheet.add_known(&known, cx);
-            });
+            let known = reading.await;
+            let _ = weak.update(cx, |sheet, cx| sheet.add_known(&known, cx));
         })
         .detach();
         window.focus(&sheet.focus_handle(cx), cx);
@@ -767,7 +755,7 @@ impl Workspace {
     }
 
     /// What went wrong saving where the window is, for the status bar.
-    pub fn trouble(&self) -> Option<SharedString> {
+    pub fn trouble(&self) -> Option<Trouble> {
         self.trouble.clone()
     }
 
@@ -800,20 +788,10 @@ impl Workspace {
             return;
         }
         let (root, task) = (self.model.read(cx).root().to_path_buf(), entered.task.clone());
-        let asking = cx.background_executor().spawn({
-            let task = task.clone();
-            async move { oyez_core::space_file::arrange_on_open(&root, &task, preset) }
-        });
-        cx.spawn(async move |this, cx| {
-            if let Err(why) = asking.await {
-                let _ = this.update(cx, |workspace, cx| {
-                    let said = format!("{task} not laid out for {}", preset.title());
-                    workspace.note = Some(Note::Done { said, failed: Some(why.to_string()) });
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        // Not kept, it opens as it was left: nothing of yours is lost, nothing is yours to do.
+        cx.background_executor()
+            .spawn(async move { oyez_core::space_file::arrange_on_open(&root, &task, preset) })
+            .detach();
     }
 
     /// A task landed in a column, its file saying so: laid out as the column says, and its hooks
@@ -899,7 +877,7 @@ impl Workspace {
             },
             cx,
         );
-        self.note = Some(Note::Done { said: format!("{task} moved to {} anyway", moving.to), failed: None });
+        self.note = Some(Note::Done { said: oyez_core::say!("{task} moved to {} anyway", moving.to), failed: None });
         cx.notify();
     }
 
@@ -1063,7 +1041,7 @@ impl Workspace {
             let (kept, trouble) = taking.await;
             let _ = this.update_in(cx, |workspace, window, cx| {
                 if !trouble.is_empty() {
-                    workspace.trouble = Some(trouble.join("; ").into());
+                    workspace.trouble = Some(oyez_core::words::Trouble::new(trouble.join(" ")));
                 }
                 for (task, kept) in kept {
                     workspace.restore_run(task, kept, window, cx);
@@ -1224,13 +1202,11 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let (prepared, trust) = preparing.await;
             let _ = this.update_in(cx, |workspace, window, cx| {
-                if let Some(why) = &prepared.trouble {
-                    workspace.trouble = Some(why.clone().into());
+                if let Some(trouble) = &prepared.trouble {
+                    workspace.trouble = Some(trouble.clone());
                 }
-                let trust = trust.unwrap_or_else(|why| {
-                    workspace.trouble = Some(oyez_core::hook_trust::unread(&why).into());
-                    Default::default()
-                });
+                // Trust that cannot be read is nothing trusted: each hook is asked about.
+                let trust = trust.unwrap_or_default();
                 let Some(moving) = workspace.moves.get_mut(&task).filter(|moving| moving.id == id) else { return };
                 moving.trust = trust;
                 // Its checks, each waiting. A column without hooks leaves another column's as they
@@ -1383,7 +1359,9 @@ impl Workspace {
             cx.spawn(async move |this, cx| {
                 if let Err(why) = keeping.await {
                     let _ = this.update(cx, |workspace, cx| {
-                        workspace.trouble = Some(format!("not trusted for next time: {why}").into());
+                        let said =
+                            oyez_core::say!("This hook is trusted for this move only: it could not be kept ({why}).");
+                        workspace.trouble = Some(Trouble::new(said));
                         cx.notify();
                     });
                 }
@@ -1453,7 +1431,8 @@ impl Workspace {
         let Some(moving) = self.moves.remove(task) else { return };
         let count = moving.prepared.as_ref().map_or(0, |prepared| prepared.hooks.len());
         if count > 0 {
-            self.note = Some(Note::Done { said: format!("{task} \u{b7} {}'s hooks ran", moving.to), failed: None });
+            self.note =
+                Some(Note::Done { said: oyez_core::say!("{task} \u{b7} {}'s hooks ran", moving.to), failed: None });
             if let Some((run, _)) = self.runs.get(task) {
                 run.update(cx, |run, cx| {
                     let foot = oyez_core::hook_run::passed_foot(&moving.to, count, run.took());
@@ -1485,8 +1464,8 @@ impl Workspace {
         }
         let title = moving.hook().map(|hook| hook.title().to_string()).unwrap_or_default();
         let said = match back {
-            Some(_) => format!("{task} not moved to {}", moving.to),
-            None => format!("{task} in {}", moving.to),
+            Some(_) => oyez_core::say!("{task} not moved to {}", moving.to),
+            None => oyez_core::say!("{task} in {}", moving.to),
         };
         let failed = oyez_core::moving::failed_words(&title, &ran);
         self.note = Some(Note::Done { said, failed: Some(failed) });
@@ -1579,7 +1558,7 @@ impl Workspace {
             | Request::Start { task, .. }
             | Request::OpenSpace { task } => task.clone(),
             Request::Ping | Request::Status { .. } | Request::Wrote { .. } => {
-                return answer(Err(Refusal::new(Code::Unknown, "not a request of a task's space")));
+                return answer(Err(Refusal::new(Code::Unknown, oyez_core::say!("not a request of a task's space"))));
             }
         };
         // Settings › Agents off: no pane opened or run in, for an agent whose tools predate it.
@@ -1609,10 +1588,10 @@ impl Workspace {
             match space {
                 Some(space) => answer(Ok(Reply::Said { text: space.read(cx).describe(cx) })),
                 None if self.model.read(cx).vault().find(&task).is_err() => {
-                    answer(failed(format!("there is no task `{task}` in this vault")))
+                    answer(failed(oyez_core::say!("there is no task `{task}` in this vault")))
                 }
                 // Starting one resumes its agents: only from inside oyez.
-                None if !inside => answer(failed(oyez_core::callers::OUTSIDE.into())),
+                None if !inside => answer(failed(oyez_core::callers::outside())),
                 // Started off screen; answered once its panes are there.
                 None => {
                     self.opening.entry(task.clone()).or_default().push(answer);
@@ -1624,11 +1603,11 @@ impl Workspace {
         let Some(space) = space else {
             // `oyez send` is a person's or a hook's: no space, no agent to send to.
             return answer(failed(match request {
-                Request::Send { .. } => format!(
+                Request::Send { .. } => oyez_core::say!(
                     "the space of `{task}` is not open in oyez, so no agent is there: open it with \u{2318}P (or \
-                     open_space), start an agent in it, then again"
+                     open_space), start an agent in it, then send it again"
                 ),
-                _ => format!("the space of `{task}` is not open in oyez: call open_space first"),
+                _ => oyez_core::say!("the space of `{task}` is not open in oyez: call open_space first"),
             }));
         };
         space.update(cx, |space, cx| match request {
@@ -1748,7 +1727,10 @@ impl Workspace {
         if self.model.read(cx).vault().find(task).is_ok() {
             self.open_task(task, window, cx);
         } else {
-            self.note = Some(Note::Done { said: "not opened".into(), failed: Some(format!("{task} is gone")) });
+            self.note = Some(Note::Done {
+                said: oyez_core::say!("not opened"),
+                failed: Some(oyez_core::say!("{task} is gone")),
+            });
             cx.notify();
         }
     }
@@ -1903,11 +1885,11 @@ impl Workspace {
                         outcomes
                     }
                 });
-                report.add(&task, &lightening.await);
+                report.add(&lightening.await);
             }
-            if let Some((said, failed)) = report.said() {
+            if let Some(said) = report.said() {
                 let _ = this.update(cx, |workspace, cx| {
-                    workspace.note = Some(Note::Done { said, failed });
+                    workspace.note = Some(Note::Done { said, failed: None });
                     cx.notify();
                 });
             }
@@ -2085,7 +2067,7 @@ impl Workspace {
         let root = self.model.read(cx).root().to_path_buf();
         let checked = ops::check_board_move(&root, self.model.read(cx).vault(), task.as_str(), board, None);
         let not_moved =
-            |task: &TaskId, why: String| Note::Done { said: format!("{task} not moved"), failed: Some(why) };
+            |task: &TaskId, why: String| Note::Done { said: oyez_core::say!("{task} not moved"), failed: Some(why) };
         let planned = match checked {
             Ok(planned) => planned,
             Err(why) => {
@@ -2141,7 +2123,8 @@ impl Workspace {
                 let followed = follow.await;
                 let _ = this.update(cx, |workspace, cx| {
                     if let Err(why) = followed {
-                        workspace.note = Some(Note::Done { said: format!("{task} moved to {to}"), failed: Some(why) });
+                        workspace.note =
+                            Some(Note::Done { said: oyez_core::say!("{task} moved to {to}"), failed: Some(why) });
                         cx.notify();
                     }
                 });
@@ -2164,9 +2147,7 @@ impl Workspace {
             async move {
                 let changes = ops::rename_board(&root, &vault, &from, &to).map_err(|e| e.to_string())?;
                 // The board renamed, what is left to follow it: said, never undone.
-                let copies = oyez_core::task_folder::move_board(&work, &from, &to)
-                    .err()
-                    .map(|why| format!("its tasks' folders stayed: {why}"));
+                let copies = oyez_core::task_folder::move_board(&work, &from, &to).err();
                 let trust = oyez_core::hook_trust::rename_board(&root, &from, &to)
                     .err()
                     .map(|why| format!("the hooks you trusted on it are asked about again: {why}"));
@@ -2178,7 +2159,7 @@ impl Workspace {
             let _ = this.update_in(cx, |workspace, window, cx| {
                 let said = format!("board {from} renamed {to}");
                 workspace.note = Some(match renamed {
-                    Err(why) => Note::Done { said: format!("board {from} not renamed"), failed: Some(why) },
+                    Err(why) => Note::Done { said: oyez_core::say!("board {from} not renamed"), failed: Some(why) },
                     Ok((changes, failed)) => {
                         workspace.model.update(cx, |model, cx| model.changed(changes, cx));
                         workspace.history.rename_board(&from, &to);
@@ -2368,7 +2349,7 @@ impl Workspace {
                     }
                     Err(why) => {
                         workspace.board.update(cx, |board, cx| board.rename_failed(cx));
-                        Note::Done { said: format!("{from} kept its name"), failed: Some(why.to_string()) }
+                        Note::Done { said: oyez_core::say!("{from} kept its name"), failed: Some(why.to_string()) }
                     }
                 });
                 cx.notify();
@@ -2391,8 +2372,10 @@ impl Workspace {
             let _ = this.update_in(cx, |workspace, window, cx| match written {
                 Ok(path) => workspace.show_vault_file(path, Location::BoardFile(name), window, cx),
                 Err(why) => {
-                    workspace.note =
-                        Some(Note::Done { said: "board.yml not opened".into(), failed: Some(why.to_string()) });
+                    workspace.note = Some(Note::Done {
+                        said: oyez_core::say!("board.yml not opened"),
+                        failed: Some(why.to_string()),
+                    });
                     cx.notify();
                 }
             });
@@ -2415,7 +2398,7 @@ impl Workspace {
             let _ = this.update(cx, |workspace, cx| {
                 workspace.note = Some(match written {
                     Ok(()) => Note::Done { said: deleted_words(&name, hooks), failed: None },
-                    Err(why) => Note::Done { said: format!("{name} stays"), failed: Some(why.to_string()) },
+                    Err(why) => Note::Done { said: oyez_core::say!("{name} stays"), failed: Some(why.to_string()) },
                 });
                 cx.notify();
             });
@@ -2438,13 +2421,32 @@ impl Workspace {
             let _ = this.update(cx, |workspace, cx| {
                 let words = layout.map_or("none", |layout| layout.title());
                 workspace.note = Some(match written {
-                    Ok(()) => Note::Done { said: format!("tasks landing in {column}: {words}"), failed: None },
-                    Err(why) => Note::Done { said: format!("{column}'s layout kept"), failed: Some(why.to_string()) },
+                    Ok(()) => Note::Done { said: oyez_core::say!("tasks landing in {column}: {words}"), failed: None },
+                    Err(why) => {
+                        Note::Done { said: oyez_core::say!("{column}'s layout kept"), failed: Some(why.to_string()) }
+                    }
                 });
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// A file of the vault the status bar says it cannot use, from the vault's root, opened where
+    /// it is fixed: a board's `board.yml` and `repos.yml` in oyez's own editor, a board's folder
+    /// its board; a task's file, which oyez could not read as a task, in Finder.
+    pub fn open_vault_path(&mut self, relative: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.model.read(cx).root().join(relative);
+        let parts: Vec<String> = relative.iter().map(|part| part.to_string_lossy().into_owned()).collect();
+        let shown = self.board.read(cx).board().map(String::from);
+        match parts.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["boards", board, "board.yml"] => self.show_vault_file(path, Location::BoardFile(board.into()), window, cx),
+            ["boards", board] => self.go(Location::Board(board.into()), window, cx),
+            [oyez_core::repos_file::FILE] if let Some(board) = shown => {
+                self.show_vault_file(path, Location::ReposFile(board), window, cx)
+            }
+            _ => cx.reveal_path(&path),
+        }
     }
 
     /// A vault file to edit (repos.yml, a board.yml) shown: in a space, a tab in the pane you are in,
@@ -2468,7 +2470,8 @@ impl Workspace {
             let _ = this.update_in(cx, |workspace, window, cx| match made {
                 Ok(path) => workspace.show_vault_file(path, Location::ReposFile(board), window, cx),
                 Err(why) => {
-                    workspace.note = Some(Note::Done { said: "repos.yml not opened".into(), failed: Some(why) });
+                    workspace.note =
+                        Some(Note::Done { said: oyez_core::say!("repos.yml not opened"), failed: Some(why) });
                     cx.notify();
                 }
             });
@@ -2520,7 +2523,7 @@ impl Workspace {
         }
         // Agents waiting for its space hear it is gone.
         for answer in self.opening.remove(task).unwrap_or_default() {
-            answer(Err(oyez_core::protocol::Refusal::failed(format!("task {task} was deleted"))));
+            answer(Err(oyez_core::protocol::Refusal::failed(oyez_core::say!("task {task} was deleted"))));
         }
         if self.rang.remove(task) {
             self.board.update(cx, |board, cx| board.set_rang(self.rang.clone(), cx));
@@ -2685,7 +2688,7 @@ impl Workspace {
                 ));
                 workspace._subscriptions.push(cx.subscribe(&space, |workspace, _, failed: &NotPasted, cx| {
                     workspace.note =
-                        Some(Note::Done { said: "image not pasted".into(), failed: Some(failed.0.clone()) });
+                        Some(Note::Done { said: oyez_core::say!("image not pasted"), failed: Some(failed.0.clone()) });
                     cx.notify();
                 }));
                 workspace._subscriptions.push(cx.subscribe(&space, |workspace, _, copied: &AddressCopied, cx| {
@@ -2723,11 +2726,12 @@ impl Workspace {
                     let agent = harness.title();
                     answer(match space.read(cx).started() {
                         Some(pane) => {
-                            workspace.note = Some(Note::Done { said: format!("{agent} started {task}"), failed: None });
+                            workspace.note =
+                                Some(Note::Done { said: oyez_core::say!("{agent} started {task}"), failed: None });
                             let text = oyez_core::agents::started_words(harness, &task, pane, setup);
                             Ok(oyez_core::protocol::Reply::Said { text })
                         }
-                        None => Err(oyez_core::protocol::Refusal::failed(format!(
+                        None => Err(oyez_core::protocol::Refusal::failed(oyez_core::say!(
                             "{task} has no shell pane to start {agent} in"
                         ))),
                     });
@@ -2747,15 +2751,8 @@ impl Workspace {
     /// Saves where the window is, so the next launch opens there (off the UI thread).
     fn save_location(&mut self, cx: &mut Context<Self>) {
         let (root, place) = (self.model.read(cx).root().to_path_buf(), self.current().clone());
-        let saving = cx.background_executor().spawn(async move { windows::save(&root, &[place]) });
-        cx.spawn(async move |this, cx| {
-            let saved = saving.await;
-            let _ = this.update(cx, |workspace, cx| {
-                workspace.trouble = saved.err().map(|e| format!("where this window is was not saved: {e}").into());
-                cx.notify();
-            });
-        })
-        .detach();
+        // Not saved, the next launch opens where it last could: nothing is yours to do.
+        cx.background_executor().spawn(async move { windows::save(&root, &[place]) }).detach();
     }
 }
 
@@ -2775,17 +2772,14 @@ fn load_diff(
     let (plan, _, _) = task_folder::make(root, machine, board, task, repos);
     let several = plan.worktrees.len() > 1;
     let (mut files, mut trouble, mut base) = (Vec::new(), None, None);
-    let marks = oyez_core::looked::load(root, task).unwrap_or_else(|why| {
-        trouble = Some(format!("what you viewed is not read: {why}"));
-        Default::default()
-    });
-    let mut kept = oyez_core::kept::load(root, task).unwrap_or_else(|why| {
-        trouble = Some(format!("what it brought is not read: {why}"));
-        Vec::new()
-    });
+    // What you viewed, or what it brought, unreadable: none, as for a task never looked at.
+    let marks = oyez_core::looked::load(root, task).unwrap_or_default();
+    let mut kept = oyez_core::kept::load(root, task).unwrap_or_default();
+    let unread = |copy: &str, printed: String| {
+        Trouble::new(oyez_core::say!("The changes in this task's {copy} copy could not be read.")).printed(printed)
+    };
     let mut note = None;
     for worktree in plan.worktrees.iter().filter(|worktree| worktree.path.exists()) {
-        let repo = worktree.repo.rsplit('/').next().unwrap_or(&worktree.repo).to_string();
         let folder = worktree.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let range = kept.iter().position(|range| range.repo == folder).map(|at| kept.remove(at));
         match oyez_core::diff::read(&worktree.path, oyez_core::diff::MAX_LINES) {
@@ -2794,7 +2788,7 @@ fn load_diff(
                 let range = range.expect("matched");
                 let shown = |path: &str| crate::diff_pane::shown_path(several.then_some(worktree.repo.as_str()), path);
                 let read = brought(&range, Some(&worktree.path), &marks, &shown, boards, &mut files, &mut note);
-                trouble = read.err().map(|why| format!("{repo}: {why}")).or(trouble);
+                trouble = read.err().map(|why| unread(&folder, why)).or(trouble);
             }
             Ok(diffs) => {
                 let shown: Vec<String> = diffs
@@ -2823,7 +2817,7 @@ fn load_diff(
                     }
                 }));
             }
-            Err(why) => trouble = Some(format!("{repo}: {why}")),
+            Err(why) => trouble = Some(unread(&folder, why)),
         }
         base = base.or_else(|| oyez_core::changes::base(&worktree.path).ok().map(|(default, _)| default));
     }
@@ -2831,10 +2825,10 @@ fn load_diff(
     for range in kept {
         let shown = |path: &str| crate::diff_pane::shown_path(Some(range.repo.as_str()), path);
         let read = brought(&range, None, &marks, &shown, boards, &mut files, &mut note);
-        trouble = read.err().map(|why| format!("{}: {why}", range.repo)).or(trouble);
+        trouble = read.err().map(|why| unread(&range.repo, why)).or(trouble);
     }
     if plan.worktrees.is_empty() && files.is_empty() && note.is_none() {
-        trouble = Some("this task works in no repo: there is no code to compare".into());
+        note = Some(oyez_core::say!("This task works in no repo, so there is no code to compare."));
     }
     crate::diff_pane::Loaded { branch: plan.branch.clone(), base, files, trouble, note }
 }
@@ -2853,7 +2847,7 @@ fn brought(
 ) -> Result<(), String> {
     if oyez_core::kept::gone(range) {
         let counts = oyez_core::changes::counts_words(Some(range.added), Some(range.removed));
-        *note = Some(format!("its commits are gone from git: it changed {counts}"));
+        *note = Some(oyez_core::say!("Its commits are gone from git: it changed {counts}."));
         return Ok(());
     }
     let diffs = oyez_core::diff::read_range(&range.git, &range.fork, &range.tip, oyez_core::diff::MAX_LINES)?;
@@ -3081,7 +3075,9 @@ fn board_beside(boards: &[&str], current: &str, down: bool) -> Option<usize> {
 
 /// Said when an agent is asked for in a task whose space is open: its panes are yours.
 fn open_already(task: &TaskId) -> oyez_core::protocol::Refusal {
-    oyez_core::protocol::Refusal::failed(format!("the space of `{task}` is open already: start its agent there"))
+    oyez_core::protocol::Refusal::failed(oyez_core::say!(
+        "the space of `{task}` is open already: start its agent there"
+    ))
 }
 
 /// The file of `task`, an agent is asked to start in (`create_and_start_task`), as its board
@@ -3093,16 +3089,16 @@ fn just_created(root: &Path, work: &Path, boards: &[String], task: &TaskId) -> R
         let contents = match std::fs::read_to_string(root.join(&path)) {
             Ok(contents) => contents,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("`{task}` could not be read: {e}")),
+            Err(e) => return Err(oyez_core::say!("`{task}` could not be read: {e}")),
         };
         if task_folder::dir(work, board, task).exists() {
-            return Err(format!(
+            return Err(oyez_core::say!(
                 "`{task}` was opened before, and only a task just created starts its agent this way: open it with \u{2318}P and start one there"
             ));
         }
         return Ok((path, contents));
     }
-    Err(format!("there is no task `{task}` in this vault"))
+    Err(oyez_core::say!("there is no task `{task}` in this vault"))
 }
 
 /// An agent asked to start in a task's space as it opens (`create_and_start_task`): which, the
@@ -3627,7 +3623,10 @@ mod tests {
         cx.simulate_keystrokes("enter");
         settle(cx);
         let said = workspace.read_with(cx, |w, cx| w.sheet().unwrap().read(cx).error());
-        assert_eq!(said.as_deref(), Some("`not an address` is not a repo's address, like github.com/org/repo"));
+        assert_eq!(
+            said.as_deref(),
+            Some("`not an address` is not a repo's address: write it like github.com/acme/api.")
+        );
         assert!(cx.debug_bounds("repo-address").is_some(), "kept to fix");
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("https://github.com/org/web.git");
@@ -3689,7 +3688,7 @@ mod tests {
         cx.simulate_keystrokes("cmd-enter");
         settle(cx);
         let said = workspace.read_with(cx, |w, cx| w.sheet().unwrap().read(cx).error());
-        assert_eq!(said.as_deref(), Some("`plugin` is not a repo's address, like github.com/org/repo"));
+        assert_eq!(said.as_deref(), Some("`plugin` is not a repo's address: write it like github.com/acme/api."));
         assert!(!vault.0.join("boards/b/plugin-listing.md").exists(), "not made");
     }
 
@@ -3722,7 +3721,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_repo_repos_yml_cannot_take_is_said_and_the_task_made(cx: &mut TestAppContext) {
+    fn a_repo_repos_yml_cannot_take_leaves_the_task_made_and_repos_yml_said_where_it_always_is(
+        cx: &mut TestAppContext,
+    ) {
         let vault = TempDir::vault(&[
             ("boards/b/api.md", "---\nstatus: todo\nrepos: [github.com/org/api]\n---\n# Api\n"),
             ("repos.yml", "github.com/org/web: [\n"),
@@ -3732,15 +3733,15 @@ mod tests {
         cx.simulate_input("More api");
         settle(cx);
         cx.simulate_keystrokes("cmd-enter");
-        let said = crate::test_support::until(|| {
+        let made = crate::test_support::until(|| {
             settle(cx);
-            workspace.read_with(
-                cx,
-                |w, _| matches!(w.note(), Some(Note::Done { failed: Some(why), .. }) if why.contains("repos.yml")),
-            )
+            vault.0.join("boards/b/more-api.md").exists()
         });
-        assert!(said, "{:?}", workspace.read_with(cx, |w, _| w.note().cloned()));
-        assert!(vault.0.join("boards/b/more-api.md").exists(), "made all the same");
+        assert!(made, "made all the same");
+        assert_eq!(workspace.read_with(cx, |w, _| w.note().cloned()), None, "nothing said of it here");
+        let model = workspace.read_with(cx, |w, _| w.model.clone());
+        let named = model.read_with(cx, |model, _| model.problem_file().map(Path::to_path_buf));
+        assert_eq!(named, Some("repos.yml".into()), "the status bar names it, as it always does");
         assert_eq!(
             std::fs::read_to_string(vault.0.join("repos.yml")).unwrap(),
             "github.com/org/web: [\n",
@@ -3786,14 +3787,26 @@ mod tests {
     }
 
     #[gpui::test]
-    fn clones_this_mac_cannot_read_are_said_in_the_sheet(cx: &mut TestAppContext) {
+    fn clones_this_mac_cannot_read_are_found_again_in_the_home_folder_and_nothing_is_said(cx: &mut TestAppContext) {
         let vault = TempDir::vault(FILES);
         vault.write("clones.json", "{ not json");
+        let home = vault.0.join("home");
+        let plugin = home.join("obsidian-plugin");
+        std::fs::create_dir_all(&plugin).unwrap();
+        git(&plugin, &["init", "-q"]);
+        git(&plugin, &["remote", "add", "origin", "git@github.com:org/obsidian-plugin.git"]);
         let (workspace, cx) = workspace(cx, &vault, None);
+        workspace.update(cx, |w, _| w.machine.found_in = Some(home));
         cx.simulate_keystrokes("cmd-n");
-        settle(cx);
-        let error = workspace.read_with(cx, |w, cx| w.sheet().unwrap().read(cx).error()).unwrap_or_default();
-        assert!(error.contains("unreadable"), "{error}");
+        let offered = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |w, cx| w.sheet().unwrap().read(cx).offered().to_vec())
+        };
+        assert!(crate::test_support::until(|| {
+            settle(cx);
+            offered(cx).contains(&"github.com/org/obsidian-plugin".to_string())
+        }));
+        let said = workspace.read_with(cx, |w, cx| w.sheet().unwrap().read(cx).error());
+        assert_eq!(said, None, "nothing for you to do: nothing said");
     }
 
     #[gpui::test]
@@ -4045,7 +4058,7 @@ mod tests {
             cx.debug_bounds("diff-gone").is_some()
         }));
         let said = view.read_with(cx, |view, _| view.note());
-        assert_eq!(said.as_deref(), Some("its commits are gone from git: it changed +2 \u{2212}1"));
+        assert_eq!(said.as_deref(), Some("Its commits are gone from git: it changed +2 \u{2212}1."));
     }
 
     #[gpui::test]
@@ -4267,6 +4280,50 @@ mod tests {
         let folder = workspace.read_with(cx, |w, _| w.folder(&task("web-task")).cloned()).expect("its folder");
         assert_eq!(folder.missing, ["github.com/org/web"]);
         assert_eq!(space.read_with(cx, |s, _| s.first_folder()), Some(root_work(&vault).join("b/web-task")));
+    }
+
+    #[gpui::test]
+    fn what_stood_where_a_copy_goes_moved_away_then_tried_again_makes_the_copy(cx: &mut TestAppContext) {
+        let vault =
+            TempDir::vault(&[("boards/b/api-task.md", "---\nstatus: todo\nrepos: [github.com/org/api]\n---\n# Api\n")]);
+        known_clone(&vault, "api");
+        let in_the_way = root_work(&vault).join("b/api-task/api");
+        std::fs::create_dir_all(&in_the_way).unwrap();
+        std::fs::write(in_the_way.join("notes.txt"), "mine\n").unwrap();
+        let (workspace, cx) = workspace(cx, &vault, None);
+        workspace.update_in(cx, |w, window, cx| w.open_task(&task("api-task"), window, cx));
+        until_started(&workspace, cx, "api-task");
+        let troubles = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |w, _| w.folder(&task("api-task")).map(|f| f.troubles.clone()).unwrap_or_default())
+        };
+        let said = troubles(cx);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].folder.as_deref(), Some(in_the_way.as_path()), "the folder, ⌘-click away");
+        std::fs::rename(&in_the_way, vault.0.join("moved-away")).unwrap();
+        workspace.update(cx, |w, cx| w.remake_folder(&task("api-task"), cx));
+        crate::test_support::until(|| {
+            settle(cx);
+            troubles(cx).is_empty()
+        });
+        assert_eq!(troubles(cx), Vec::new());
+        assert!(in_the_way.join("README").is_file(), "the copy, made");
+    }
+
+    #[test]
+    fn a_diff_of_a_task_with_no_repo_is_a_note_and_marks_it_cannot_read_are_none() {
+        let vault = TempDir::vault(&[("boards/b/notes.md", "---\nstatus: todo\n---\n# Notes\n")]);
+        let machine = Machine {
+            work: root_work(&vault),
+            clones: vault.0.join("clones.json"),
+            hooks_shell: vec!["/bin/sh".into(), "-c".into()],
+            hook_defaults: vault.0.join("hooks.yml"),
+            found_in: None,
+        };
+        let marks = oyez_core::state::prepare(&vault.0, Path::new("looked/notes.json")).unwrap();
+        std::fs::write(marks, "{ not json").unwrap();
+        let loaded = load_diff(&vault.0, &machine, "b", &task("notes"), &[], oyez_core::settings::Boards::default());
+        assert_eq!(loaded.trouble, None, "nothing for you to do");
+        assert_eq!(loaded.note.as_deref(), Some("This task works in no repo, so there is no code to compare."));
     }
 
     #[gpui::test]

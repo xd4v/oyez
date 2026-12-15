@@ -59,13 +59,13 @@ pub fn classify(bytes: Vec<u8>) -> Content {
 pub fn read(path: &Path) -> Content {
     let unreadable = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::NotFound => Content::Gone,
-        _ => Content::Unreadable(e.to_string()),
+        _ => Content::Unreadable(oyez_core::words::unread(&e)),
     };
     match std::fs::metadata(path) {
         Err(e) => return unreadable(e),
-        Ok(metadata) if metadata.is_dir() => return Content::Unreadable("it is a folder".into()),
+        Ok(metadata) if metadata.is_dir() => return Content::Unreadable(oyez_core::say!("it is a folder")),
         // A pipe or a device (`/dev/zero`) says it is empty and never ends.
-        Ok(metadata) if !metadata.is_file() => return Content::Unreadable("it is not a file".into()),
+        Ok(metadata) if !metadata.is_file() => return Content::Unreadable(oyez_core::say!("it is not a file")),
         Ok(metadata) if metadata.len() > MAX_BYTES => return Content::TooLarge(metadata.len()),
         Ok(_) => {}
     }
@@ -332,7 +332,9 @@ impl ReaderView {
         } else if let Some(clash) = &self.clash {
             Some(said("file-clash", format!("{clash}: {save} writes over it")))
         } else {
-            self.not_following.as_ref().map(|why| said("not-following", format!("not following changes: {why}")))
+            self.not_following.as_ref().map(|why| {
+                said("not-following", oyez_core::say!("Changes made to this file elsewhere do not show here: {why}."))
+            })
         };
         // A markdown file: the icon to its preview, or back to its text, as the task file's.
         let switch = self.previews().then(|| {
@@ -504,7 +506,7 @@ impl ReaderView {
                 (self.clash, self.trouble, self.closing) = (None, None, false);
             }
             Ok(false) => self.clash = Some("changed on disk".into()),
-            Err(e) => self.trouble = Some(format!("not saved: {e}")),
+            Err(e) => self.trouble = Some(oyez_core::say!("Not saved: {}.", oyez_core::words::disk(&e))),
         }
         cx.notify();
     }
@@ -614,7 +616,7 @@ impl ReaderView {
                 })
                 .map_err(|e| e.to_string())
             }
-            None => Err("its folder is not there".into()),
+            None => Err(oyez_core::say!("its folder is not there")),
         };
         let (watcher, not_following) = match watching {
             Ok(watcher) => (Some(watcher), None),
@@ -824,7 +826,7 @@ impl Render for ReaderView {
                 Some((format!("{name} is too large to read here ({})", megabytes(*bytes)), false, true))
             }
             Some(Content::Gone) => Some((format!("{name} is not there any more"), false, false)),
-            Some(Content::Unreadable(why)) => Some((format!("cannot read {name}: {why}"), true, true)),
+            Some(Content::Unreadable(why)) => Some((oyez_core::say!("{name} could not be read: {why}."), true, true)),
             Some(Content::Text(_) | Content::Image(..)) | None => None,
         };
         let picture = match (&self.content, &self.picture) {

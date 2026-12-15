@@ -308,7 +308,8 @@ fn a_move_says_what_of_its_hooks_could_not_be_read() {
         .output()
         .unwrap();
     let out = String::from_utf8(out.stdout).unwrap();
-    // As the app takes them: the board's hooks, each asked about; what could not be read, said.
+    // As the app takes them: the board's hooks, each asked about (what you trusted, unreadable, is
+    // nothing trusted, said nowhere); the defaults that could not be read, said.
     assert!(
         out.contains(
             "done's hooks run once the person confirms them in oyez, in order: push, cargo test; if one fails, \
@@ -316,8 +317,9 @@ fn a_move_says_what_of_its_hooks_could_not_be_read() {
         ),
         "{out}"
     );
-    assert!(out.contains("the app's default hooks are not read: "), "{out}");
-    assert!(out.contains("the hooks you trusted are not read: "), "{out}");
+    assert!(out.contains("Your default hooks did not run: oyez's hooks.yml cannot be read."), "{out}");
+    assert!(out.contains("  hooks.yml line 1: "), "where, after it: {out}");
+    assert!(!out.contains("trusted"), "{out}");
 }
 
 #[test]
@@ -1027,7 +1029,7 @@ fn check_fails_while_a_file_is_wrong_and_says_where_in_its_json_too() {
     fs::write(vault.0.join("repos.yml"), "acme/api:\n  setup:\n    - npm ci\n").unwrap();
     let (code, out, err) = vault.oyez(&["check"]);
     assert_eq!((code, err.as_str()), (1, ""), "a failure an agent's shell sees, said once");
-    assert_eq!(out, "repos.yml: line 1: `acme/api` is not a repo, like github.com/org/name\n");
+    assert_eq!(out, "repos.yml: line 1: `acme/api` is not a repo's address: write it like github.com/acme/api\n");
     let (code, json, _) = vault.oyez(&["--json", "check"]);
     assert_eq!(code, 1);
     assert!(json.starts_with(r#"[{"file":"repos.yml","problem":"line 1: "#), "{json}");

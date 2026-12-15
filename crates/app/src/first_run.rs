@@ -86,7 +86,7 @@ impl FirstRun {
     pub fn clone_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let remote = self.remote.read(cx).value().trim().to_string();
         if remote.is_empty() {
-            self.error = Some(("paste the git remote of your team's vault".into(), true));
+            self.error = Some((oyez_core::say!("paste the git remote of your team's vault").into(), true));
             window.focus(&self.remote.read(cx).focus_handle(cx), cx);
             cx.notify();
             return;
@@ -174,7 +174,7 @@ impl FirstRun {
     }
 
     /// The note beside a section's button: what is under way, or what went wrong.
-    fn note(&self, team: bool) -> Option<gpui::AnyElement> {
+    fn note(&self, team: bool, window: &Window, cx: &Context<Self>) -> Option<gpui::AnyElement> {
         let busy = match (self.busy, team) {
             (Some(Busy::Creating), false) => Some("making the vault\u{2026}"),
             (Some(Busy::Cloning), true) => Some("cloning\u{2026}"),
@@ -187,12 +187,15 @@ impl FirstRun {
         }
         let (why, said_for_team) = self.error.clone()?;
         (said_for_team == team).then(|| {
+            // Its words, and what git printed behind copy output.
+            let said = oyez_core::words::Trouble::read(&why);
+            let view = cx.entity_id();
             div()
                 .debug_selector(|| "first-run-error".into())
                 .min_w_0()
                 .text_size(px(text::META))
                 .text_color(colour::FAILED)
-                .child(why)
+                .child(crate::trouble::element(&said, "first-run-error-said".into(), view, Vec::new(), window, cx))
                 .into_any_element()
         })
     }
@@ -280,7 +283,7 @@ impl Render for FirstRun {
                                 form::text_button("create-vault", "Create empty")
                                     .on_click(cx.listener(|first_run, _, window, cx| first_run.create(window, cx))),
                             )
-                            .children(self.note(false)),
+                            .children(self.note(false, window, cx)),
                     )
                     .child(
                         div()
@@ -313,7 +316,7 @@ impl Render for FirstRun {
                         form::text_button("clone-vault", "Clone")
                             .on_click(cx.listener(|first_run, _, window, cx| first_run.clone_vault(window, cx))),
                     )
-                    .children(self.note(true)),
+                    .children(self.note(true, window, cx)),
             );
         div()
             .id("first-run")
@@ -358,7 +361,7 @@ fn remember(settings: Option<&Path>, home: bool, root: &Path) -> Option<String> 
 pub fn vault_path(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     let text = text.trim();
     let path = match text {
-        "" => return Err("say where the vault goes, like ~/oyez".into()),
+        "" => return Err(oyez_core::say!("say where the vault goes, like ~/oyez")),
         "~" => home.map(Path::to_path_buf),
         _ => match text.strip_prefix("~/") {
             Some(rest) => home.map(|home| home.join(rest)),
@@ -366,9 +369,9 @@ pub fn vault_path(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
         },
     };
     match path {
-        None => Err("there is no home folder for ~: write the full path".into()),
+        None => Err(oyez_core::say!("this Mac gives no home folder for ~: write the full path")),
         Some(path) if path.is_absolute() => Ok(path),
-        Some(_) => Err(format!("{text} is not a full path: write it like ~/oyez")),
+        Some(_) => Err(oyez_core::say!("{text} is not a full path: write it like ~/oyez")),
     }
 }
 

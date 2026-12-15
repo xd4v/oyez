@@ -21,6 +21,7 @@ use oyez_core::diff::{self, FileDiff, Kind, Line, Row};
 use oyez_core::looked::{self, Since};
 use oyez_core::settings::Boards;
 use oyez_core::task::TaskId;
+use oyez_core::words::Trouble;
 
 use crate::code_model::CodeModel;
 use crate::pane;
@@ -33,7 +34,7 @@ pub struct Loaded {
     pub base: Option<String>,
     pub files: Vec<Changed>,
     /// Why some or all could not be read.
-    pub trouble: Option<String>,
+    pub trouble: Option<oyez_core::words::Trouble>,
     /// What is said of a diff that cannot be shown but is no failure: what a task brought, its
     /// commits gone from git.
     pub note: Option<String>,
@@ -123,7 +124,7 @@ pub struct DiffPane {
     /// The rest are open, but for those viewed.
     opened: HashMap<String, bool>,
     /// What went wrong marking a file viewed, or sending a note.
-    trouble: Option<SharedString>,
+    trouble: Option<Trouble>,
     selection: Option<Selection>,
     composer: Option<Composer>,
     /// The space's agent a note goes to, by its tab's name; none in the space, none.
@@ -294,7 +295,9 @@ impl DiffPane {
         cx.spawn(async move |pane, cx| {
             let marked = marking.await;
             let _ = pane.update(cx, |pane, cx| {
-                pane.trouble = marked.err().map(|why| format!("not marked: {why}").into());
+                pane.trouble = marked
+                    .err()
+                    .map(|why| Trouble::new(oyez_core::say!("This file could not be marked as viewed.")).printed(why));
                 pane.read(cx);
             });
         })
@@ -337,7 +340,9 @@ impl DiffPane {
             return;
         }
         if self.agent.is_none() {
-            self.trouble = Some("no agent in this space to send it to".into());
+            let said =
+                oyez_core::say!("No agent works in this space to take it: start one in a pane, then send it again.");
+            self.trouble = Some(Trouble::new(said));
             cx.notify();
             return;
         }
@@ -513,7 +518,7 @@ impl Focusable for DiffPane {
 }
 
 impl Render for DiffPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = (!self.in_strip)
             .then(|| pane::header().child(pane::name(self.face().label)).children(self.header_right_element()));
         let files: Vec<Shown> = self
@@ -541,7 +546,7 @@ impl Render for DiffPane {
         let body = match &self.loaded {
             None => said("diff-reading", "reading the branch\u{2026}".into(), false),
             Some(loaded) if loaded.files.is_empty() => match (&loaded.trouble, &loaded.note) {
-                (Some(trouble), _) => said("diff-empty", trouble.clone(), true),
+                (Some(trouble), _) => needs_you("diff-empty", trouble, window, cx),
                 (None, Some(note)) => said("diff-gone", note.clone(), false),
                 (None, None) => said("diff-empty", "nothing changed on the branch".into(), false),
             },
@@ -583,7 +588,7 @@ impl Render for DiffPane {
             .text_color(colour::TEXT)
             .children(header)
             .children(checks)
-            .children(self.trouble.clone().map(|why| said("diff-trouble", why.to_string(), true)))
+            .children(self.trouble.as_ref().map(|trouble| needs_you("diff-trouble", trouble, window, cx)))
             // Beside files that show: another repo's commits gone.
             .children(
                 self.loaded
@@ -622,6 +627,20 @@ fn checks_line(checks: &oyez_core::checks::Checks) -> AnyElement {
 }
 
 /// What the pane says in place of its files: reading, nothing changed, or why it cannot read.
+/// What needs you, in the pane: its words in coral, and what a tool printed behind copy output.
+fn needs_you(selector: &'static str, trouble: &Trouble, window: &Window, cx: &Context<DiffPane>) -> AnyElement {
+    let (pad_y, pad_x) = layout::DIFF_FOOTER_PAD;
+    let view = cx.entity_id();
+    let said = crate::trouble::element(trouble, format!("{selector}-said"), view, Vec::new(), window, cx);
+    div()
+        .debug_selector(move || selector.into())
+        .py(px(pad_y))
+        .px(px(pad_x))
+        .text_color(colour::FAILED)
+        .child(said)
+        .into_any_element()
+}
+
 fn said(selector: &'static str, words: String, failed: bool) -> AnyElement {
     let (pad_y, pad_x) = layout::DIFF_FOOTER_PAD;
     div()

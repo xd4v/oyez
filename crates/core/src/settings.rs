@@ -136,7 +136,17 @@ impl Settings {
 
 /// A vault's name until you rename it: its folder's.
 pub fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned())
+    crate::words::named(path)
+}
+
+/// Sets a settings file oyez cannot read aside, beside it as `<name>.unreadable.json` (one set
+/// aside before goes), so oyez starts from its defaults and writes a fresh one: nothing of it is
+/// lost, and you can read it back. Where it went.
+pub fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let aside = path.with_file_name(format!("{stem}.unreadable.json"));
+    std::fs::rename(path, &aside)?;
+    Ok(aside)
 }
 
 /// This machine's settings, at `path`; the defaults when there is no file yet.
@@ -148,7 +158,7 @@ pub fn load(path: &Path) -> Result<Settings, StateFileError> {
     };
     let json = Json::parse(&text).map_err(StateFileError::Json)?;
     let schema =
-        json.get("schema").and_then(Json::as_i64).ok_or_else(|| StateFileError::Invalid("no schema version".into()))?;
+        json.get("schema").and_then(Json::as_i64).ok_or_else(|| StateFileError::Invalid(say!("no schema version")))?;
     if schema > SCHEMA {
         return Err(StateFileError::Newer(schema));
     }
@@ -389,12 +399,25 @@ pub fn vault_root(flag: Option<&str>) -> Result<PathBuf, String> {
         .and_then(|home| load(&file(home)).ok())
         .and_then(|settings| settings.current().map(PathBuf::from));
     locate_vault(flag.or(env.as_deref()), remembered.as_deref(), home.as_deref())
-        .ok_or_else(|| "cannot find your home folder: pass --vault <path>".to_string())
+        .ok_or_else(|| say!("This Mac gives no home folder: name the vault, --vault <path>."))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_oyez_cannot_read_are_set_aside_beside_and_it_starts_from_defaults() {
+        let dir = std::env::temp_dir().join(format!("oyez-settings-aside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{ garbled").unwrap();
+        let aside = set_aside(&file).unwrap();
+        assert_eq!(aside, dir.join("settings.unreadable.json"));
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ garbled", "kept, to read back");
+        assert!(matches!(load(&file), Ok(settings) if settings == Settings::default()), "defaults, written fresh");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn this_mac_s_settings_are_in_oyez_s_folder() {

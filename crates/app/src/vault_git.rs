@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Entity, SharedString, Subscription, Task};
+use gpui::{Context, Entity, Subscription, Task};
 use oyez_core::autocommit;
 use oyez_core::sync::{self, Phase, Said};
 use oyez_terminal::wakeup::Wakeup;
@@ -31,7 +31,7 @@ pub struct Committer {
     busy: bool,
     again: bool,
     sync_again: bool,
-    trouble: Option<SharedString>,
+    trouble: Option<oyez_core::words::Trouble>,
     /// What the last sync left to say, and what the running one is doing once it takes long.
     synced: Option<Said>,
     phase: Option<Arc<Mutex<Option<Phase>>>>,
@@ -101,7 +101,7 @@ impl Committer {
     }
 
     /// Why the last try did not commit, for the status bar.
-    pub fn trouble(&self) -> Option<SharedString> {
+    pub fn trouble(&self) -> Option<oyez_core::words::Trouble> {
         self.trouble.clone()
     }
 
@@ -250,7 +250,7 @@ impl Committer {
                 self.trouble = None;
                 self.agents.update(cx, |agents, _| agents.committed(&paths));
             }
-            Err(why) => self.trouble = Some(format!("vault changes not committed: {why}").into()),
+            Err(why) => self.trouble = autocommit::not_committed(&why),
         }
         // No sync this time: what the last one said stands.
         let Some(synced) = synced else { return self.next(cx) };
@@ -542,11 +542,24 @@ mod tests {
     }
 
     #[gpui::test]
-    fn what_cannot_be_committed_is_said(cx: &mut TestAppContext) {
-        let (vault, model, committer) = committed_vault(cx, false);
+    fn what_cannot_be_committed_is_said_with_what_git_printed(cx: &mut TestAppContext) {
+        let (vault, model, committer) = committed_vault(cx, true);
+        let hook = vault.0.join(".git/hooks/pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho no commits today >&2\nexit 1\n").unwrap();
+        std::process::Command::new("chmod").arg("755").arg(&hook).run();
         write_heard(cx, &model, &vault, "boards/b/old.md", "---\nstatus: doing\n---\n# Old\n");
         pass(cx, SETTLE.as_secs() + 3);
         let said = committer.read_with(cx, |committer, _| committer.trouble()).expect("said");
-        assert!(said.contains("not a git repository"), "{said}");
+        assert_eq!(said.words, "The vault's changes are not committed. oyez tries again with the next change.");
+        assert!(said.output.is_some_and(|printed| printed.contains("no commits today")), "behind copy output");
+    }
+
+    #[gpui::test]
+    fn a_vault_with_no_git_says_nothing(cx: &mut TestAppContext) {
+        let (vault, model, committer) = committed_vault(cx, false);
+        write_heard(cx, &model, &vault, "boards/b/old.md", "---\nstatus: doing\n---\n# Old\n");
+        pass(cx, SETTLE.as_secs() + 3);
+        assert_eq!(committer.read_with(cx, |committer, _| committer.trouble()), None, "its owner's choice");
+        assert!(!vault.0.join(".git").exists());
     }
 }

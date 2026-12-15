@@ -301,6 +301,9 @@ silent (Volume, §8 here): no capitals, no wordmark, no slogans.
   only when something is off; a run of hooks shows in its task's pane, and nowhere else.
 - **A failure says what, then why**, in coral, never only in a log:
   `Not moved to done: cargo test failed  back in review · nothing else ran`.
+- **An error only when you have something to do** (§16 "Messages"): what oyez can fix, it
+  fixes; what needs you says what happened, in your words, then what to do:
+  `The skills folder in this task is not a copy of acme/skills, so oyez left it alone. Move it away, then try again.`
 - **Numbers say what was done:** `freed 47 GB from 9 merged tasks' copies`,
   `pulled 2 changes · 1 task assigned to you`.
 - **No "please", no "successfully", no "oops".** An empty place says what it is and the one thing

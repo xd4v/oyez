@@ -10,6 +10,7 @@ use crate::json::Json;
 use crate::machine::Machine;
 use crate::state::StateFileError;
 use crate::task::TaskId;
+use crate::words::{self, Trouble};
 
 /// The version of the clones file this oyez writes, and the newest it reads.
 pub const SCHEMA: i64 = 1;
@@ -80,11 +81,11 @@ fn ssh_alias(host: &str) -> Option<String> {
     (out.status.success() && !real.eq_ignore_ascii_case(host)).then_some(real)
 }
 
-/// The repo a clone is of, by its `origin`, an SSH alias read as the host it stands for.
-pub fn origin_of(folder: &Path) -> Result<String, String> {
-    let origin = git::run(folder, &["remote", "get-url", "origin"])
-        .map_err(|e| format!("{} is not a clone with an origin: {e}", folder.display()))?;
-    Ok(normalize_with(&origin, ssh_alias).unwrap_or(origin))
+/// The repo a clone is of, by its `origin`, an SSH alias read as the host it stands for; `None`
+/// for a folder with no origin, or no git.
+pub fn origin_of(folder: &Path) -> Option<String> {
+    let origin = git::run(folder, &["remote", "get-url", "origin"]).ok()?;
+    Some(normalize_with(&origin, ssh_alias).unwrap_or(origin))
 }
 
 /// Where each repo's clone is on this machine, by normalized URL.
@@ -229,16 +230,16 @@ pub fn plan(work: &Path, board: &str, task: &TaskId, repos: &[&str], clones: &Cl
     Plan { dir, branch: task.branch(), worktrees, missing, invalid, open_in }
 }
 
-/// What making a task's folder did: the worktrees added, and what went wrong (each said).
+/// What making a task's folder did: the worktrees added, and what stands in the way (each said).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prepared {
     pub added: Vec<PathBuf>,
-    pub errors: Vec<String>,
+    pub troubles: Vec<Trouble>,
 }
 
-/// Makes a task's folder and its worktrees as `plan` says, only adding: a worktree already there
-/// on the task's branch is kept, anything else in its place is said and left alone. Git runs here:
-/// off the UI thread.
+/// Makes a task's folder and its worktrees as `plan` says, only adding: a copy already there is
+/// kept on whatever branch it is (yours or your agent's choice), an empty folder in its place
+/// becomes it, anything else there is said and left alone. Git runs here: off the UI thread.
 pub fn prepare(work: &Path, plan: &Plan) -> Prepared {
     let mut prepared = Prepared::default();
     let made = std::fs::create_dir_all(&plan.dir).and_then(|()| {
@@ -249,54 +250,90 @@ pub fn prepare(work: &Path, plan: &Plan) -> Prepared {
         }
     });
     if let Err(e) = made {
-        prepared.errors.push(format!("cannot make the task folder {}: {e}", plan.dir.display()));
+        prepared.troubles.push(Trouble::new(say!("This task's folder could not be made: {}.", words::disk(&e))));
         return prepared;
     }
     for worktree in &plan.worktrees {
         match ensure_worktree(worktree, &plan.branch) {
             Ok(true) => prepared.added.push(worktree.path.clone()),
             Ok(false) => {}
-            Err(why) => prepared.errors.push(format!("{}: {why}", worktree.repo)),
+            Err(trouble) => prepared.troubles.push(trouble),
         }
     }
     prepared
 }
 
 /// The worktree of `worktree.clone` at `worktree.path` on `branch`: added (`true`), or already
-/// there (`false`). Only adds: the clone's own checkout is never touched.
-fn ensure_worktree(worktree: &Planned, branch: &str) -> Result<bool, String> {
+/// there (`false`), on whatever branch it is now. A copy whose clone moved is told where it is.
+/// Only adds: the clone's own checkout is never touched.
+fn ensure_worktree(worktree: &Planned, branch: &str) -> Result<bool, Trouble> {
     let (clone, path) = (&worktree.clone, &worktree.path);
-    let common = |dir: &Path| {
-        git::run(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
-            .map(|common| std::fs::canonicalize(common).unwrap_or_default())
-    };
-    let clone_common = common(clone).map_err(|e| format!("{} is not a git clone: {e}", clone.display()))?;
+    let repo = words::repo(&worktree.repo);
+    let not_made =
+        |printed: String| Trouble::new(say!("This task's copy of {repo} could not be made.")).printed(printed);
+    let clone_common = common_dir(clone).map_err(not_made)?;
     if path.exists() {
-        let ours = common(path).ok() == Some(clone_common)
-            && git::run(path, &["rev-parse", "--show-toplevel"])
-                .ok()
-                .map(PathBuf::from)
-                .and_then(|top| top.canonicalize().ok())
-                == path.canonicalize().ok()
-            && git::run(path, &["rev-parse", "--abbrev-ref", "HEAD"]).ok().as_deref() == Some(branch);
-        return if ours {
-            Ok(false)
-        } else {
-            Err(format!("{} is there but is not this repo on {branch}: left as it is", path.display()))
+        let ours = || common_dir(path).ok() == Some(clone_common.clone()) && top_of(path) == path.canonicalize().ok();
+        // Its clone moved since (Finder, `mv`): git told where each is, it is the copy it was.
+        let repaired = || {
+            path.join(".git").is_file()
+                && git::run(clone, &["worktree", "repair", &path.to_string_lossy()]).is_ok()
+                && ours()
         };
+        if ours() || repaired() {
+            return Ok(false);
+        }
+        let empty = std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none());
+        if !empty {
+            let name = words::named(path);
+            return Err(Trouble::new(say!(
+                "The {name} folder in this task is not a copy of {repo}, so oyez left it alone. Move it away, then try again."
+            ))
+            .at(path));
+        }
     }
     let target = path.to_string_lossy().into_owned();
     // A copy whose folder went to the Trash with its task is forgotten first: git still counts
     // its branch as checked out there, and would refuse it.
-    git::run(clone, &["worktree", "prune"])?;
+    git::run(clone, &["worktree", "prune"]).map_err(not_made)?;
+    if let Some(elsewhere) = checked_out_at(clone, branch) {
+        let name = words::named(&elsewhere);
+        return Err(Trouble::new(say!(
+            "This task has no copy of {repo}: its branch, {branch}, is checked out in the {name} folder. \
+             Switch that folder to another branch, then try again."
+        ))
+        .at(elsewhere));
+    }
     let branch_exists = git::run(clone, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok();
     if branch_exists {
-        git::run(clone, &["worktree", "add", "--quiet", &target, branch])?;
+        git::run(clone, &["worktree", "add", "--quiet", &target, branch]).map_err(not_made)?;
     } else {
         let base = default_base(clone);
-        git::run(clone, &["worktree", "add", "--quiet", "-b", branch, &target, &base])?;
+        git::run(clone, &["worktree", "add", "--quiet", "-b", branch, &target, &base]).map_err(not_made)?;
     }
     Ok(true)
+}
+
+/// The git folder a checkout shares with its clone, wherever it is.
+fn common_dir(dir: &Path) -> Result<PathBuf, String> {
+    git::run(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .map(|common| std::fs::canonicalize(common).unwrap_or_default())
+}
+
+/// The top of the checkout `dir` is in, by its real path.
+fn top_of(dir: &Path) -> Option<PathBuf> {
+    git::run(dir, &["rev-parse", "--show-toplevel"]).ok().map(PathBuf::from).and_then(|top| top.canonicalize().ok())
+}
+
+/// Where `branch` is checked out among `clone`'s checkouts, its own included: git takes a branch
+/// in one place only.
+fn checked_out_at(clone: &Path, branch: &str) -> Option<PathBuf> {
+    let listed = git::run(clone, &["worktree", "list", "--porcelain"]).ok()?;
+    let wanted = format!("branch refs/heads/{branch}");
+    listed
+        .split("\n\n")
+        .find(|entry| entry.lines().any(|line| line == wanted))
+        .and_then(|entry| entry.lines().find_map(|line| line.strip_prefix("worktree ")).map(PathBuf::from))
 }
 
 /// Where a new task branch starts: the clone's default branch as it is locally (its local branch
@@ -317,22 +354,35 @@ fn default_base(clone: &Path) -> String {
 /// name returned (`github.com/org/api`). A folder with no remote, or one whose origin is no
 /// address (a path on disk), is said.
 pub fn link_folder(clones_path: &Path, folder: &Path) -> Result<String, String> {
-    let origin = git::run(folder, &["remote", "get-url", "origin"])
-        .map_err(|_| format!("{} has no remote: a task names a repo by its address", folder.display()))?;
-    let repo = normalize_with(&origin, ssh_alias)
-        .ok_or_else(|| format!("{}'s origin, {origin}, is not an address a task can name", folder.display()))?;
+    let name = words::named(folder);
+    let origin = git::run(folder, &["remote", "get-url", "origin"]).map_err(|_| {
+        say!("The {name} folder has no remote, so it has no address a task can name. Choose a clone of a repo online.")
+    })?;
+    let repo = normalize_with(&origin, ssh_alias).ok_or_else(|| {
+        say!("The {name} folder's remote is {origin}, which is no address a task can name. Choose a clone of a repo online.")
+    })?;
     link(clones_path, &repo, folder)?;
     Ok(repo)
 }
 
+/// Remembers `folder` as this Mac's clone of `repo`, once its `origin` says it is that repo.
 pub fn link(clones_path: &Path, repo: &str, folder: &Path) -> Result<(), String> {
-    let is = origin_of(folder)?;
-    if is != repo {
-        return Err(format!("{} is {is}, not {repo}", folder.display()));
+    let (name, short) = (words::named(folder), words::repo(repo));
+    match origin_of(folder) {
+        Some(is) if is == repo => {}
+        Some(is) => {
+            let is = words::repo(&is);
+            return Err(say!("The {name} folder is a clone of {is}, not {short}. Choose a clone of {short}."));
+        }
+        None => return Err(say!("The {name} folder is not a clone of {short}. Choose a clone of {short}.")),
     }
-    let mut clones = load_clones(clones_path).map_err(|e| e.to_string())?;
+    // A list this Mac could not read is started again: what it held is found again in your home.
+    let mut clones = load_clones(clones_path).unwrap_or_default();
     clones.insert(repo.to_string(), folder.to_path_buf());
-    save_clones(clones_path, &clones).map_err(|e| e.to_string())
+    save_clones(clones_path, &clones).map_err(|e| {
+        let said = Trouble::new(say!("{short} could not be linked: this Mac's list of clones could not be saved."));
+        said.printed(e.to_string()).to_string()
+    })
 }
 
 /// Clones `repo` (as written in `repos:`, or its normalized name) into `parent`, named after it,
@@ -344,15 +394,24 @@ pub fn clone_into(repo: &str, parent: &Path) -> Result<PathBuf, String> {
     };
     let name = name.strip_suffix(".git").unwrap_or(&name).to_string();
     if name.is_empty() {
-        return Err(format!("`{repo}` names no repo to clone"));
+        return Err(say!("`{repo}` is not a repo's address, so there is nothing to clone."));
     }
     let dest = parent.join(&name);
     if dest.exists() {
-        return Err(format!("{} is already there: link it instead", dest.display()));
+        // Cloned there before: that clone is the one.
+        let wanted = normalize(repo).unwrap_or_else(|| repo.to_string());
+        if origin_of(&dest).is_some_and(|is| is == wanted) {
+            return Ok(dest);
+        }
+        return Err(say!(
+            "There is already a folder named {name} there, and it is not this repo. Choose another place."
+        ));
     }
     let target = dest.to_string_lossy().into_owned();
     // `--`: whatever `repos:` says (agents write task files) is a URL, never an option.
-    git::run_waiting(parent, &["clone", "--quiet", "--", &clone_url(repo), &target], CLONE_TIMEOUT)?;
+    git::run_waiting(parent, &["clone", "--quiet", "--", &clone_url(repo), &target], CLONE_TIMEOUT).map_err(
+        |printed| Trouble::new(say!("{} could not be cloned.", words::repo(repo))).printed(printed).to_string(),
+    )?;
     Ok(dest)
 }
 
@@ -379,14 +438,19 @@ pub fn work_root(vault: &Path, override_root: Option<&str>, home: Option<&Path>)
 
 /// Refuses a work folder inside a git repository other than the vault's: worktrees must never land
 /// inside a code repo (on a case-insensitive disk `~/oyez` is also `~/oyez`).
-pub fn check_work_root(work: &Path, vault: &Path) -> Result<(), String> {
+pub fn check_work_root(work: &Path, vault: &Path) -> Result<(), Trouble> {
     let Some(existing) = work.ancestors().find(|ancestor| ancestor.is_dir()) else { return Ok(()) };
     let Ok(top) = git::run(existing, &["rev-parse", "--show-toplevel"]) else { return Ok(()) };
     let top = PathBuf::from(top).canonicalize().unwrap_or_default();
     if vault.canonicalize().ok().as_ref() == Some(&top) {
         return Ok(());
     }
-    Err(format!("task folders would land inside the git repository {}: set OYEZ_WORK to somewhere else", top.display()))
+    Err(Trouble::new(say!(
+        "Task folders would go inside the {} repository, where its git would see them. \
+         Set OYEZ_WORK to a folder outside it, then open oyez again.",
+        words::named(&top)
+    ))
+    .at(top))
 }
 
 /// The clones this machine knows, from `path`; none when there is no file yet.
@@ -398,7 +462,7 @@ pub fn load_clones(path: &Path) -> Result<Clones, StateFileError> {
     };
     let json = Json::parse(&text).map_err(StateFileError::Json)?;
     let schema =
-        json.get("schema").and_then(Json::as_i64).ok_or_else(|| StateFileError::Invalid("no schema version".into()))?;
+        json.get("schema").and_then(Json::as_i64).ok_or_else(|| StateFileError::Invalid(say!("no schema version")))?;
     if schema > SCHEMA {
         return Err(StateFileError::Newer(schema));
     }
@@ -416,13 +480,13 @@ pub fn save_clones(path: &Path, clones: &Clones) -> Result<(), StateFileError> {
     crate::fs::write_atomic(path, format!("{json}\n").as_bytes()).map_err(StateFileError::Io)
 }
 
-/// How a task's folder stands: repos to link or clone, and what went wrong making it.
+/// How a task's folder stands: repos to link or clone, and what stands in the way of making it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Folder {
     pub missing: Vec<String>,
     /// Repos being cloned, said meanwhile.
     pub cloning: Vec<String>,
-    pub errors: Vec<String>,
+    pub troubles: Vec<Trouble>,
     /// The copies made this time, not there before: what a new task's first pane sets up.
     pub added: Vec<PathBuf>,
 }
@@ -434,41 +498,42 @@ pub fn make(root: &Path, machine: &Machine, board: &str, task: &TaskId, repos: &
     // Its copies being taken away (a done task's, landed): made again once they have gone.
     crate::lighten::wait_for(&machine.work, task);
     let mut folder = Folder::default();
-    let unreadable = |e: StateFileError| format!("the clones this Mac knows are unreadable: {e}");
-    let mut clones = load_clones(&machine.clones).unwrap_or_else(|e| {
-        folder.errors.push(unreadable(e));
-        Clones::new()
-    });
+    // A list this Mac cannot read is as none: its clones are found again in your home, and what
+    // is not is a repo to link, as any.
+    let mut clones = load_clones(&machine.clones).unwrap_or_default();
+    // A clone gone from where it was (deleted, moved): a repo to find again, not a copy to fail.
+    clones.retain(|_, clone| clone.join(".git").exists() || clone.join("HEAD").is_file());
     let repos: Vec<&str> = repos.iter().map(String::as_str).collect();
     let mut plan = plan(&machine.work, board, task, &repos, &clones);
     // A repo not linked is looked for in the home folder before you are asked where it is.
     if !plan.missing.is_empty()
-        && folder.errors.is_empty()
         && let Some(home) = &machine.found_in
     {
-        match known_clones(&machine.clones, Some(home)) {
-            Ok(known) => clones = known,
-            Err(e) => folder.errors.push(unreadable(e)),
+        let known = known_clones(&machine.clones, Some(home)).unwrap_or_else(|_| found_clones(home));
+        for (repo, clone) in known {
+            clones.entry(repo).or_insert(clone);
         }
         plan = self::plan(&machine.work, board, task, &repos, &clones);
     }
     folder.missing = plan.missing.clone();
-    folder.errors.extend(plan.invalid.iter().map(|repo| format!("`{repo}` in repos: names no repo")));
+    folder.troubles.extend(plan.invalid.iter().map(|repo| {
+        Trouble::new(say!("`{repo}` in this task's repos is not a repo's address: write it like github.com/acme/api."))
+    }));
     let fallback = match check_work_root(&machine.work, root) {
         Ok(()) => {
             // Its file moved to this board some way oyez did not see: its folder follows now.
             if let Some(from) = left_on(&machine.work, board, task)
                 && let Err(why) = move_task(&machine.work, &from, board, task)
             {
-                folder.errors.push(format!("its folder stayed on {from}: {why}"));
+                folder.troubles.push(Trouble::read(&why));
             }
             let prepared = prepare(&machine.work, &plan);
             folder.added = prepared.added;
-            folder.errors.extend(prepared.errors);
+            folder.troubles.extend(prepared.troubles);
             plan.open_in.clone()
         }
-        Err(why) => {
-            folder.errors.push(why);
+        Err(trouble) => {
+            folder.troubles.push(trouble);
             std::env::home_dir().unwrap_or_else(|| "/".into())
         }
     };
@@ -477,18 +542,40 @@ pub fn make(root: &Path, machine: &Machine, board: &str, task: &TaskId, repos: &
 
 /// Moves board `from`'s task folders under `work` to `to`'s, a board renamed: git told where each
 /// copy went (`git worktree repair`), so it is still a copy and its branch still checked out
-/// there. None there: nothing to do. Git: off the UI thread.
+/// there. None there: nothing to do. A folder of the new name there already (an older board's)
+/// takes them one by one; one of a name it holds stays where it was, said. Git: off the UI thread.
 pub fn move_board(work: &Path, from: &str, to: &str) -> Result<(), String> {
     let (old, new) = (work.join(from), work.join(to));
     if !old.exists() {
         return Ok(());
     }
-    if new.exists() {
-        return Err(format!("{} is already there", new.display()));
+    let unmoved = |e: std::io::Error| say!("The tasks' folders could not follow board {to}: {}.", words::disk(&e));
+    if !new.exists() {
+        std::fs::rename(&old, &new).map_err(unmoved)?;
+        let tasks = std::fs::read_dir(&new).into_iter().flatten().flatten().map(|task| task.path());
+        return tasks.filter_map(|task| repair(&task).err()).next().map_or(Ok(()), Err);
     }
-    std::fs::rename(&old, &new).map_err(|e| format!("{} could not move: {e}", old.display()))?;
-    let tasks = std::fs::read_dir(&new).into_iter().flatten().flatten().map(|task| task.path());
-    tasks.filter_map(|task| repair(&task).err()).next().map_or(Ok(()), Err)
+    let mut stayed = Vec::new();
+    for task in std::fs::read_dir(&old).map_err(unmoved)?.flatten() {
+        let into = new.join(task.file_name());
+        if into.symlink_metadata().is_ok() {
+            stayed.push(task.file_name().to_string_lossy().into_owned());
+            continue;
+        }
+        std::fs::rename(task.path(), &into).map_err(unmoved)?;
+        repair(&into)?;
+    }
+    match stayed.first() {
+        None => {
+            // Empty now: gone, as its board's name is.
+            let _ = std::fs::remove_dir(&old);
+            Ok(())
+        }
+        Some(task) => Err(say!(
+            "The folder of {task} stayed under {from}: board {to} has one of its name already. \
+             Move one of them away, then open the task."
+        )),
+    }
 }
 
 /// Tells git where each copy in a task's folder is now: a copy is a folder whose `.git` is a
@@ -496,8 +583,10 @@ pub fn move_board(work: &Path, from: &str, to: &str) -> Result<(), String> {
 fn repair(task: &Path) -> Result<(), String> {
     let mut trouble = None;
     for copy in copies(task) {
-        if let Err(e) = crate::git::run(&copy, &["worktree", "repair"]) {
-            trouble.get_or_insert(format!("git lost track of {}: {e}", copy.display()));
+        if let Err(printed) = crate::git::run(&copy, &["worktree", "repair"]) {
+            let name = words::named(&copy);
+            let said = Trouble::new(say!("This task's {name} copy moved, and git could not follow it there."));
+            trouble.get_or_insert(said.printed(printed).to_string());
         }
     }
     trouble.map_or(Ok(()), Err)
@@ -549,19 +638,22 @@ pub fn move_task(work: &Path, from: &str, to: &str, task: &TaskId) -> Result<boo
     if is_link(&old) || !old.is_dir() {
         return Ok(false);
     }
+    let unmoved = |e: std::io::Error| say!("This task's folder could not follow it to {to}: {}.", words::disk(&e));
     // A link an earlier move left there (to where this one comes from) is no folder in its way.
     if is_link(&new) {
-        std::fs::remove_file(&new).map_err(|e| format!("{} could not be taken away: {e}", new.display()))?;
+        std::fs::remove_file(&new).map_err(unmoved)?;
     }
     if new.symlink_metadata().is_ok() {
-        return Err(format!("{} is already there", new.display()));
+        return Err(say!(
+            "This task's folder stayed on {from}: board {to} has a folder of its name already. \
+             Move one of them away, then open the task."
+        ));
     }
-    let board = work.join(to);
-    std::fs::create_dir_all(&board).map_err(|e| format!("{} could not be made: {e}", board.display()))?;
-    std::fs::rename(&old, &new).map_err(|e| format!("{} could not move: {e}", old.display()))?;
+    std::fs::create_dir_all(work.join(to)).map_err(unmoved)?;
+    std::fs::rename(&old, &new).map_err(unmoved)?;
     let left = std::os::unix::fs::symlink(Path::new("..").join(to).join(task.name()), &old)
         .err()
-        .map(|e| format!("what runs in {} lost its folder: {e}", old.display()));
+        .map(|_| say!("This task's folder moved to {to}, and what runs in it may not find it there: start it again."));
     repair(&new).and(left.map_or(Ok(()), Err)).map(|()| true)
 }
 

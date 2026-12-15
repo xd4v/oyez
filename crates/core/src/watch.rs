@@ -119,7 +119,8 @@ impl Watcher {
         // Events name real paths; watching the real one keeps them under it.
         let root = root.canonicalize()?;
         if !root.is_dir() {
-            return Err(io::Error::new(io::ErrorKind::NotADirectory, format!("{} is not a folder", root.display())));
+            let name = crate::words::named(&root);
+            return Err(io::Error::new(io::ErrorKind::NotADirectory, say!("{name} is not a folder")));
         }
         let _changing = changing();
         // SAFETY: a plain query of the system's clock of events.
@@ -141,7 +142,8 @@ impl Watcher {
         // is told once).
         let Some(stream) = Stream::start(&roots, since) else {
             hub().watchers.remove(&id);
-            return Err(io::Error::other(format!("cannot watch {}", root.display())));
+            let name = crate::words::named(&root);
+            return Err(io::Error::other(say!("macOS would not follow changes in {name}")));
         };
         let old = {
             let mut hub = hub();

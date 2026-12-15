@@ -153,7 +153,7 @@ pub fn ended_line(ink: &Ink, ended: &Ended) -> (String, bool) {
         Ok(Some(0)) => None,
         Ok(Some(code)) => Some(format!("exit {code} \u{b7} {took}")),
         Ok(None) => Some(format!("stopped by a signal \u{b7} {took}")),
-        Err(why) => Some(format!("could not start: {why}")),
+        Err(why) => Some(say!("could not start: {why}")),
     };
     match failure {
         None => (format!("{bar} {secondary}\u{2713} {took}{reset}\n"), true),
@@ -276,14 +276,19 @@ pub fn of_task(
     reference: &str,
     home: Option<&std::path::Path>,
 ) -> Result<(Vec<Copy>, Vec<String>), String> {
-    let vault = crate::vault::Vault::load(root).map_err(|e| format!("cannot read the vault: {e}"))?;
-    let (board, task) = vault.resolve(reference).map_err(|e| format!("{reference}: {e}"))?;
+    let vault = crate::vault::Vault::load(root).map_err(|e| say!("The vault could not be read: {e}."))?;
+    let (board, task) = vault.resolve(reference).map_err(|e| say!("{reference}: {e}"))?;
     let (plan, folder, _) = crate::task_folder::make(root, machine, board.name(), &task.id, &task.repos);
     let repos = crate::repos_file::load(root)?;
-    let mut trouble = folder.errors;
-    trouble.extend(folder.missing.iter().map(|repo| format!("{repo} has no checkout on this Mac: not set up")));
+    let mut trouble: Vec<String> = folder.troubles.iter().map(ToString::to_string).collect();
+    trouble.extend(folder.missing.iter().map(|repo| {
+        say!(
+            "{} is not on this Mac, so it has no copy to set up: link or clone it in the task's space.",
+            crate::words::repo(repo)
+        )
+    }));
     let file = crate::repos_file::FILE;
-    trouble.extend(repos.bad.iter().map(|(line, why)| format!("{file} line {line}: {why}")));
+    trouble.extend(repos.bad.iter().map(|(line, why)| say!("{file} line {line}: {why}")));
     // A copy that could not be made has nothing to set up: said above.
     let copies = copies(&plan, &repos, home).into_iter().filter(|copy| copy.dir.is_dir()).collect();
     Ok((copies, trouble))

@@ -132,7 +132,7 @@ fn a_hook_whose_place_is_gone_says_it_could_not_start() {
     let missing = vec![Place { dir: "/nowhere/at/all".into(), repo: Some("api".into()) }];
     let ran = run_all(steps(&hooks(&["true", "true"]), &missing), &runner(Duration::from_secs(10)), |_| {});
     assert!(
-        matches!(&ran[0].outcome, Outcome::NotStarted(why) if why.contains("/nowhere/at/all")),
+        matches!(&ran[0].outcome, Outcome::NotStarted(why) if why == "the all folder it runs in is not there"),
         "{:?}",
         ran[0].outcome
     );
@@ -170,7 +170,7 @@ fn a_column_s_hooks_are_prepared_in_the_task_s_folder_then_run_one_by_one() {
     fs::create_dir_all(&vault).unwrap();
     let config = "columns: [todo, doing, done]\nhooks:\n  on_status:\n    doing: [\"pwd > $OYEZ_VAULT/ran-in; echo $TASK_ID $BOARD >> $OYEZ_VAULT/ran-in\"]\n    done:\n      - name: tests\n        cmd: touch $OYEZ_VAULT/first\n      - touch $OYEZ_VAULT/second\n      - exit 4\n";
     let doing = prepare(&vault, &machine(&dir), &run("doing", config));
-    assert_eq!((doing.hooks.len(), doing.trouble.as_deref()), (1, None));
+    assert_eq!((doing.hooks.len(), &doing.trouble), (1, &None));
     let ran = doing.run_hook(0);
     assert!(ran.iter().all(|ran| ran.outcome == Outcome::Ok), "{ran:?}");
     let written = fs::read_to_string(vault.join("ran-in")).unwrap();
@@ -191,7 +191,7 @@ fn a_column_s_hooks_are_prepared_in_the_task_s_folder_then_run_one_by_one() {
     // Unreadable defaults: said, and the board's own still run.
     fs::write(dir.0.join("hooks.yml"), "hooks: [").unwrap();
     let said = prepare(&vault, &machine(&dir), &run("doing", config));
-    assert!(said.trouble.is_some_and(|why| why.contains("default hooks")) && said.hooks.len() == 1);
+    assert!(said.trouble.is_some_and(|why| why.words.contains("default hooks")) && said.hooks.len() == 1);
 }
 
 #[test]
@@ -275,4 +275,14 @@ fn a_hook_with_no_shell_to_run_in_never_passes() {
         matches!(ran.as_slice(), [only] if matches!(only.outcome, Outcome::NotStarted(_))),
         "it could not start, never ok: {ran:?}"
     );
+}
+
+#[test]
+fn hooks_trusted_in_a_file_garbled_are_asked_about_again_and_trusting_starts_it_fresh() {
+    let dir = TempDir::new();
+    let file = oyez_core::state::prepare(&dir.0, std::path::Path::new("hooks-trusted.json")).unwrap();
+    std::fs::write(&file, "{ not json").unwrap();
+    let hook = oyez_core::hook_trust::Trusted { board: "b".into(), column: "done".into(), cmd: "cargo test".into() };
+    oyez_core::hook_trust::trust(&dir.0, &hook).expect("trusted, the garbled file started fresh");
+    assert!(oyez_core::hook_trust::load(&dir.0).unwrap().trusts("b", "done", "cargo test"));
 }

@@ -218,29 +218,30 @@ pub fn keep(dir: &std::path::Path, kept: &Kept) -> std::io::Result<()> {
 }
 
 /// Every run the vault at `vault` kept, by task, each read once: taken, it is no longer kept
-/// (kept again if it is still there when oyez next quits). One that cannot be read or let go is
-/// said, by its task, and let go.
+/// (kept again if it is still there when oyez next quits). One that cannot be read is said, by
+/// its task, with what to do (moving it again runs them), and let go.
 pub fn take_all(support: &std::path::Path, vault: &std::path::Path) -> (Vec<(crate::task::TaskId, Kept)>, Vec<String>) {
     let (mut taken, mut trouble) = (Vec::new(), Vec::new());
     let Ok(tasks) = std::fs::read_dir(crate::histories::vault_dir(support, vault)) else { return (taken, trouble) };
     for entry in tasks.flatten() {
         let path = entry.path().join(KEPT_NAME);
         let name = entry.file_name().to_string_lossy().into_owned();
+        let lost =
+            || say!("The hooks {name} ran before oyez quit could not be shown again: move it again to run them.");
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                trouble.push(format!("{name}'s run of hooks not brought back: {e}"));
+            Err(_) => {
+                trouble.push(lost());
                 continue;
             }
         };
-        if let Err(e) = std::fs::remove_file(&path) {
-            trouble.push(format!("{name}'s run of hooks kept, not let go: {e}"));
-        }
+        // Not let go, it comes back once more next launch: nothing of it is yours to do.
+        let _ = std::fs::remove_file(&path);
         let task = crate::task::TaskId::parse(&name).ok();
         match (task, crate::json::Json::parse(&text).ok().and_then(|json| Kept::from_json(&json))) {
             (Some(task), Some(kept)) => taken.push((task, kept)),
-            _ => trouble.push(format!("{name}'s run of hooks not brought back: it cannot be read")),
+            _ => trouble.push(lost()),
         }
     }
     (taken, trouble)
@@ -389,7 +390,8 @@ mod tests {
         std::fs::write(dir.join(KEPT_NAME), "{broken").unwrap();
         let (taken, trouble) = take_all(&support, vault);
         assert!(taken.is_empty());
-        assert_eq!(trouble, ["fix-auth's run of hooks not brought back: it cannot be read"], "said, and let go");
+        let said = "The hooks fix-auth ran before oyez quit could not be shown again: move it again to run them.";
+        assert_eq!(trouble, [said], "said, and let go");
         assert!(!dir.join(KEPT_NAME).exists());
         let _ = std::fs::remove_dir_all(&support);
     }

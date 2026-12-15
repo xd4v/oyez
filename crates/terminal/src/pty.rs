@@ -180,7 +180,7 @@ fn account() -> io::Result<You> {
     // SAFETY: the call fills `entry`, pointing into `buf`, both alive while read below.
     let status = unsafe { libc::getpwuid_r(libc::getuid(), &mut entry, buf.as_mut_ptr(), buf.len(), &mut found) };
     if status != 0 || found.is_null() {
-        return Err(io::Error::other("this user's account is not found"));
+        return Err(io::Error::other(oyez_core::say!("macOS did not say who you are, so there is no shell to start")));
     }
     // SAFETY: filled by the call above, each a C string in `buf`.
     let text = |ptr: *const libc::c_char| unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
@@ -208,7 +208,7 @@ impl EventedReadWrite for Pty {
         interest.key = READ_WRITE;
         // SAFETY: the file lives in `self`, as long as the event loop that registered it.
         unsafe { poller.add_with_mode(&self.file, interest, mode)? };
-        let exit = self.exit_filter().ok_or_else(|| io::Error::other("no program to follow"))?;
+        let exit = self.exit_filter().ok_or_else(|| io::Error::other(oyez_core::say!("no program to follow")))?;
         match poller.add_filter(exit, CHILD_EVENT, PollMode::Oneshot) {
             // Ended already (the kernel no longer watches a program that has): said at once.
             Err(e) if e.raw_os_error() == Some(libc::ESRCH) => poller.add_filter(

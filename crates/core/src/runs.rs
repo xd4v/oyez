@@ -25,13 +25,13 @@ pub const MAX_WAIT: Duration = Duration::from_secs(60);
 /// shell). Why not, in words, if not.
 pub fn check_command(command: &str) -> Result<(), String> {
     if command.trim().is_empty() {
-        return Err("the command is empty".into());
+        return Err(say!("the command is empty"));
     }
     if command.contains(['\n', '\r']) {
-        return Err("a run is one line: join commands with && or ;".into());
+        return Err(say!("a run is one line: join commands with && or ;"));
     }
     match command.chars().find(|c| c.is_control() && *c != '\t') {
-        Some(c) => Err(format!("a run is typed as is: no control characters (U+{:04X})", c as u32)),
+        Some(c) => Err(say!("a run is typed as is: no control characters (U+{:04X})", c as u32)),
         None => Ok(()),
     }
 }

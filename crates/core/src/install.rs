@@ -54,9 +54,14 @@ impl Blocked {
     /// What the status bar says, before its *download*.
     pub fn said(&self) -> String {
         match self {
-            Blocked::NotInApplications => "oyez could not update: it is not in Applications".into(),
+            Blocked::NotInApplications => {
+                say!("oyez updates itself only from Applications: move it there, or download the update by hand.")
+            }
             Blocked::NotYours(folder) => {
-                format!("oyez could not update: {} is not yours to change", folder.display())
+                let name = crate::words::named(folder);
+                say!(
+                    "oyez could not update itself: macOS does not let you change the {name} folder. Download the update by hand."
+                )
             }
         }
     }
@@ -98,23 +103,25 @@ pub fn install_from(
     trust: &Trust,
     scratch: &Path,
 ) -> Result<(), String> {
-    let folder = app.parent().ok_or_else(|| format!("{} is in no folder", app.display()))?;
+    let folder = app.parent().ok_or_else(|| say!("{} is in no folder", app.display()))?;
     let staged = folder.join(STAGED);
     // An update cut short (a crash, a power cut) may have left one: never half of anything.
     take_away(&staged)?;
-    let sum = self::sha256(dmg).map_err(|e| format!("cannot read the download: {e}"))?;
+    let sum = self::sha256(dmg).map_err(|e| say!("the download could not be read ({})", crate::words::unread(&e)))?;
     if !sum.eq_ignore_ascii_case(sha256) {
-        return Err("the download is not the release the feed names".into());
+        return Err(say!("the download is not the release the feed names"));
     }
     let mounted = Mounted::attach(dmg, scratch)?;
     let source = mounted.0.join(APP);
     if !source.is_dir() {
-        return Err(format!("the release holds no {APP}"));
+        return Err(say!("the release holds no {APP}"));
     }
     // What is checked is the copy that goes in place, never the DMG it came from.
     ran(Command::new("/usr/bin/ditto").arg(&source).arg(&staged)).map_err(|why| {
         let _ = std::fs::remove_dir_all(&staged);
-        format!("cannot copy the new oyez: {why}")
+        crate::words::Trouble::new(say!("the new oyez could not be copied out of the download"))
+            .printed(why)
+            .to_string()
     })?;
     drop(mounted);
     if let Err(why) = check(&staged, version, trust) {
@@ -123,7 +130,7 @@ pub fn install_from(
     }
     if let Err(e) = swap(&staged, app) {
         let _ = std::fs::remove_dir_all(&staged);
-        return Err(format!("cannot put the new oyez in place: {e}"));
+        return Err(say!("the new oyez could not be put in place ({})", crate::words::disk(&e)));
     }
     // The old one, now beside the new: one left (a file held open) goes at the next update.
     let _ = std::fs::remove_dir_all(&staged);
@@ -141,17 +148,24 @@ pub fn update(dmg: &Dmg, version: Version, app: &Path, cache: &Path, running: &s
     let installed = download(&dmg.url, &file, running)
         .and_then(|()| install_from(&file, &dmg.sha256, version, app, &Trust::release(), cache));
     let _ = std::fs::remove_file(&file);
-    installed.map_err(|why| format!("oyez could not update: {why}"))
+    installed.map_err(|why| {
+        let why = crate::words::Trouble::read(&why);
+        let said = crate::words::Trouble::new(say!("oyez could not update itself: {}.", why.words));
+        said.printed(why.output.unwrap_or_default()).to_string()
+    })
 }
 
 /// Downloads `url` to `to` with the system's `curl`, as `oyez/<running>`: HTTPS only, never
 /// prompting, bounded in time and size. Why not, as curl says it.
 fn download(url: &str, to: &Path, running: &str) -> Result<(), String> {
     let folder = to.parent().unwrap_or(to);
-    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    crate::updates::https(url, running, 30 * 60, MAX_DMG, &["--output", &to.to_string_lossy()])
-        .map(|_| ())
-        .map_err(|why| format!("cannot download it: {why}"))
+    std::fs::create_dir_all(folder).map_err(|e| say!("its folder could not be made ({})", crate::words::disk(&e)))?;
+    crate::updates::https(url, running, 30 * 60, MAX_DMG, &["--output", &to.to_string_lossy()]).map(|_| ()).map_err(
+        |why| match crate::sync::is_offline(&why) {
+            true => say!("it could not be downloaded: this Mac seems offline"),
+            false => crate::words::Trouble::new(say!("it could not be downloaded")).printed(why).to_string(),
+        },
+    )
 }
 
 /// Whether the app at `app` is the one to put in place: signed as `trust` asks, accepted by
@@ -159,23 +173,25 @@ fn download(url: &str, to: &Path, running: &str) -> Result<(), String> {
 fn check(app: &Path, version: Version, trust: &Trust) -> Result<(), String> {
     let requirement = format!("-R={}", trust.requirement);
     ran(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict", &requirement]).arg(app))
-        .map_err(|_| "the new oyez is not signed by its developer".to_string())?;
+        .map_err(|_| say!("the new oyez is not signed by its developer"))?;
     if trust.gatekeeper {
         ran(Command::new("/usr/sbin/spctl").args(["--assess", "--type", "execute"]).arg(app))
-            .map_err(|_| "Gatekeeper refused the new oyez".to_string())?;
+            .map_err(|_| say!("Gatekeeper refused the new oyez"))?;
     }
     let plist = std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap_or_default();
     match bundle_version(&plist) {
         Some(there) if there == version => Ok(()),
-        Some(there) => Err(format!("the release holds oyez {}, not {}", there.said(), version.said())),
-        None => Err("the release holds no version oyez can read".into()),
+        Some(there) => Err(say!("the release holds oyez {}, not {}", there.said(), version.said())),
+        None => Err(say!("the release holds no version oyez can read")),
     }
 }
 
 /// Takes away what is at `path`, if anything.
 fn take_away(path: &Path) -> Result<(), String> {
     match std::fs::remove_dir_all(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot clear {}: {e}", path.display())),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(say!("what an earlier update left could not be cleared ({})", crate::words::disk(&e)))
+        }
         _ => Ok(()),
     }
 }
@@ -189,10 +205,11 @@ fn ran(command: &mut Command) -> Result<(), String> {
         Ok(Some(out)) if out.status.success() => Ok(()),
         Ok(Some(out)) => {
             let said = String::from_utf8_lossy(&out.stderr);
-            Err(said.lines().map(str::trim).rfind(|line| !line.is_empty()).unwrap_or("failed").to_string())
+            let last = said.lines().map(str::trim).rfind(|line| !line.is_empty());
+            Err(last.map_or_else(|| say!("{program} said no, and nothing more"), String::from))
         }
-        Ok(None) => Err(format!("{program} took more than 5 minutes")),
-        Err(e) => Err(format!("cannot run {program}: {e}")),
+        Ok(None) => Err(say!("{program} took more than 5 minutes")),
+        Err(e) => Err(say!("{program} would not start ({})", crate::words::disk(&e))),
     }
 }
 
@@ -209,13 +226,13 @@ impl Mounted {
         }
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         let at = scratch.join(format!("mount-{}-{}", std::process::id(), nanos.as_nanos()));
-        std::fs::create_dir_all(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+        std::fs::create_dir_all(&at).map_err(|e| say!("its folder could not be made ({})", crate::words::disk(&e)))?;
         let attach = ["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"];
         match ran(Command::new("/usr/bin/hdiutil").args(attach).arg(&at).arg(dmg)) {
             Ok(()) => Ok(Mounted(at)),
             Err(why) => {
                 let _ = std::fs::remove_dir(&at);
-                Err(format!("the release could not be opened: {why}"))
+                Err(crate::words::Trouble::new(say!("the release could not be opened")).printed(why).to_string())
             }
         }
     }
@@ -333,10 +350,13 @@ mod tests {
 
     #[test]
     fn what_blocks_it_is_said() {
-        assert_eq!(Blocked::NotInApplications.said(), "oyez could not update: it is not in Applications");
+        assert_eq!(
+            Blocked::NotInApplications.said(),
+            "oyez updates itself only from Applications: move it there, or download the update by hand."
+        );
         assert_eq!(
             Blocked::NotYours("/Applications".into()).said(),
-            "oyez could not update: /Applications is not yours to change"
+            "oyez could not update itself: macOS does not let you change the Applications folder. Download the update by hand."
         );
     }
 

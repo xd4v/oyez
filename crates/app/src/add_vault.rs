@@ -41,16 +41,19 @@ pub fn name_from(remote: &str) -> String {
 pub fn check(remote: &str, name: &str, folder: Option<&Path>, known: &[PathBuf]) -> Result<Adding, String> {
     let (remote, name) = (remote.trim(), name.trim());
     if remote.is_empty() {
-        return Err("paste the team vault's git remote".into());
+        return Err(oyez_core::say!("paste the team vault's git remote"));
     }
     if name.is_empty() {
-        return Err("name the vault: its name in the switcher".into());
+        return Err(oyez_core::say!("name the vault: its name in the switcher"));
     }
     let Some(folder) = folder else {
-        return Err("choose the vault's folder".into());
+        return Err(oyez_core::say!("choose the vault's folder"));
     };
     if known.iter().any(|known| known == folder) {
-        return Err(format!("{} is already in oyez", folder.display()));
+        return Err(oyez_core::say!(
+            "{} is in oyez already: it is in the switcher.",
+            oyez_core::settings::name_of(folder)
+        ));
     }
     Ok(Adding { folder: folder.to_path_buf(), name: name.to_string(), remote: remote.to_string() })
 }
@@ -174,8 +177,11 @@ impl AddVaultSheet {
             let Adding { folder, name, remote } = adding;
             ops::clone_vault(&remote, &folder).map_err(|e| e.to_string())?;
             if let Some(settings) = settings {
-                oyez_core::settings::remember(&settings, &folder, Some(&name))
-                    .map_err(|e| format!("the vault is there, but this Mac could not remember it: {e}"))?;
+                oyez_core::settings::remember(&settings, &folder, Some(&name)).map_err(|e| {
+                    oyez_core::say!(
+                        "The vault is there, but oyez's settings could not be saved ({e}): add it again at the next launch."
+                    )
+                })?;
             }
             Ok::<_, String>((folder, name))
         });
@@ -268,12 +274,15 @@ impl Render for AddVaultSheet {
             .border_t(px(layout::HAIRLINE))
             .border_color(colour::HAIRLINE)
             .children(self.error.clone().map(|error| {
+                // Its words, and what git printed behind copy output.
+                let said = oyez_core::words::Trouble::read(&error);
+                let view = cx.entity_id();
                 div()
                     .debug_selector(|| "add-vault-error".into())
                     .flex_1()
                     .text_size(px(text::META))
                     .text_color(colour::FAILED)
-                    .child(error)
+                    .child(crate::trouble::element(&said, "add-vault-error-said".into(), view, Vec::new(), window, cx))
             }))
             .child(
                 div()

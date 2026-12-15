@@ -81,7 +81,7 @@ fn a_board_whose_folder_cannot_be_read_again_keeps_its_tasks_and_says_why() {
     let problems = again.problems();
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].path.to_string_lossy(), "boards/b");
-    assert!(problems[0].message.starts_with("cannot read this board's folder: "), "{}", problems[0].message);
+    assert!(problems[0].message.starts_with("its folder could not be read ("), "{}", problems[0].message);
     assert!(again.to_read_again().is_empty(), "not allowed is not running short: read when it changes");
 }
 

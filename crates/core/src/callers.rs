@@ -16,7 +16,9 @@ use crate::task::TaskId;
 pub const SECRET_ENV: &str = "OYEZ_SECRET";
 
 /// Said to what asks to type, run, open or close without a secret the app handed out.
-pub const OUTSIDE: &str = "refused: not from one of oyez's panes or hooks, so nothing was run or typed";
+pub fn outside() -> String {
+    say!("refused: not from one of oyez's panes or hooks, so nothing was run or typed")
+}
 
 /// 128 random bits from the OS, said as 32 hex digits.
 #[derive(Clone, Copy, Eq)]
@@ -128,8 +130,8 @@ pub fn place(request: &mut Request, origin: Option<&Origin>, vault: &Path) -> Re
         | Request::CanStart { task, caller }
         | Request::Start { task, caller, .. } => *caller = pane_in(task),
         Request::Wrote { task, pane, .. } => {
-            *pane = pane_in(task)
-                .ok_or_else(|| Refusal::failed(format!("only an agent in a pane of {task} writes as one")))?
+            *pane =
+                pane_in(task).ok_or_else(|| Refusal::failed(say!("only an agent in a pane of {task} writes as one")))?
         }
         Request::Status { task, pane, detail, .. } if pane_in(task) != Some(*pane) => detail.resume = None,
         _ => {}

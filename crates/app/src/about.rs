@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use oyez_core::banner::{CLOSE, HEADLINE};
+use oyez_core::words::Trouble;
 
 use crate::chrome::Chrome;
 use crate::reader::ReaderView;
@@ -63,7 +64,10 @@ pub fn open(cx: &mut App) {
             let licences = cx.try_global::<Open>().and_then(|open| open.licences);
             cx.set_global(Open { about: Some(handle), licences });
         }
-        Err(why) => crate::vaults::say(format!("About not opened: {why}"), cx),
+        Err(why) => {
+            let trouble = Trouble::new(oyez_core::say!("About could not open. Try again from the oyez menu."));
+            crate::vaults::say(trouble.printed(why.to_string()), None, cx);
+        }
     }
 }
 
@@ -74,12 +78,20 @@ pub fn licences_file(executable: &Path) -> Option<PathBuf> {
     Some(bundle.join("Contents/Resources").join(oyez_core::updates::LICENCES_FILE))
 }
 
+/// What `licences` says run outside a bundle (`cargo run`), which has none: only a developer
+/// sees it.
+fn outside_a_bundle() -> String {
+    oyez_core::say!(
+        "This oyez runs outside its app, which holds the licences. Run cargo xtask bundle, then open the app."
+    )
+}
+
 /// Opens the licences of the bundle this app runs from, in the file reader, in a window of their
 /// own, or brings it forward; run outside a bundle, says there are none.
 pub fn open_licences(cx: &mut App) {
     match std::env::current_exe().ok().and_then(|executable| licences_file(&executable)) {
         Some(path) => show_licences(path, cx),
-        None => crate::vaults::say("no licences outside a bundle: cargo xtask bundle writes them".into(), cx),
+        None => crate::vaults::say(Trouble::new(outside_a_bundle()), None, cx),
     }
 }
 
@@ -121,7 +133,10 @@ fn show_licences(path: PathBuf, cx: &mut App) {
             let about = cx.try_global::<Open>().and_then(|open| open.about);
             cx.set_global(Open { about, licences: Some(handle) });
         }
-        Err(why) => crate::vaults::say(format!("licences not opened: {why}"), cx),
+        Err(why) => {
+            let trouble = Trouble::new(oyez_core::say!("The licences could not open. Try again from About."));
+            crate::vaults::say(trouble.printed(why.to_string()), None, cx);
+        }
     }
 }
 
@@ -315,8 +330,8 @@ mod tests {
         cx.simulate_click(link.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(cx.windows().len(), 1, "no window on a file that is not there");
-        let said = cx.update(|_, cx| crate::vaults::trouble(cx));
-        assert_eq!(said.as_deref(), Some("no licences outside a bundle: cargo xtask bundle writes them"));
+        let said = cx.update(|_, cx| crate::vaults::trouble(cx).map(|(trouble, _)| trouble.words.clone()));
+        assert_eq!(said, Some(outside_a_bundle()));
     }
 
     #[gpui::test]

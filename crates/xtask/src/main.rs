@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use xtask::{bundle, check, licences, mockups, next, release, shot, upgrades};
 
-const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish [--yes] | --feed | --samples | --new [minor | patch] | --upgrades | --published] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
+const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish [--yes] | --feed | --samples | --new [minor | patch] | --upgrades | --published] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup> | cargo xtask messages";
 
 /// The ports the mockups are served on, the first free one taken: one per checkout running it.
 const MOCKUP_PORTS: std::ops::Range<u16> = 4300..4320;
@@ -49,6 +49,7 @@ fn main() -> ExitCode {
         ["release", "--new", bump] => return said(new_release(Some(bump))),
         ["mockups"] => return said(serve_mockups()),
         ["shot", name] => return said(make_shot(name)),
+        ["messages"] => return said(list_unlisted()),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;
@@ -787,6 +788,28 @@ fn make_shot(name: &str) -> Result<(), String> {
     let height = drawn?;
     println!("{} ({width}×{height}, at 2x)", png.display());
     Ok(())
+}
+
+/// The messages said and not in `docs/messages.md`, each as an item to fill in and paste there,
+/// under its file.
+fn list_unlisted() -> Result<(), String> {
+    let root = root()?;
+    let unlisted = xtask::messages::unlisted(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    if unlisted.is_empty() {
+        println!("every message is in {}", xtask::messages::CATALOG);
+        return Ok(());
+    }
+    let mut file = "";
+    for (in_file, message) in &unlisted {
+        if in_file != file {
+            file = in_file;
+            println!("\n{file}");
+        }
+        let words = message.words.replace('\n', "\\n");
+        let item = if words.contains('`') { format!("`` {words} ``") } else { format!("`{words}`") };
+        println!("- {item}\n  where, when (line {})\n  > as it reads", message.line);
+    }
+    Err(format!("{} not in {}", unlisted.len(), xtask::messages::CATALOG))
 }
 
 fn said(done: Result<(), String>) -> ExitCode {

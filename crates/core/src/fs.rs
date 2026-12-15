@@ -77,7 +77,8 @@ pub fn write_new(path: &Path, contents: &[u8]) -> io::Result<()> {
 /// `.<name>.<pid>-<n>.oyez-tmp`.
 fn temp_beside(path: &Path) -> io::Result<(PathBuf, PathBuf)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name to write"))?;
+    let name =
+        path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, say!("no file name to write")))?;
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let temp = dir.join(format!(".{}.{}-{n}.oyez-tmp", name.to_string_lossy(), std::process::id()));

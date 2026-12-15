@@ -13,6 +13,7 @@ use gpui::{
 };
 use oyez_core::connect::{self, Found, Harness, Hooked, Profile, listing};
 use oyez_core::settings::Boards;
+use oyez_core::words::Trouble;
 
 use crate::chrome::Chrome;
 use crate::keymap::{Command, Group, ROWS, Refused};
@@ -102,8 +103,12 @@ pub fn keep_agents_connected(cx: &mut App) {
         let left = connect::profiles(&home).iter().any(Profile::atelier_left);
         // Hooks never point at nothing.
         if !oyez.is_file() {
-            let why =
-                left.then(|| format!("agents not moved over from Atelier: {} is not there to run", oyez.display()));
+            let why = left.then(|| {
+                Trouble::new(oyez_core::say!(
+                    "Your agents still report to Atelier: this oyez has no command line beside it to move them to. \
+                     Install oyez again."
+                ))
+            });
             return (why, connect::any_connected(&home, &oyez));
         }
         let outdated = connect::outdated(&home, &oyez);
@@ -121,8 +126,16 @@ pub fn keep_agents_connected(cx: &mut App) {
         // One the move just connected is connected again as once: nothing written twice.
         let updated = connect::update(&outdated, &oyez, &backups, claude.as_deref()).err();
         let why = match (moved, updated) {
-            (Some(why), _) => Some(format!("agents not moved over from Atelier: {why}")),
-            (None, Some(why)) => Some(format!("agents not brought up to date: {why}")),
+            (Some(why), _) => Some(
+                Trouble::new(oyez_core::say!("Your agents still report to Atelier: they could not be moved over."))
+                    .printed(why),
+            ),
+            (None, Some(why)) => Some(
+                Trouble::new(oyez_core::say!(
+                    "Your agents may not report to oyez: they could not be brought up to date."
+                ))
+                .printed(why),
+            ),
             (None, None) => None,
         };
         (why, connect::any_connected(&home, &oyez))
@@ -131,7 +144,8 @@ pub fn keep_agents_connected(cx: &mut App) {
         let (why, connected) = keeping.await;
         cx.update(|cx| {
             if let Some(why) = why {
-                crate::vaults::say(format!("{why} \u{b7} Settings \u{203a} Agents"), cx);
+                let then = crate::vaults::Then { label: "open Settings", action: Box::new(OpenSettings) };
+                crate::vaults::say(why, Some(then), cx);
             }
             know_connected(connected, cx);
         });
@@ -314,7 +328,7 @@ impl SettingsView {
 
     /// An agent: its name once, its profiles under it, each a line of the page's grid; one with
     /// none, not found, with where to read how to install it.
-    fn agent(&self, agent: &listing::Agent, cx: &mut Context<Self>) -> Div {
+    fn agent(&self, agent: &listing::Agent, window: &Window, cx: &mut Context<Self>) -> Div {
         let harness = agent.harness;
         let lines: Vec<Div> = match agent.rows.is_empty() {
             true => {
@@ -333,7 +347,8 @@ impl SettingsView {
                 vec![grid().child(cell(name).child(harness.title())).child(cell(layout::AGENT_UNDER).child(said))]
             }
             false => {
-                agent.rows.iter().enumerate().flat_map(|(nth, index)| self.profile(*index, nth == 0, cx)).collect()
+                let rows = agent.rows.iter().enumerate();
+                rows.flat_map(|(nth, index)| self.profile(*index, nth == 0, window, cx)).collect()
             }
         };
         div()
@@ -346,7 +361,7 @@ impl SettingsView {
 
     /// A profile's line, its agent's name on the first (`first`): its name, its folder, its
     /// details once connected, its switch; under it, what it wrote on asking, and what is wrong.
-    fn profile(&self, index: usize, first: bool, cx: &mut Context<Self>) -> Vec<Div> {
+    fn profile(&self, index: usize, first: bool, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let Some(row) = self.rows.get(index) else { return Vec::new() };
         let harness = row.profile.harness;
         let shown = listing::shown(&row.state, row.error.as_deref(), row.busy, self.oyez_found);
@@ -404,7 +419,7 @@ impl SettingsView {
                 .collect();
             let mut notes = vec![format!("writes {}", files.join(" and "))];
             if harness == Harness::Codex {
-                notes.push("Codex asks once to trust these hooks, the next time it starts.".into());
+                notes.push(oyez_core::say!("Codex asks once to trust these hooks, the next time it starts."));
             }
             let (above, below) = layout::HOOKS_SHOWN_PAD;
             let notes =
@@ -418,7 +433,17 @@ impl SettingsView {
             )
         });
         let failed = shown.failed.map(|why| {
-            let said = meta(why, colour::FAILED).debug_selector(move || format!("agent-error-{index}"));
+            // Its words, and what Claude Code printed behind copy output.
+            let trouble = Trouble::read(&why);
+            let words = crate::trouble::element(
+                &trouble,
+                format!("agent-error-{index}-said"),
+                cx.entity_id(),
+                Vec::new(),
+                window,
+                cx,
+            );
+            let said = meta_of(words, colour::FAILED).debug_selector(move || format!("agent-error-{index}"));
             grid().child(under().pb(px(layout::AGENT_NOTE_PAD)).child(said))
         });
         [Some(line), hooks, failed].into_iter().flatten().collect()
@@ -470,7 +495,12 @@ impl SettingsView {
 }
 
 fn meta(words: String, colour: gpui::Rgba) -> Div {
-    div().text_size(px(text::META)).text_color(colour).child(SharedString::from(words))
+    meta_of(SharedString::from(words), colour)
+}
+
+/// `meta`, of an element.
+fn meta_of(said: impl IntoElement, colour: gpui::Rgba) -> Div {
+    div().text_size(px(text::META)).text_color(colour).child(said)
 }
 
 impl SettingsView {
@@ -898,7 +928,7 @@ impl SettingsView {
 /// Why keys were not taken, as the page says it.
 fn refused_words(why: Refused, keystroke: &gpui::Keystroke) -> String {
     match why {
-        Refused::Bare => "A shortcut needs \u{2318}, \u{2303} or \u{2325}: that key would be typed.".into(),
+        Refused::Bare => oyez_core::say!("A shortcut needs \u{2318}, \u{2303} or \u{2325}: that key would be typed."),
         Refused::Taken(other) => {
             let name = ROWS
                 .iter()
@@ -908,7 +938,7 @@ fn refused_words(why: Refused, keystroke: &gpui::Keystroke) -> String {
                 .unwrap_or_else(|| format!("{other:?}"));
             let keys = keystroke.unparse(gpui::OperatingSystem::Mac);
             let shown = crate::keymap::shown_keys(&keys);
-            format!("{shown} is {name}\u{2019}s already.")
+            oyez_core::say!("{shown} is {name}\u{2019}s already.")
         }
     }
 }
@@ -1012,7 +1042,7 @@ impl SettingsView {
 
     /// Settings › Agents: the welcome's question, what connecting does said once, then each
     /// agent once, its profiles under it, each switched on or off; any other agent last.
-    fn agents_page(&self, cx: &mut Context<Self>) -> Div {
+    fn agents_page(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let intro = div()
             .pb(px(layout::AGENTS_INTRO_PAD))
             .border_b(px(layout::HAIRLINE))
@@ -1025,15 +1055,18 @@ impl SettingsView {
         let looking = self.found.is_none().then(|| {
             meta("looking\u{2026}".into(), colour::TEXT_SECONDARY).min_h(px(layout::AGENT_LINE)).flex().items_center()
         });
-        let oyez = self.setup.oyez.display();
+        let oyez = tilde(&self.setup.oyez, Some(&self.setup.home));
         let missing_oyez = (!self.oyez_found).then(|| {
-            let why = format!("oyez is not beside oyez ({oyez}): hooks would run nothing. Build it, then connect.");
+            let why = oyez_core::say!(
+                "This oyez has no command line beside it ({oyez}), so connected agents would report to nothing. \
+                 Install oyez again, then connect."
+            );
             meta(why, colour::FAILED).pt(px(layout::AGENT_GROUP_PAD)).debug_selector(|| "oyez-missing".into())
         });
         let agents: Vec<Div> = match self.found {
             Some(_) => {
                 let harnesses = self.rows.iter().map(|row| row.profile.harness);
-                listing::agents(harnesses).iter().map(|agent| self.agent(agent, cx)).collect()
+                listing::agents(harnesses).iter().map(|agent| self.agent(agent, window, cx)).collect()
             }
             None => Vec::new(),
         };
@@ -1049,7 +1082,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = Page::ALL.map(|page| {
             let selected = page == self.page;
             div()
@@ -1089,7 +1122,7 @@ impl Render for SettingsView {
                 sections.push(self.panes_section(cx));
                 sections
             }
-            Page::Agents => vec![self.agents_page(cx), self.panes_section(cx)],
+            Page::Agents => vec![self.agents_page(window, cx), self.panes_section(cx)],
             Page::General => vec![self.general_page(cx)],
             Page::Boards => self.boards_page(cx),
             Page::Shortcuts => vec![self.shortcuts_page(cx)],

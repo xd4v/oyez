@@ -28,7 +28,7 @@ pub fn call(cx: &App) -> Call {
 #[cfg(target_os = "macos")]
 pub fn to_trash(path: &Path) -> io::Result<PathBuf> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
-    let text = path.to_str().ok_or_else(|| io::Error::other("its path is not UTF-8"))?;
+    let text = path.to_str().ok_or_else(|| io::Error::other(oyez_core::say!("its path is not UTF-8")))?;
     let url = NSURL::fileURLWithPath(&NSString::from_str(text));
     let mut landed = None;
     NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, Some(&mut landed)).map_err(
@@ -48,7 +48,7 @@ pub fn to_trash(path: &Path) -> io::Result<PathBuf> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn to_trash(_: &Path) -> io::Result<PathBuf> {
-    Err(io::Error::other("there is no Trash here"))
+    Err(io::Error::other(oyez_core::say!("there is no Trash here")))
 }
 
 #[cfg(test)]

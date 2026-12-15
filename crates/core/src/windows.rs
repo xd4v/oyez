@@ -60,7 +60,7 @@ pub fn from_json(json: &Json) -> Result<Vec<Location>, StateFileError> {
     let schema = json
         .get("schema")
         .and_then(Json::as_i64)
-        .ok_or_else(|| StateFileError::Invalid("not a list of windows: no schema version".into()))?;
+        .ok_or_else(|| StateFileError::Invalid(say!("not a list of windows: no schema version")))?;
     if schema > SCHEMA {
         return Err(StateFileError::Newer(schema));
     }

@@ -263,7 +263,7 @@ impl Layout {
         let (mut tab_ids, mut split_ids): (Vec<u64>, Vec<u64>) =
             (tabs.iter().map(|t| t.0).collect(), splits.iter().map(|s| s.0).collect());
         if !unique(&mut tab_ids) || !unique(&mut split_ids) {
-            return Err("a tab or a split appears twice".into());
+            return Err(say!("a tab or a split appears twice"));
         }
         root.clamp_ratios();
         names.retain(|tab, name| tabs.contains(tab) && !name.trim().is_empty());

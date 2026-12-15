@@ -214,7 +214,7 @@ fn a_task_folder_made_while_its_copy_is_taken_away_waits_and_gets_it_whole() {
     assert!(matches!(lighten::lighten(&copy, BRANCH), Ok(lighten::Outcome::Freed(_))));
     drop(claim);
     let made = opening.join().unwrap();
-    assert_eq!(made.errors, Vec::<String>::new());
+    assert!(made.troubles.is_empty(), "{:?}", made.troubles);
     assert_eq!(made.added, std::slice::from_ref(&copy), "made again, so its setup runs again");
     assert!(copy.join("auth.rs").exists(), "on its branch, its work there");
 }

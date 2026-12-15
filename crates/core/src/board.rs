@@ -66,55 +66,56 @@ impl BoardConfig {
             match (entry.key.as_str(), entry.value) {
                 ("columns", Node::List(columns)) => {
                     if columns.is_empty() {
-                        return Err(error(entry.line, "a board needs at least one column"));
+                        return Err(error(entry.line, &say!("a board needs at least one column")));
                     }
                     for (i, column) in columns.iter().enumerate() {
                         if column.trim().is_empty() || column.contains(['\n', '\r']) {
-                            return Err(error(entry.line, "a column name is one non-empty line"));
+                            return Err(error(entry.line, &say!("a column name is one non-empty line")));
                         }
                         if columns[..i].contains(column) {
-                            return Err(error(entry.line, &format!("column `{column}` appears twice")));
+                            return Err(error(entry.line, &say!("column `{column}` appears twice")));
                         }
                     }
                     config.columns = columns;
                 }
-                ("columns", _) => return Err(error(entry.line, "`columns` is a list, like `[todo, done]`")),
+                ("columns", _) => return Err(error(entry.line, &say!("`columns` is a list, like `[todo, done]`"))),
                 ("hooks", Node::Map(hooks)) => {
                     for hook in hooks {
                         match (hook.key.as_str(), hook.value) {
                             ("on_status", Node::Map(statuses)) => {
                                 for status in statuses {
-                                    let commands = hooks_of(status.value, &mut config.bad_hooks)
-                                        .ok_or_else(|| error(status.line, "a status's hooks are a list of commands"))?;
+                                    let commands = hooks_of(status.value, &mut config.bad_hooks).ok_or_else(|| {
+                                        error(status.line, &say!("a status's hooks are a list of commands"))
+                                    })?;
                                     config.on_status.push((status.key, commands));
                                 }
                             }
                             ("on_status", _) => {
-                                return Err(error(hook.line, "`on_status` maps a status to its commands"));
+                                return Err(error(hook.line, &say!("`on_status` maps a status to its commands")));
                             }
                             (unknown, _) => config.unknown_hooks.push((unknown.to_string(), hook.line)),
                         }
                     }
                 }
-                ("hooks", _) => return Err(error(entry.line, "`hooks` holds keys like `on_status`")),
+                ("hooks", _) => return Err(error(entry.line, &say!("`hooks` holds keys like `on_status`"))),
                 ("layouts", Node::Map(columns)) => {
                     let mut layouts = Vec::new();
                     for column in columns {
                         let layout = match column.value {
                             Node::Text(name) if name.is_empty() || name == "none" => None,
                             Node::Text(name) => Preset::parse(&name).or_else(|| {
-                                let why = format!("`{name}` is no layout: review, agent-task or none");
+                                let why = say!("`{name}` is no layout: review, agent-task or none");
                                 config.bad_layouts.push((column.line, why));
                                 None
                             }),
-                            _ => return Err(error(column.line, "a column's layout is one name, like `review`")),
+                            _ => return Err(error(column.line, &say!("a column's layout is one name, like `review`"))),
                         };
                         layouts.push((column.key, layout));
                     }
                     config.layouts = Some(layouts);
                 }
                 ("layouts", Node::Text(text)) if text.is_empty() => config.layouts = Some(Vec::new()),
-                ("layouts", _) => return Err(error(entry.line, "`layouts` maps a column to its layout")),
+                ("layouts", _) => return Err(error(entry.line, &say!("`layouts` maps a column to its layout"))),
                 _ => {}
             }
         }
@@ -176,15 +177,15 @@ fn hook_of(keys: &[Entry], bad: &mut Vec<(usize, String)>) -> Option<Hook> {
     };
     let line = keys.first().map_or(0, |entry| entry.line);
     if let Some(odd) = keys.iter().find(|entry| !matches!(entry.key.as_str(), "name" | "cmd")) {
-        bad.push((odd.line, format!("`{}` is not part of a hook (it has `name` and `cmd`)", odd.key)));
+        bad.push((odd.line, say!("`{}` is not part of a hook (it has `name` and `cmd`)", odd.key)));
         return None;
     }
     let name = text("name");
     match text("cmd") {
         Some(cmd) => Some(Hook { name, cmd }),
         None => {
-            let said = name.map_or("a hook".to_string(), |name| format!("a hook named `{name}`"));
-            bad.push((line, format!("{said} has no `cmd` to run")));
+            let said = name.map_or(say!("a hook"), |name| say!("a hook named `{name}`"));
+            bad.push((line, say!("{said} has no `cmd` to run")));
             None
         }
     }
@@ -198,10 +199,10 @@ pub fn rename_column(raw: &str, from: &str, to: &str) -> Result<String, EditErro
     let to = to.trim();
     known(&config, from)?;
     if to.is_empty() || to.contains(['\n', '\r']) {
-        return Err(EditError::Invalid("a column's name is one line, not empty".into()));
+        return Err(EditError::Invalid(say!("a column's name is one line, not empty")));
     }
     if config.columns.iter().any(|column| column == to) {
-        return Err(EditError::Invalid(format!("this board already has a column `{to}`")));
+        return Err(EditError::Invalid(say!("this board already has a column `{to}`")));
     }
     let renamed = |name: &String| if name == from { to.to_string() } else { name.clone() };
     let columns: Vec<String> = config.columns.iter().map(renamed).collect();
@@ -236,7 +237,7 @@ fn rename_key(text: &str, entry: &Entry, from: &str, to: &str, what: &str) -> Re
         .into_iter()
         .find(|key| written.starts_with(key.as_str()) && written[key.len()..].starts_with(':'))
         .map(|key| key.len())
-        .ok_or_else(|| EditError::Invalid(format!("the {what} of `{from}` is written in a way oyez does not edit")))?;
+        .ok_or_else(|| EditError::Invalid(say!("the {what} of `{from}` is written in a way oyez does not edit")))?;
     let key = line.start + indent;
     Ok(splice(text, key..key + length, &frontmatter::scalar_text(to, false)))
 }
@@ -308,7 +309,7 @@ pub fn delete_column(raw: &str, name: &str) -> Result<String, EditError> {
     let config = read(raw)?;
     known(&config, name)?;
     if config.done() == Some(name) {
-        return Err(EditError::Invalid(format!("`{name}` is where a task is done: it stays")));
+        return Err(EditError::Invalid(say!("`{name}` is where a task is done: it stays")));
     }
     let columns: Vec<String> = config.columns.iter().filter(|column| *column != name).cloned().collect();
     let text = with_columns(raw, &columns)?;
@@ -347,13 +348,13 @@ fn read(raw: &str) -> Result<BoardConfig, EditError> {
 }
 
 fn invalid(e: &ParseError) -> EditError {
-    EditError::Invalid(format!("board.yml cannot be read: {e}"))
+    EditError::Invalid(say!("board.yml cannot be read: {e}"))
 }
 
 fn known(config: &BoardConfig, column: &str) -> Result<(), EditError> {
     match config.columns.iter().any(|known| known == column) {
         true => Ok(()),
-        false => Err(EditError::Invalid(format!("this board has no column `{column}`"))),
+        false => Err(EditError::Invalid(say!("this board has no column `{column}`"))),
     }
 }
 
@@ -393,8 +394,8 @@ fn under(entries: &[Entry], key: &str) -> Vec<Entry> {
 fn verified(text: String, expected: &BoardConfig) -> Result<String, EditError> {
     match BoardConfig::from_raw(&text) {
         Ok(config) if config == *expected => Ok(text),
-        Ok(_) => Err(EditError::Unverified("board.yml would not read back as the edit says".into())),
-        Err(e) => Err(EditError::Unverified(format!("board.yml would not read back: {e}"))),
+        Ok(_) => Err(EditError::Unverified(say!("board.yml would not read back as the edit says"))),
+        Err(e) => Err(EditError::Unverified(say!("board.yml would not read back: {e}"))),
     }
 }
 

@@ -118,7 +118,7 @@ fn write(cx: &mut App) {
                 .await;
             let next = cx.update(|cx| {
                 let prefs = cx.global_mut::<Prefs>();
-                prefs.trouble = written.err().map(|why| format!("Settings could not be saved: {why}"));
+                prefs.trouble = written.err().map(|why| oyez_core::say!("Settings could not be saved: {why}."));
                 prefs.writing = std::mem::take(&mut prefs.again);
                 prefs.writing.then(|| (prefs.boards, prefs.agents, prefs.general, prefs.keys.clone()))
             });
