@@ -7,12 +7,25 @@ use crate::dot::DotState;
 use crate::theme::{colour, layout, space, text};
 
 /// What a tab shows of itself in its pane's strip (`oyez-tabs`): its label, its agent's dot,
-/// and whether a file in it has changes not saved (`drag.rs*`).
+/// and whether a file in it has changes not saved (`drag.rs*`). A terminal's label is what it is
+/// for, after its handle and in grey (`oyez-pane-names`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Face {
+    pub handle: Option<SharedString>,
     pub label: SharedString,
     pub dot: Option<DotState>,
     pub unsaved: bool,
+}
+
+impl Face {
+    /// The tab's name in words: its handle and what it is for (`tamo claude`), else its label.
+    pub fn said(&self) -> SharedString {
+        match (&self.handle, self.label.is_empty()) {
+            (Some(handle), true) => handle.clone(),
+            (Some(handle), false) => format!("{handle} {}", self.label).into(),
+            (None, _) => self.label.clone(),
+        }
+    }
 }
 
 /// A pane's header row, its contents to add: quiet meta text, padded, over a hairline.
@@ -39,6 +52,33 @@ pub fn name(label: impl Into<SharedString>) -> Div {
         .max_w(px(layout::TAB_LABEL_MOST))
         .truncate()
         .child(label.into())
+}
+
+/// The tone of a terminal's handle: the text's where its tab is bright (shown, under the pointer,
+/// waiting on you) and in its pane's header, else the tab's grey.
+pub fn handle_tone(bright: bool) -> gpui::Rgba {
+    if bright { colour::TEXT } else { colour::TEXT_SECONDARY }
+}
+
+/// A terminal's name, in its tab or its header: its handle (in `handle_tone`), then what it is for
+/// in grey, the tab's gap between them, as `oyez-pane-names` draws it; what it is for cut first.
+pub fn named(handle: SharedString, what_for: Option<SharedString>, bright: bool) -> Div {
+    div()
+        .debug_selector(|| "pane-name".into())
+        .min_w_0()
+        .max_w(px(layout::TAB_LABEL_MOST))
+        .flex()
+        .items_center()
+        .gap(px(layout::TAB_GAP))
+        .child(div().debug_selector(|| "pane-handle".into()).flex_none().text_color(handle_tone(bright)).child(handle))
+        .children(what_for.map(|what_for| {
+            div()
+                .debug_selector(|| "pane-what-for".into())
+                .min_w_0()
+                .truncate()
+                .text_color(colour::TEXT_SECONDARY)
+                .child(what_for)
+        }))
 }
 
 /// A pane's `copied`, said in its header for a moment (`COPIED_SAID`) once a selection let go of
@@ -108,5 +148,12 @@ mod tests {
         let link = editor_style().highlight_styles.style("link_text").expect("a link's style");
         assert_eq!(link.color, Some(colour::YOU.into()));
         assert_eq!(editor_style().highlight_styles.style("keyword"), None, "nothing else: one family, two tones");
+    }
+
+    #[test]
+    fn a_handle_is_in_the_text_s_tone_where_its_tab_is_bright_else_the_tab_s_grey() {
+        // `oyez-pane-names`: `tamo` in var(--text), `claude` beside it in var(--text-secondary).
+        assert_eq!(handle_tone(true), colour::TEXT);
+        assert_eq!(handle_tone(false), colour::TEXT_SECONDARY);
     }
 }

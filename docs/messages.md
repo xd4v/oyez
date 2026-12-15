@@ -249,6 +249,10 @@ the next trust starts the list fresh), and what a copy lacks that cannot be list
 - `{} would not start: {}`
   after `could not start:`: your login shell would not start.
   > zsh would not start: oyez is not allowed to write there
+- `The hooks {name} ran before oyez quit could not be shown again: move it again to run them.`
+  status bar, at launch: a run of hooks that failed or was cut short as oyez quit comes back in
+  its pane, its retry with it; this, when it cannot be read.
+  > The hooks fix-auth ran before oyez quit could not be shown again: move it again to run them.
 - `this Mac has no shell to run hooks in`
   after `could not start:`.
 - `it ran nowhere`
@@ -442,17 +446,25 @@ what to do, often which tool to call.
   > no pane 2 of fix-auth is open in this oyez
 - `no agent works in the space{task}: start one in a pane, then ask again`
   > no agent works in the space of `fix-auth`: start one in a pane, then ask again
+- `there is no pane {name} here`
+  > there is no pane fabu here
+- `{named} is a pane of task {other}: an agent reaches only its own task's panes`
+  > core/fix-auth/fabu is a pane of task core/fix-auth: an agent reaches only its own task's panes
+- `no pane {handle} in {task}: its panes are {}`
+  > no pane fabu in fix-auth: its panes are dore, mivo
 - `there is no file at {}`
   > there is no file at docs/plan.md
-- `pane {} is running something: wait for it, or run in a new pane`
+- `{} is running something: wait for it, or run in a new pane`
+  > mivo is running something: wait for it, or run in a new pane
 - `{} runs are going in this space: wait for one to end, or close one`
   > 4 runs are going in this space: wait for one to end, or close one
-- `nothing was run in pane {} with run`
+- `nothing was run in {} with run`
 - `there is no other terminal in this space: open_pane opens one, run runs a command in it`
-- `no place for a pane beside pane {}`
-- `pane {} is your own: an agent never closes its own pane`
-- `pane {} is the last in its space: it stays`
-- `pane {} has changes the person has not saved: it stays`
+- `no place for a pane beside {}`
+- `{} is your own: an agent never closes its own pane`
+- `{} is the last in its space: it stays`
+- `{} has changes the person has not saved: it stays`
+  > a pane by its handle (`mivo`), or `pane 3` when it has none
 - `only an agent in a pane of {task} writes as one`
 - `the command is empty`
 - `a run is one line: join commands with && or ;`

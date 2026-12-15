@@ -285,7 +285,7 @@ impl ReaderView {
     pub fn face(&self) -> pane::Face {
         let name =
             self.path.file_name().map_or_else(|| self.title.clone(), |name| name.to_string_lossy().into_owned().into());
-        pane::Face { label: name, dot: None, unsaved: self.unsaved() }
+        pane::Face { handle: None, label: name, dot: None, unsaved: self.unsaved() }
     }
 
     /// Quitting: an edit not saved is kept as a draft, off the UI thread (quitting waits for it).

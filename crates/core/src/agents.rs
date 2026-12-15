@@ -455,15 +455,7 @@ pub fn quiet_since(last_output: SystemTime, now: SystemTime) -> Option<SystemTim
 pub fn until_label_changes(started: SystemTime, last_output: SystemTime, now: SystemTime) -> Duration {
     let since = |then: SystemTime| now.duration_since(then).unwrap_or_default();
     // The next tick of a count `date::short` gives: in seconds, minutes, hours, days.
-    let tick = |elapsed: Duration| {
-        let unit = match elapsed.as_secs() {
-            0..60 => 1,
-            60..3600 => 60,
-            3600..86_400 => 3600,
-            _ => 86_400,
-        };
-        Duration::from_secs(unit - elapsed.as_secs() % unit)
-    };
+    let tick = crate::date::until_short_changes;
     let quiet = since(last_output);
     match quiet >= QUIET_AFTER {
         true => tick(quiet),

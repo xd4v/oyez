@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use oyez_core::callers::{Secret, outside};
 use oyez_core::json::Json;
-use oyez_core::protocol::{Reply, Request, Sent};
+use oyez_core::protocol::{PaneRef, Reply, Request, Sent};
 use oyez_core::runs::{MAX_READ_LINES, MAX_WAIT};
 use oyez_core::say;
 use oyez_core::socket::{self, ClientError};
@@ -83,7 +83,7 @@ pub(crate) const TOOLS: [Tool; 8] = [
                       into (a token, a prompt).",
         takes: &[
             ("command", "string", "The command, as typed at a prompt (your login shell, your folder).", true),
-            ("pane", "integer", "Type it into this pane instead of a new one.", false),
+            ("pane", "string", "Type it into this pane instead of a new one: its handle (`fabu`).", false),
             NAME,
             ("show_now", "boolean", "Show its pane at once: the person types into it (a token, a prompt).", false),
         ],
@@ -94,7 +94,7 @@ pub(crate) const TOOLS: [Tool; 8] = [
                       its exit code, or stopped by the user), or that it still runs, with its last line. \
                       Your turn comes back to you meanwhile: answer the person, then wait again.",
         takes: &[
-            ("pane", "integer", "The pane, as run or open_pane said.", true),
+            ("pane", "string", "The pane, by its handle as run or open_pane said (`fabu`).", true),
             ("seconds", "integer", "How long to wait, at most 60 (the default).", false),
         ],
     },
@@ -104,7 +104,12 @@ pub(crate) const TOOLS: [Tool; 8] = [
                       check the terminal, the server or the logs. Without a pane, the other one of your \
                       task's panes, or, when there are several, which there are and what runs in each.",
         takes: &[
-            ("pane", "integer", "The pane; none for the other one.", false),
+            (
+                "pane",
+                "string",
+                "The pane, by its handle (`fabu`, or `task-id/fabu` as copied); none for the other one.",
+                false,
+            ),
             ("lines", "integer", "How many, at most 1000 (100 by default).", false),
         ],
     },
@@ -121,7 +126,7 @@ pub(crate) const TOOLS: [Tool; 8] = [
     Tool {
         name: "close_pane",
         description: "Closes a pane, stopping what runs in it. Never your own.",
-        takes: &[("pane", "integer", "The pane.", true)],
+        takes: &[("pane", "string", "The pane, by its handle (`fabu`).", true)],
     },
     Tool {
         name: "open_space",
@@ -163,7 +168,7 @@ pub(crate) fn call(name: &str, arguments: &Json, here: Option<&str>, app: Option
                 "run" => Request::Run {
                     task,
                     caller,
-                    pane: number(arguments, "pane")?.map(PaneId),
+                    pane: pane_ref(arguments)?,
                     command: arg(arguments, "command")?.ok_or_else(|| say!("`command` is required"))?,
                     name: arg(arguments, "name")?,
                     now: yes(arguments, "show_now")?,
@@ -183,7 +188,7 @@ pub(crate) fn call(name: &str, arguments: &Json, here: Option<&str>, app: Option
                     if lines > MAX_READ_LINES {
                         return Err(say!("read {MAX_READ_LINES} lines at most at once"));
                     }
-                    Request::ReadPane { task, caller, pane: number(arguments, "pane")?.map(PaneId), lines }
+                    Request::ReadPane { task, caller, pane: pane_ref(arguments)?, lines }
                 }
                 "open_pane" => {
                     let down = match arg(arguments, "direction")?.as_deref() {
@@ -237,13 +242,16 @@ fn ask(app: Option<&App>, request: Request, name: &str) -> Result<String, String
         _ => ANSWER_WAIT,
     };
     match app.call(request, wait) {
-        Ok(Ok(Reply::Pane { pane })) => Ok(match name {
-            "run" => format!(
-                "running in pane {}, next to yours: call wait_for_exit with pane {} to hear how it ends",
-                pane.0, pane.0
-            ),
-            _ => format!("opened pane {}", pane.0),
-        }),
+        Ok(Ok(Reply::Pane { pane, handle })) => {
+            // By its handle, as its tab says it; an app before handles answers its number.
+            let named = handle.unwrap_or_else(|| pane.0.to_string());
+            Ok(match name {
+                "run" => format!(
+                    "running in pane {named}, next to yours: call wait_for_exit with pane {named} to hear how it ends"
+                ),
+                _ => format!("opened pane {named}"),
+            })
+        }
         Ok(Ok(Reply::Said { text })) => Ok(text),
         Ok(Ok(_)) => Err(say!("oyez answered in a way this oyez does not know: update oyez")),
         Ok(Err(refusal)) if refusal.message == outside() && app.pane.is_some() && app.secret.is_none() => {
@@ -262,8 +270,18 @@ fn not_running() -> String {
 }
 
 /// The `pane` argument, which the tool needs.
-fn pane(arguments: &Json) -> Result<PaneId, String> {
-    number(arguments, "pane")?.map(PaneId).ok_or_else(|| say!("`pane` is required"))
+fn pane(arguments: &Json) -> Result<PaneRef, String> {
+    pane_ref(arguments)?.ok_or_else(|| say!("`pane` is required"))
+}
+
+/// The `pane` argument if given: its handle (`fabu`), its address, or its number, as text or not.
+fn pane_ref(arguments: &Json) -> Result<Option<PaneRef>, String> {
+    match arguments.get("pane") {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Str(text)) if text.trim().is_empty() => Ok(None),
+        Some(Json::Str(text)) => Ok(Some(PaneRef::parse(text))),
+        Some(_) => number(arguments, "pane").map(|n| n.map(|n| PaneRef::Number(PaneId(n)))),
+    }
 }
 
 /// A yes or no argument: no if not given, refused if anything else.

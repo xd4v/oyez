@@ -160,11 +160,21 @@ pub fn unmarked(source: &str, sinks: &[&str]) -> Vec<usize> {
             })
         };
         let taking = |at: &usize| !line[..*at].ends_with("let ") && !arm(*at);
-        let sunk = sinks.iter().flat_map(|sink| line.match_indices(sink).map(|(at, _)| at).filter(taking));
-        sunk.map(|at| &line[at..]).any(|after| {
+        let sunk = sinks.iter().flat_map(|sink| line.match_indices(sink).map(|(at, sink)| (at, sink.len())));
+        sunk.filter(|(at, _)| taking(at)).map(|(at, sink)| (&line[at..], sink)).any(|(after, sink)| {
             let words = after.find("format!(").or_else(|| after.find('"'));
             let prefix = |at: usize| literal(&after[at..]).is_some_and(|words| only_a_prefix(&words));
-            words.is_some_and(|at| !after[..at].ends_with("say!(") && !after.contains("say!(") && !prefix(at))
+            // A lone word read by a call of its own past the sink (`failed: text("failed")`) is a key.
+            let key = |at: usize| {
+                let called = after[..at].strip_suffix('(').and_then(|before| before.chars().last());
+                at > sink
+                    && called.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    && literal(&after[at..])
+                        .is_some_and(|words| words.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            };
+            words.is_some_and(|at| {
+                !after[..at].ends_with("say!(") && !after.contains("say!(") && !prefix(at) && !key(at)
+            })
         })
     };
     let lines = code.lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//"));
@@ -232,8 +242,10 @@ mod tests {
                       self.trouble = Some(format!(\"not saved: {e}\").into());\n\
                       let c = Err(why); // \"quoted\" in a comment\n\
                       if let Err(printed) = git::run(&copy, &[\"worktree\", \"repair\"]) {\n\
-                      Err(e) => Err(format!(\"{e}\")),\n";
-        assert_eq!(unmarked(source, &SINKS), [1, 3, 6, 9], "a pattern takes no words; what comes after it may");
+                      Err(e) => Err(format!(\"{e}\")),\n\
+                      failed: text(\"failed\")?,\n\
+                      return Err(\"locked\");\n";
+        assert_eq!(unmarked(source, &SINKS), [1, 3, 6, 9, 11], "a pattern takes no words; what comes after it may");
         let printed = "eprintln!(\"oyez: cannot {message}\");\nprintln!(\"{bar} starting {}\", name);\n";
         assert_eq!(unmarked(printed, &PRINTED), [1], "stdout is output and the terminal's own lines");
         let prefixed = "eprintln!(\"oyez status: {}\", say!(\"say working\"));\neprintln!(\"oyez mcp: {e}\");\n\

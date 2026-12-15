@@ -436,14 +436,14 @@ fn what_an_agent_writes_is_told_to_the_app_to_commit_under_its_name() {
 
 #[test]
 fn an_agent_runs_a_command_beside_its_pane_and_waits_for_it() {
-    use oyez_core::protocol::{Reply, Request};
+    use oyez_core::protocol::{PaneRef, Reply, Request};
     use oyez_core::space::PaneId;
     use oyez_core::task::TaskId;
     let vault = Vault::new();
     let (path, heard) = fake_app(
         "run",
         vec![
-            Ok(Reply::Pane { pane: PaneId(3) }),
+            Ok(Reply::Pane { pane: PaneId(3), handle: Some("fabu".into()) }),
             Ok(Reply::Said { text: "still running \u{b7} 1m 00s".into() }),
             Ok(Reply::Said { text: "test drag ... ok".into() }),
             Ok(Reply::Said { text: "pane 1 \u{b7} bash start.sh\nTraceback".into() }),
@@ -451,8 +451,8 @@ fn an_agent_runs_a_command_beside_its_pane_and_waits_for_it() {
     );
     let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), None);
     let (failed, said) = call(&mut server, "run", r#"{"command":"cargo test","name":"tests","show_now":true}"#);
-    assert!(!failed && said.contains("pane 3") && said.contains("wait_for_exit"), "{said}");
-    let (failed, said) = call(&mut server, "wait_for_exit", r#"{"pane":3}"#);
+    assert!(!failed && said.contains("fabu") && !said.contains("pane 3") && said.contains("wait_for_exit"), "{said}");
+    let (failed, said) = call(&mut server, "wait_for_exit", r#"{"pane":"fabu"}"#);
     assert!(!failed && said.starts_with("still running"), "{said}");
     let (_, said) = call(&mut server, "read_pane", r#"{"pane":3,"lines":20}"#);
     assert_eq!(said, "test drag ... ok");
@@ -472,8 +472,13 @@ fn an_agent_runs_a_command_beside_its_pane_and_waits_for_it() {
                 name: Some("tests".into()),
                 now: true,
             },
-            Request::WaitForExit { task: task.clone(), pane: PaneId(3), seconds: 60 },
-            Request::ReadPane { task: task.clone(), caller: Some(PaneId(0)), pane: Some(PaneId(3)), lines: 20 },
+            Request::WaitForExit { task: task.clone(), pane: PaneRef::Named("fabu".into()), seconds: 60 },
+            Request::ReadPane {
+                task: task.clone(),
+                caller: Some(PaneId(0)),
+                pane: Some(PaneRef::Number(PaneId(3))),
+                lines: 20,
+            },
             Request::ReadPane { task, caller: Some(PaneId(0)), pane: None, lines: 100 },
         ],
         "its own pane and task, a minute at most, as asked"
@@ -512,14 +517,14 @@ fn with_agents_panes_off_an_agent_has_no_tool_to_open_one() {
 
 #[test]
 fn the_other_live_tools_name_their_pane_and_the_space() {
-    use oyez_core::protocol::{Code, Refusal, Reply, Request};
+    use oyez_core::protocol::{Code, PaneRef, Refusal, Reply, Request};
     use oyez_core::space::PaneId;
     use oyez_core::task::TaskId;
     let vault = Vault::new();
     let (path, heard) = fake_app(
         "panes",
         vec![
-            Ok(Reply::Pane { pane: PaneId(5) }),
+            Ok(Reply::Pane { pane: PaneId(5), handle: None }),
             Err(Refusal::new(Code::Failed, "pane 0 is your own")),
             Ok(Reply::Said { text: "pane 0 \u{b7} Claude Code".into() }),
         ],
@@ -546,7 +551,7 @@ fn the_other_live_tools_name_their_pane_and_the_space() {
                 cwd: Some("/tmp".into()),
                 name: Some("Snyk token".into()),
             },
-            Request::ClosePane { task: task.clone(), caller: Some(PaneId(0)), pane: PaneId(0) },
+            Request::ClosePane { task: task.clone(), caller: Some(PaneId(0)), pane: PaneRef::Number(PaneId(0)) },
             Request::OpenSpace { task },
         ]
     );
@@ -559,7 +564,7 @@ fn an_agent_s_requests_carry_its_pane_s_secret_and_one_without_it_hears_to_recon
     use oyez_core::space::PaneId;
     let vault = Vault::new();
     let secret = Secret::random();
-    let (path, heard) = fake_app_sent("secret", vec![Ok(Reply::Pane { pane: PaneId(3) })]);
+    let (path, heard) = fake_app_sent("secret", vec![Ok(Reply::Pane { pane: PaneId(3), handle: None })]);
     let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), Some(secret));
     let (failed, said) = call(&mut server, "run", r#"{"command":"ls"}"#);
     assert!(!failed, "{said}");

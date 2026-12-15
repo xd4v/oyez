@@ -5,7 +5,7 @@
 //! most one repaint per frame. Each frame takes only the rows that changed, re-shapes just those,
 //! and keeps the rest from before.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +35,8 @@ use crate::shell::ShellStart;
 use crate::theme::motion::RESIZE_SETTLE;
 use crate::theme::{colour, hex, layout, terminal, text};
 use oyez_core::agents::{self, Agent, Running};
+use oyez_core::space::PaneId;
+use oyez_core::task::TaskId;
 use oyez_terminal::drawn;
 
 actions!(terminal, [Copy, Paste, ClearPane, ClearScreen, Find, FindNext, FindPrevious]);
@@ -74,6 +76,38 @@ pub struct OpenFile {
 impl EventEmitter<OpenFile> for TerminalView {}
 
 impl EventEmitter<crate::board::OpenTask> for TerminalView {}
+
+/// A pane's handle was ⌘-clicked: the space shows that pane and puts the keyboard in it.
+pub struct GoToPane(pub String);
+
+impl EventEmitter<GoToPane> for TerminalView {}
+
+/// The handles of a space's panes and its task, shared by its terminals, so ⌘ over one (`fabu`,
+/// `fix-auth/fabu`) finds it: a handful, held in memory, read off the UI thread.
+#[derive(Clone, Default)]
+pub struct SpaceHandles(Arc<std::sync::RwLock<Handles>>);
+
+/// A space's task, and its panes' handles.
+type Handles = (Option<TaskId>, BTreeMap<PaneId, String>);
+
+impl SpaceHandles {
+    pub fn set(&self, task: Option<TaskId>, handles: BTreeMap<PaneId, String>) {
+        if let Ok(mut shared) = self.0.write() {
+            *shared = (task, handles);
+        }
+    }
+
+    /// The pane `written` names, as a link to it.
+    fn link(&self, written: &str) -> Option<Opens> {
+        let shared = self.0.read().ok()?;
+        let (task, handles) = &*shared;
+        let found = match task {
+            Some(task) => oyez_core::pane_handles::find(written, task, handles).ok()?,
+            None => *handles.iter().find(|(_, handle)| handle.as_str() == written)?.0,
+        };
+        Some(Opens::Pane(handles.get(&found)?.clone()))
+    }
+}
 
 /// ⌘V held an image that could not be saved to paste its path: why, for the status bar.
 pub struct NotPasted(pub String);
@@ -127,6 +161,8 @@ pub struct TerminalView {
     window: gpui::WindowId,
     /// Where a task named on screen is found, once its space says.
     tasks: Option<crate::file_links::TaskScope>,
+    /// Its space's panes, by handle: ⌘ over one underlines it.
+    handles: Option<SpaceHandles>,
     /// What the pane's agent last said (decisions.md §7), shown in the header.
     agent: Option<Agent>,
     /// Draws the header again when the agent's own command's label next reads differently.
@@ -148,6 +184,8 @@ pub struct TerminalView {
     /// What the header says: the program, or your shell, unless the pane was named.
     title: SharedString,
     name: Option<SharedString>,
+    /// Its handle (`pane_handles`), given by its space.
+    handle: Option<SharedString>,
     /// The header's field while the pane is being named.
     renaming: Option<(Entity<InputState>, Vec<Subscription>)>,
     /// One of two or more tabs in its pane: the strip is its header, and it draws none.
@@ -311,7 +349,41 @@ impl TerminalView {
         if let Some(pid) = session.as_ref().ok().and_then(Session::pid) {
             crate::test_support::ends_with_the_test(pid);
         }
+        TerminalView::over(session, title, window, cx)
+    }
 
+    /// A pane with no program, showing what it is fed (`Session::fed`, `feeder`): a column's run
+    /// of hooks, each of its programs on a terminal of its own. `restore`, what it showed before,
+    /// first. No cursor: nothing types into it.
+    pub fn fed(restore: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) -> TerminalView {
+        let mut shown = restore;
+        shown.extend_from_slice(b"\x1b[?25l");
+        let session = Session::fed(Options {
+            program: None,
+            working_directory: None,
+            env: HashMap::new(),
+            size: GridSize { columns: 80, lines: 24 },
+            cell_width: 7,
+            cell_height: terminal::ROW_HEIGHT as u16,
+            scrollback: terminal::SCROLLBACK,
+            restore: shown,
+            palette: terminal::PALETTE,
+        });
+        TerminalView::over(Ok(session), SharedString::default(), window, cx)
+    }
+
+    /// What writes into it, when it has no program (`fed`).
+    pub fn feeder(&self) -> Option<oyez_terminal::session::Feeder> {
+        self.session.as_ref().ok()?.feeder()
+    }
+
+    /// A pane over `session`, its header saying `title` until it is named.
+    fn over(
+        session: Result<Session, String>,
+        title: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TerminalView {
         let wakeups = session.as_ref().ok().map(|session| {
             let wakeup = session.wakeup();
             cx.spawn(async move |this, cx| {
@@ -402,6 +474,7 @@ impl TerminalView {
             link: LinkHover::default(),
             window: window.window_handle().window_id(),
             tasks: None,
+            handles: None,
             agent: None,
             _agent_tick: None,
             run: None,
@@ -413,6 +486,7 @@ impl TerminalView {
             running_ticks: 0,
             title,
             name: None,
+            handle: None,
             renaming: None,
             in_strip: false,
             text_size: terminal::TEXT_SIZE,
@@ -530,15 +604,51 @@ impl TerminalView {
         self.tasks = Some(scope);
     }
 
+    /// Its space's panes' handles: ⌘ over one underlines it.
+    pub fn set_handles(&mut self, handles: SpaceHandles) {
+        self.handles = Some(handles);
+    }
+
     pub fn set_name(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         self.name = name.map(SharedString::from);
         cx.notify();
     }
 
+    /// Its handle (`pane_handles`): what its tab and header lead with.
+    pub fn set_handle(&mut self, handle: Option<String>, cx: &mut Context<Self>) {
+        self.handle = handle.map(SharedString::from);
+        cx.notify();
+    }
+
+    /// What it is for as said to an agent, after its handle: a command whole (`cargo test
+    /// --workspace`), a run's after it ended; without a handle, its whole name.
+    pub fn listed_what_for(&self) -> Option<String> {
+        if self.handle.is_none() {
+            return Some(self.header_name().to_string());
+        }
+        let line = self.running.as_ref().and_then(|(_, _, running)| running.line.as_deref());
+        let run = self.run.as_ref().map(|run| run.command.as_str());
+        let agent = self.agent.as_ref().and_then(|agent| agent.harness.as_deref());
+        oyez_core::pane_handles::what_for_whole(self.name.as_deref(), line.or(run), agent)
+    }
+
+    /// What it is for, beside its handle in grey: the name given it, else what runs in it, else its
+    /// agent; `None` at its prompt.
+    fn what_for(&self) -> Option<SharedString> {
+        let running = self.running.as_ref().and_then(|(_, _, running)| running.line.as_deref());
+        let run = self.run.as_ref().filter(|run| run.ended.is_none()).map(|run| run.command.as_str());
+        let agent = self.agent.as_ref().and_then(|agent| agent.harness.as_deref());
+        oyez_core::pane_handles::what_for(self.name.as_deref(), running.or(run), agent).map(SharedString::from)
+    }
+
     /// Turns the header into a field for naming the pane: Return or clicking away keeps the name,
     /// Escape leaves it as it was.
     pub fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.name.clone().unwrap_or_else(|| self.title.clone());
+        // What it is for, beside its handle; without one, its whole name.
+        let current = match &self.handle {
+            Some(_) => self.name.clone().or_else(|| self.what_for()).unwrap_or_default(),
+            None => self.name.clone().unwrap_or_else(|| self.title.clone()),
+        };
         let input = cx.new(|cx| InputState::new(window, cx));
         // Selected, so typing replaces it.
         input.update(cx, |input, cx| {
@@ -599,10 +709,16 @@ impl TerminalView {
         }
     }
 
-    /// What its tab shows: the header's name, and its agent's dot.
+    /// What its tab shows: its handle and what it is for, else the header's name; and its agent's
+    /// dot.
     pub fn face(&self) -> crate::pane::Face {
+        let label = match &self.handle {
+            Some(_) => self.what_for().unwrap_or_default(),
+            None => self.header_name(),
+        };
         crate::pane::Face {
-            label: self.header_name(),
+            handle: self.handle.clone(),
+            label,
             dot: self.agent.as_ref().map(DotState::of_agent),
             unsaved: false,
         }
@@ -791,8 +907,15 @@ impl TerminalView {
         (self.header_name().to_string(), self.header_right().map(|(words, _)| words))
     }
 
-    /// The header's name: one you gave the pane, else the agent in it, else its program.
+    /// The header's name: its handle and what it is for (`tamo claude`); without a handle, one you
+    /// gave the pane, else the agent in it, else its program.
     fn header_name(&self) -> SharedString {
+        if let Some(handle) = &self.handle {
+            return match self.what_for() {
+                Some(what_for) => format!("{handle} {what_for}").into(),
+                None => handle.clone(),
+            };
+        }
         let harness = self.agent.as_ref().and_then(|agent| agent.harness.as_deref());
         let run = self.run.as_ref().map(|run| SharedString::from(run.command.clone()));
         self.name.clone().or(run).unwrap_or_else(|| {
@@ -986,11 +1109,16 @@ impl TerminalView {
         };
         let (folder, home) = (session.folder(), std::env::home_dir());
         let tasks = self.tasks.as_ref().map(|scope| scope.tasks(cx));
+        let handles = self.handles.clone();
         self.link.asked += 1;
         let asked = self.link.asked;
         let finding = cx.background_executor().spawn(async move {
-            let task = |written: &str| tasks.as_ref()?.find(written);
-            let link = links::find(&text, index, folder.as_deref(), home.as_deref(), links::kind_on_disk, task)?;
+            // A pane of the space, then a task of the vault.
+            let named = |written: &str| {
+                let pane = handles.as_ref().and_then(|handles| handles.link(written));
+                pane.or_else(|| tasks.as_ref()?.find(written).map(Opens::Task))
+            };
+            let link = links::find(&text, index, folder.as_deref(), home.as_deref(), links::kind_on_disk, named)?;
             Some((text.spans(link.chars), link.opens))
         });
         self.link._finding = Some(cx.spawn(async move |this, cx| {
@@ -1014,7 +1142,10 @@ impl TerminalView {
             && self.link.covers(at)
             && let Some((_, opens)) = &self.link.found
         {
-            crate::file_links::open(opens, cx);
+            match opens {
+                Opens::Pane(handle) => cx.emit(GoToPane(handle.clone())),
+                opens => crate::file_links::open(opens, cx),
+            }
             return;
         }
         let (Some(at), Some(button)) = (self.cell(event.position), term_button(event.button)) else { return };
@@ -1388,7 +1519,14 @@ impl Render for TerminalView {
             match self.rename_field(cx) {
                 Some(field) => header.child(field),
                 // At the right: what its agent is doing, else the command running at the prompt.
-                None => header.child(crate::pane::name(self.header_name())).children(self.header_right_element()),
+                None => {
+                    let name = match &self.handle {
+                        // Its header is its one tab, shown: bright.
+                        Some(handle) => crate::pane::named(handle.clone(), self.what_for(), true),
+                        None => crate::pane::name(self.header_name()),
+                    };
+                    header.child(name).children(self.header_right_element())
+                }
             }
         });
         let body = div()
@@ -2210,6 +2348,21 @@ mod tests {
         let told = told.borrow();
         assert_eq!(told.len(), 1, "told once, not every frame: {told:?}");
         assert_eq!(told[0].as_ref().and_then(|running| running.line.as_deref()), Some("cargo test"));
+    }
+
+    #[gpui::test]
+    fn what_runs_shows_beside_its_handle_and_goes_when_it_ends(cx: &mut TestAppContext) {
+        let script = "printf ready; sleep 0.3; printf '\\033]133;C;cmdline_url=/usr/local/bin/nodemon%%20app.js\\007'; \
+                      sleep 0.6; printf '\\033]133;D;0\\007'; sleep 5";
+        let (view, cx) = pane(script, "ready", cx);
+        view.update(cx, |view, cx| view.set_handle(Some("rizu".into()), cx));
+        let face = |view: &Entity<TerminalView>, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.face());
+        assert!(wait_for(&view, cx, |view, cx| face(view, cx).label == "nodemon"), "{:?}", face(&view, cx));
+        assert_eq!(face(&view, cx).handle.as_deref(), Some("rizu"));
+        assert_eq!(view.read_with(cx, |view, _| view.header_words().0), "rizu nodemon");
+        assert!(wait_for(&view, cx, |view, cx| face(view, cx).label.is_empty()), "ended: its handle alone");
+        view.update(cx, |view, cx| view.set_name(Some("dev server".into()), cx));
+        assert_eq!(face(&view, cx).label.as_ref(), "dev server");
     }
 
     #[gpui::test]

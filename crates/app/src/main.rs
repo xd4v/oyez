@@ -7,7 +7,6 @@ mod avatars;
 mod away;
 mod board;
 mod board_menu;
-mod check_pane;
 mod chrome;
 mod code_model;
 mod crashes;
@@ -22,6 +21,7 @@ mod first_run;
 mod form;
 mod gallery;
 mod hints;
+mod hooks_pane;
 mod images;
 mod keymap;
 mod menu;
@@ -123,6 +123,7 @@ fn command_action(command: keymap::Command) -> Box<dyn gpui::Action> {
         ResizeRight => Box::new(space_view::ResizeRight),
         EvenOut => Box::new(space_view::EvenOut),
         RenameTab => Box::new(space_view::RenameTab),
+        CopyAddress => Box::new(space_view::CopyAddress),
         TextBigger => Box::new(space_view::TextBigger),
         TextSmaller => Box::new(space_view::TextSmaller),
         TextReset => Box::new(space_view::TextReset),
@@ -166,7 +167,7 @@ fn command_action(command: keymap::Command) -> Box<dyn gpui::Action> {
         ConfirmDelete => Box::new(delete_sheet::ConfirmDelete),
         ShowDiff => Box::new(space_view::ShowDiff),
         SendSelection => Box::new(diff_pane::SendSelection),
-        SendOutput => Box::new(check_pane::SendOutput),
+        SendOutput => Box::new(hooks_pane::SendOutput),
         RetryMove => Box::new(workspace::RetryMove),
         GoTo => Box::new(workspace::GoTo),
         Vault1 => Box::new(workspace::SwitchVault1),

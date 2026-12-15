@@ -23,20 +23,21 @@ use oyez_terminal::session::working_directory;
 
 use crate::agents_model::AgentsModel;
 use crate::board::OpenTask;
-use crate::check_pane::{CheckEvent, CheckPane};
 use crate::diff_pane::{DiffEvent, DiffPane};
 use crate::dot::{DotState, dot};
+use crate::hooks_pane::{HooksEvent, HooksPane};
 use crate::pane::Face;
 use crate::preview::Previewed;
 use crate::reader::ReaderView;
 use crate::task_file::TaskFileView;
 use crate::terminal_view::{
-    Answered, Bell, CommandEnded, Exited, Interrupted, NotPasted, OpenFile, Renamed, RunningChanged, TerminalView,
+    Answered, Bell, CommandEnded, Exited, GoToPane, Interrupted, NotPasted, OpenFile, Renamed, RunningChanged,
+    SpaceHandles, TerminalView,
 };
 use crate::theme::{colour, layout, motion, text};
 use crate::vault_model::VaultModel;
 use oyez_core::agents::{Detail, Harness, Report};
-use oyez_core::protocol::{Refusal, Reply, Response};
+use oyez_core::protocol::{PaneRef, Refusal, Reply, Response};
 
 actions!(
     space,
@@ -56,6 +57,7 @@ actions!(
         ResizeRight,
         EvenOut,
         RenameTab,
+        CopyAddress,
         TextBigger,
         TextSmaller,
         TextReset,
@@ -123,12 +125,20 @@ impl Render for TabPreview {
             .text_color(colour::TEXT)
             .whitespace_nowrap()
             .children(self.face.dot.map(|state| dot(state, id, cx.reduce_motion())))
-            .child(self.face.label.clone())
+            .child(match self.face.handle.clone() {
+                Some(handle) => {
+                    let what_for = (!self.face.label.is_empty()).then(|| self.face.label.clone());
+                    crate::pane::named(handle, what_for, true)
+                }
+                None => div().child(self.face.label.clone()),
+            })
     }
 }
 
 pub struct SpaceView {
     layout: Layout,
+    /// Its panes' handles, shared with its terminals for ⌘-click.
+    handles: SpaceHandles,
     panes: HashMap<PaneId, Entity<TerminalView>>,
     program: Program,
     measured: Rc<RefCell<Measured>>,
@@ -194,6 +204,12 @@ pub struct SpaceView {
 }
 
 /// A tab closed, where it goes back, and what it comes back as.
+/// What chooses a new pane's handle: the clock, so two spaces opened alike differ, and the pane.
+fn handle_seed(pane: PaneId) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    (now.as_nanos() as u64) ^ pane.0.rotate_left(32)
+}
+
 struct ClosedTab {
     closed: Closed,
     reopens: Reopens,
@@ -301,14 +317,15 @@ struct Waiter {
     answer: Answer,
 }
 
-/// A pane showing something other than a terminal: the task's markdown, a file, the diff.
+/// A pane showing something other than a terminal: the task's markdown, a file, the diff, a
+/// column's run of hooks.
 #[derive(Clone)]
 enum FilePane {
     Task(Entity<TaskFileView>),
     Reader(Entity<ReaderView>),
     Diff(Entity<DiffPane>),
-    /// A hook's output, when it stopped the task's move: never saved, never reopened.
-    Check(Entity<CheckPane>),
+    /// A column's run of hooks: its workspace's, shown here while it is (never reopened).
+    Hooks(Entity<HooksPane>),
 }
 
 impl FilePane {
@@ -317,7 +334,7 @@ impl FilePane {
             FilePane::Task(view) => view.focus_handle(cx),
             FilePane::Reader(view) => view.focus_handle(cx),
             FilePane::Diff(view) => view.focus_handle(cx),
-            FilePane::Check(view) => view.focus_handle(cx),
+            FilePane::Hooks(view) => view.focus_handle(cx),
         }
     }
 }
@@ -353,8 +370,18 @@ impl gpui::EventEmitter<Rang> for SpaceView {}
 
 impl gpui::EventEmitter<NotPasted> for SpaceView {}
 
+/// ⌘L copied what the focused tab is: a terminal's address, a file's path. The status bar says it.
+pub struct AddressCopied(pub String);
+
+impl gpui::EventEmitter<AddressCopied> for SpaceView {}
+
 /// A task's id ⌘-clicked in one of its panes: the window goes to that task's space.
 impl gpui::EventEmitter<OpenTask> for SpaceView {}
+
+/// A run of hooks closed here (⌘W): one that has ended is let go.
+pub struct HooksClosed(pub Entity<HooksPane>);
+
+impl gpui::EventEmitter<HooksClosed> for SpaceView {}
 
 /// Where a space is saved: a vault, and the space's task (`None` until tasks open, M2.3).
 #[derive(Clone, Debug)]
@@ -523,7 +550,7 @@ impl SpaceView {
     pub fn task_file(&self) -> Option<&Entity<TaskFileView>> {
         self.files.values().find_map(|file| match file {
             FilePane::Task(view) => Some(view),
-            FilePane::Reader(_) | FilePane::Diff(_) | FilePane::Check(_) => None,
+            FilePane::Reader(_) | FilePane::Diff(_) | FilePane::Hooks(_) => None,
         })
     }
 
@@ -537,7 +564,7 @@ impl SpaceView {
         let wanted = |file: &FilePane| match file {
             FilePane::Reader(_) => reader,
             FilePane::Task(_) => !reader,
-            FilePane::Diff(_) | FilePane::Check(_) => false,
+            FilePane::Diff(_) | FilePane::Hooks(_) => false,
         };
         self.files.iter().find(|(_, file)| wanted(file)).map(|(pane, _)| *pane)
     }
@@ -613,66 +640,91 @@ impl SpaceView {
 
     /// Tells the diff and a hook's output which agent what they send goes to, by its tab's name.
     fn tell_diff_its_agent(&self, cx: &mut Context<Self>) {
-        let agent = self.agent_pane(cx).and_then(|pane| self.face(pane, cx)).map(|face| face.label);
+        let agent = self.agent_pane(cx).and_then(|pane| self.face(pane, cx)).map(|face| face.said());
         let senders: Vec<FilePane> = self.files.values().cloned().collect();
         for file in senders {
             match file {
                 FilePane::Diff(view) => view.update(cx, |view, cx| view.set_agent(agent.clone(), cx)),
-                FilePane::Check(view) => view.update(cx, |view, cx| view.set_agent(agent.clone(), cx)),
+                FilePane::Hooks(view) => view.update(cx, |view, cx| view.set_agent(agent.clone(), cx)),
                 FilePane::Task(_) | FilePane::Reader(_) => {}
             }
         }
     }
 
-    /// A hook's output, when it stopped the task's move: a tab at the end of the agent's pane's
-    /// strip (else the focused pane's), shown, a coral dot on it; the one before goes. Its tab,
-    /// which `read_pane` reads.
-    pub fn show_check(
+    /// A column's run of hooks, shown where an agent's panes go (`place_for_agent`), beside the
+    /// space's agent, the keyboard left where it was; `front`, focused, its task clicked to see it.
+    /// Another run's goes. Its tab, which `read_pane` reads.
+    pub fn show_hooks(
         &mut self,
-        title: String,
-        output: String,
-        ended: String,
-        message: String,
+        view: Entity<HooksPane>,
+        front: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PaneId {
-        self.close_checks(window, cx);
-        if let Some(agent) = self.agent_pane(cx).filter(|pane| self.layout.tabs().contains(pane)) {
-            self.layout.focus(agent);
+        let shown = self.files.iter().find(|(_, file)| matches!(file, FilePane::Hooks(shown) if *shown == view));
+        let tab = match shown.map(|(tab, _)| *tab) {
+            Some(tab) => tab,
+            None => {
+                self.close_hooks(window, cx);
+                let tab = self.layout.reserve();
+                let subscriptions = vec![
+                    cx.observe(&view, |_, _, cx| cx.notify()),
+                    cx.subscribe(&view, |space, view, event: &HooksEvent, cx| {
+                        if let HooksEvent::Send(message) = event {
+                            let sent = space.send_to_agent(message, cx).map(|(agent, _)| agent);
+                            view.update(cx, |view, cx| view.sent(sent, cx));
+                        }
+                    }),
+                ];
+                self._subscriptions.insert(tab, subscriptions);
+                self.files.insert(tab, FilePane::Hooks(view));
+                let agent = self.agent_pane(cx).filter(|pane| self.layout.tabs().contains(pane));
+                let beside = agent.unwrap_or_else(|| self.layout.focused());
+                let room = self.fits_beside(beside, Axis::Row);
+                if !self.layout.place_for_agent(beside, tab, room) {
+                    self.layout.place_as_tab(beside, tab);
+                }
+                self.tell_diff_its_agent(cx);
+                self.show_strips(cx);
+                self.note_changes(cx);
+                tab
+            }
+        };
+        if front && self.layout.focus(tab) {
+            self.focus_pane(window, cx);
         }
-        let tab = self.layout.new_tab();
-        let view = cx.new(|cx| CheckPane::new(title, output, ended, message, cx));
-        let subscriptions = vec![
-            cx.observe(&view, |_, _, cx| cx.notify()),
-            cx.subscribe(&view, |space, _, event: &CheckEvent, cx| match event {
-                CheckEvent::Send(message) => drop(space.send_to_agent(message, cx)),
-            }),
-        ];
-        self._subscriptions.insert(tab, subscriptions);
-        self.files.insert(tab, FilePane::Check(view));
-        self.tell_diff_its_agent(cx);
-        self.show_strips(cx);
-        self.focus_pane(window, cx);
         cx.notify();
         tab
     }
 
-    /// A hook's output let go: its move went on.
-    pub fn close_checks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let checks: Vec<PaneId> =
-            self.files.iter().filter(|(_, file)| matches!(file, FilePane::Check(_))).map(|(tab, _)| *tab).collect();
-        for tab in checks {
+    /// The run of hooks shown here goes from view: its move went on, or another run replaced it.
+    pub fn close_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown: Vec<PaneId> =
+            self.files.iter().filter(|(_, file)| matches!(file, FilePane::Hooks(_))).map(|(tab, _)| *tab).collect();
+        for tab in shown {
             self.close(tab, window, cx);
         }
     }
 
-    /// A hook's output shown, for tests.
+    /// The run of hooks shown here, its tab and view, for tests.
     #[cfg(test)]
-    pub fn check_output(&self, cx: &App) -> Option<String> {
-        self.files.values().find_map(|file| match file {
-            FilePane::Check(view) => Some(view.read(cx).output().to_string()),
+    pub fn hooks(&self) -> Option<(PaneId, &Entity<HooksPane>)> {
+        self.files.iter().find_map(|(tab, file)| match file {
+            FilePane::Hooks(view) => Some((*tab, view)),
             _ => None,
         })
+    }
+
+    /// The tab the keyboard is in, for tests.
+    #[cfg(test)]
+    pub fn focused_tab(&self) -> PaneId {
+        self.layout.focused()
+    }
+
+    /// What the run of hooks shown here shows, for tests.
+    #[cfg(test)]
+    pub fn hooks_output(&self, cx: &App) -> Option<String> {
+        self.hooks().map(|(_, view)| view.read(cx).tail_text(usize::MAX, cx))
     }
 
     /// A note (from the diff, a hook's output, `oyez send`) typed into the agent's pane and sent, as
@@ -682,7 +734,7 @@ impl SpaceView {
         let pane = self.agent_pane(cx)?;
         let terminal = self.panes.get(&pane)?;
         terminal.update(cx, |terminal, _| terminal.send_message(note));
-        Some((self.face(pane, cx).map_or_else(|| format!("pane {}", pane.0).into(), |face| face.label), pane))
+        Some((self.face(pane, cx).map_or_else(|| format!("pane {}", pane.0).into(), |face| face.said()), pane))
     }
 
     /// A message for the space's agent, from `oyez send`: who got it and where, or why nobody did.
@@ -765,7 +817,7 @@ impl SpaceView {
     fn readers(&self) -> impl Iterator<Item = (PaneId, &Entity<ReaderView>)> {
         self.files.iter().filter_map(|(tab, file)| match file {
             FilePane::Reader(view) => Some((*tab, view)),
-            FilePane::Task(_) | FilePane::Diff(_) | FilePane::Check(_) => None,
+            FilePane::Task(_) | FilePane::Diff(_) | FilePane::Hooks(_) => None,
         })
     }
 
@@ -830,9 +882,9 @@ impl SpaceView {
             self.layout.focus(was);
             self.focus_pane(window, cx);
             cx.notify();
-            return Ok(Reply::Said { text: format!("showed the task's file beside pane {}", from.0) });
+            return Ok(Reply::Said { text: format!("showed the task's file beside {}", self.said_pane(from)) });
         }
-        let said = format!("opened {} beside pane {}", path.display(), from.0);
+        let said = format!("opened {} beside {}", path.display(), self.said_pane(from));
         self.open_file(from, path, line, None, window, cx);
         self.layout.focus(was);
         self.focus_pane(window, cx);
@@ -967,6 +1019,7 @@ impl SpaceView {
     fn empty(program: Program, cx: &mut Context<Self>) -> SpaceView {
         SpaceView {
             layout: Layout::default(),
+            handles: SpaceHandles::default(),
             panes: HashMap::new(),
             program,
             measured: Rc::default(),
@@ -1069,9 +1122,9 @@ impl SpaceView {
         let saving = self.saving.as_mut()?;
         saving.jobs += 1;
         let (number, store, last_write) = (saving.jobs, saving.store.clone(), saving.last_write.clone());
-        // A hook's output is never saved: it goes with the move it stopped.
+        // A run of hooks is its workspace's, never saved with the layout.
         let mut layout = self.layout.clone();
-        for tab in self.files.iter().filter(|(_, file)| matches!(file, FilePane::Check(_))).map(|(tab, _)| *tab) {
+        for tab in self.files.iter().filter(|(_, file)| matches!(file, FilePane::Hooks(_))).map(|(tab, _)| *tab) {
             layout.close_tab(tab);
         }
         let panes: Vec<(PaneId, Option<u32>, Option<PathBuf>)> = layout
@@ -1181,8 +1234,8 @@ impl SpaceView {
                 terminal.read(cx).is_running() || self.runs.get(&pane).is_some_and(|entry| entry.run.ended.is_none());
             if busy {
                 return Err(Refusal::failed(oyez_core::say!(
-                    "pane {} is running something: wait for it, or run in a new pane",
-                    pane.0
+                    "{} is running something: wait for it, or run in a new pane",
+                    self.said_pane(pane)
                 )));
             }
             let mut run = Run::new(command.clone(), caller, now);
@@ -1195,7 +1248,7 @@ impl SpaceView {
             });
             self.runs.insert(pane, AgentRun { run, made: false });
             self.name_pane(pane, name, cx);
-            return Ok(Reply::Pane { pane });
+            return Ok(self.pane_reply(pane));
         }
         self.make_room_for_a_run(window, cx)?;
         // A pane of its own, out of view for now, in the folder its agent works in.
@@ -1221,7 +1274,7 @@ impl SpaceView {
             })
             .detach();
         }
-        Ok(Reply::Pane { pane })
+        Ok(self.pane_reply(pane))
     }
 
     /// Lets go of the oldest ended runs out of view while the space holds `MAX_RUNS` (each is a
@@ -1305,7 +1358,7 @@ impl SpaceView {
     pub fn wait_for_exit(&mut self, pane: PaneId, seconds: u64, answer: Answer, cx: &mut Context<Self>) {
         let Some(entry) = self.runs.get(&pane) else {
             let why = match self.panes.contains_key(&pane) {
-                true => Refusal::failed(oyez_core::say!("nothing was run in pane {} with run", pane.0)),
+                true => Refusal::failed(oyez_core::say!("nothing was run in {} with run", self.said_pane(pane))),
                 false => no_pane(pane),
             };
             return answer(Err(why));
@@ -1346,17 +1399,15 @@ impl SpaceView {
             };
         };
         let lines = lines.min(runs::MAX_READ_LINES);
-        // A hook's output: its last lines, as its tab shows them (kept in memory only, never stored).
-        if let Some(FilePane::Check(view)) = self.files.get(&pane) {
-            let output = view.read(cx).output();
-            let all: Vec<&str> = output.lines().collect();
-            let from = all.len().saturating_sub(usize::try_from(lines).unwrap_or(usize::MAX));
-            return Ok(Reply::Said { text: all[from..].join("\n") });
+        // A run of hooks: its last lines, as its terminal shows them.
+        if let Some(FilePane::Hooks(view)) = self.files.get(&pane) {
+            let text = view.read(cx).tail_text(usize::try_from(lines).unwrap_or(usize::MAX), cx);
+            return Ok(Reply::Said { text });
         }
         let terminal = self.panes.get(&pane).ok_or_else(|| no_pane(pane))?;
         let text = terminal.read(cx).tail_text(usize::try_from(lines).unwrap_or(usize::MAX));
         Ok(Reply::Said {
-            text: if text.is_empty() { format!("pane {} has printed nothing yet", pane.0) } else { text },
+            text: if text.is_empty() { format!("{} has printed nothing yet", self.said_pane(pane)) } else { text },
         })
     }
 
@@ -1383,14 +1434,39 @@ impl SpaceView {
             (false, _) => self.layout.place_for_agent(beside, pane, false),
         };
         if !placed {
-            return Err(Refusal::failed(oyez_core::say!("no place for a pane beside pane {}", beside.0)));
+            return Err(Refusal::failed(oyez_core::say!("no place for a pane beside {}", self.said_pane(beside))));
         }
         let cwd = cwd.or_else(|| caller.and_then(|caller| self.folder_of(caller, cx)));
         self.open(pane, cwd, window, cx);
         self.name_pane(pane, name, cx);
         self.note_changes(cx);
         cx.notify();
-        Ok(Reply::Pane { pane })
+        Ok(self.pane_reply(pane))
+    }
+
+    /// The pane a request opened, by its handle too.
+    fn pane_reply(&self, pane: PaneId) -> Reply {
+        Reply::Pane { pane, handle: self.layout.handle(pane).map(String::from) }
+    }
+
+    /// The pane an agent names (`read_pane`, `run`, `wait_for_exit`, `close_pane`): its number,
+    /// or its handle or address in this task (`pane_handles::find`), refused naming the panes there are.
+    pub fn find_pane(&self, named: &PaneRef) -> Result<PaneId, Refusal> {
+        match named {
+            PaneRef::Number(pane) => Ok(*pane),
+            PaneRef::Named(name) => {
+                let task = self
+                    .task
+                    .as_ref()
+                    .ok_or_else(|| Refusal::failed(oyez_core::say!("there is no pane {name} here")))?;
+                oyez_core::pane_handles::find(name, task, self.layout.handles()).map_err(Refusal::failed)
+            }
+        }
+    }
+
+    /// A pane as said to an agent: its handle (`fabu`), else `pane 3`.
+    fn said_pane(&self, pane: PaneId) -> String {
+        self.layout.handle(pane).map_or_else(|| format!("pane {}", pane.0), String::from)
     }
 
     /// An agent's name for a pane it opened (`open_pane`, `run`), as ⌘R names it: in its tab and
@@ -1413,26 +1489,29 @@ impl SpaceView {
     ) -> Response {
         if caller == Some(pane) {
             return Err(Refusal::failed(oyez_core::say!(
-                "pane {} is your own: an agent never closes its own pane",
-                pane.0
+                "{} is your own: an agent never closes its own pane",
+                self.said_pane(pane)
             )));
         }
         if !self.panes.contains_key(&pane) && !self.files.contains_key(&pane) {
             return Err(no_pane(pane));
         }
         if self.layout.tabs() == [pane] {
-            return Err(Refusal::failed(oyez_core::say!("pane {} is the last in its space: it stays", pane.0)));
+            return Err(Refusal::failed(oyez_core::say!(
+                "{} is the last in its space: it stays",
+                self.said_pane(pane)
+            )));
         }
         if let Some(FilePane::Reader(view)) = self.files.get(&pane)
             && view.read(cx).unsaved()
         {
             return Err(Refusal::failed(oyez_core::say!(
-                "pane {} has changes the person has not saved: it stays",
-                pane.0
+                "{} has changes the person has not saved: it stays",
+                self.said_pane(pane)
             )));
         }
         self.close(pane, window, cx);
-        Ok(Reply::Said { text: format!("closed pane {}", pane.0) })
+        Ok(Reply::Said { text: format!("closed {}", self.said_pane(pane)) })
     }
 
     /// The space's panes, a line each, as an agent reads them (MCP `open_space`).
@@ -1444,21 +1523,26 @@ impl SpaceView {
         lines.join("\n")
     }
 
-    /// How a pane is said to an agent: `pane 2 · bash start.sh`, `pane 3 · the task's diff`.
+    /// How a pane is said to an agent: `fabu · bash start.sh`, `pane 3 · the task's diff`.
     fn pane_line(&self, pane: PaneId, cx: &App) -> String {
         let said = match (self.panes.get(&pane), self.files.get(&pane)) {
             (Some(terminal), _) => {
-                let (name, right) = terminal.read(cx).header_words();
-                right.map_or(name.clone(), |right| format!("{name} \u{b7} {right}"))
+                let terminal = terminal.read(cx);
+                let words: Vec<String> =
+                    terminal.listed_what_for().into_iter().chain(terminal.header_words().1).collect();
+                match words.is_empty() {
+                    true => "a shell at its prompt".to_string(),
+                    false => words.join(" \u{b7} "),
+                }
             }
             (None, Some(FilePane::Task(_))) => "the task's file".to_string(),
             (None, Some(FilePane::Reader(_))) => "a file, read only".to_string(),
             (None, Some(FilePane::Diff(_))) => "the task's diff".to_string(),
-            (None, Some(FilePane::Check(_))) => "a hook's output".to_string(),
+            (None, Some(FilePane::Hooks(view))) => view.read(cx).face().label.to_string(),
             (None, None) => "empty".to_string(),
         };
         let seen = if self.layout.tabs().contains(&pane) { "" } else { " \u{b7} out of view" };
-        format!("pane {} \u{b7} {said}{seen}", pane.0)
+        format!("{} \u{b7} {said}{seen}", self.said_pane(pane))
     }
 
     /// A wait's time is up, its run still going: the agent hears so, with its last line.
@@ -1510,7 +1594,7 @@ impl SpaceView {
             FilePane::Task(view) => view.read(cx).face(),
             FilePane::Reader(view) => view.read(cx).face(),
             FilePane::Diff(view) => view.read(cx).face(),
-            FilePane::Check(view) => view.read(cx).face(),
+            FilePane::Hooks(view) => view.read(cx).face(),
         })
     }
 
@@ -1520,7 +1604,7 @@ impl SpaceView {
             Some(FilePane::Task(_)) => Reopens::TaskFile,
             Some(FilePane::Reader(view)) => Reopens::File(view.read(cx).path().to_path_buf()),
             Some(FilePane::Diff(_)) => Reopens::Diff,
-            Some(FilePane::Check(_)) => return None,
+            Some(FilePane::Hooks(_)) => return None,
             None => {
                 let folder = self.folder_of(tab, cx);
                 match self.agents.get(&tab) {
@@ -1577,6 +1661,9 @@ impl SpaceView {
         }
         let text_size = self.text_size;
         let name = self.layout.name(pane).map(String::from);
+        let handle = self.layout.give_handle(pane, handle_seed(pane)).to_string();
+        self.share_handles();
+        let handles = self.handles.clone();
         if let Some(cwd) = &cwd {
             self.opened_in.insert(pane, cwd.clone());
         }
@@ -1586,6 +1673,8 @@ impl SpaceView {
             let mut terminal = TerminalView::restored(program, cwd, env, restore, first, window, cx);
             terminal.set_text_size(text_size, cx);
             terminal.set_name(name, cx);
+            terminal.set_handle(Some(handle), cx);
+            terminal.set_handles(handles);
             if let Some(tasks) = tasks {
                 terminal.set_tasks(tasks);
             }
@@ -1625,6 +1714,11 @@ impl SpaceView {
                 space.open_file(pane, open.path.clone(), open.line, open.column, window, cx);
             }),
             cx.subscribe(&terminal, |_, _, open: &OpenTask, cx| cx.emit(OpenTask(open.0.clone()))),
+            cx.subscribe_in(&terminal, window, |space, _, go: &GoToPane, window, cx| {
+                if let Some(pane) = space.layout.by_handle(&go.0) {
+                    space.focus_pane_at(pane, window, cx);
+                }
+            }),
             cx.subscribe_in(&terminal, window, move |space, terminal, renamed: &Renamed, _, cx| {
                 space.layout.rename(pane, &renamed.0);
                 let name = space.layout.name(pane).map(String::from);
@@ -1733,8 +1827,13 @@ impl SpaceView {
         }
     }
 
-    /// Its terminal panes as search reads them: each pane's number, its name (a renamed tab's,
-    /// else its agent's, else `shell`), and what reads its text off the UI thread.
+    /// Tells its terminals its panes' handles as they are now.
+    fn share_handles(&self) {
+        self.handles.set(self.task.clone(), self.layout.handles().clone());
+    }
+
+    /// Its terminal panes as search reads them: each pane's number, its name (its handle and what
+    /// it is for, `search::pane_name_with`), and what reads its text off the UI thread.
     pub fn terminal_readers(&self, cx: &App) -> Vec<(u64, Arc<str>, oyez_terminal::session::Reader)> {
         self.layout
             .tabs()
@@ -1742,7 +1841,11 @@ impl SpaceView {
             .filter_map(|pane| {
                 let reader = self.panes.get(&pane)?.read(cx).reader()?;
                 let agent = self.agents.get(&pane).and_then(|agent| agent.harness.as_deref());
-                Some((pane.0, oyez_core::search::pane_name(self.layout.name(pane), agent), reader))
+                Some((
+                    pane.0,
+                    oyez_core::search::pane_name_with(self.layout.handle(pane), self.layout.name(pane), agent),
+                    reader,
+                ))
             })
             .collect()
     }
@@ -1797,6 +1900,9 @@ impl SpaceView {
             return;
         }
         let reopens = self.reopens(pane, cx);
+        if !in_view {
+            self.layout.release(pane);
+        }
         if in_view {
             let Some(closed) = self.layout.close_tab(pane) else { return };
             if let Some(reopens) = reopens.filter(|_| !self.runs.get(&pane).is_some_and(|entry| entry.made)) {
@@ -1817,13 +1923,16 @@ impl SpaceView {
         }
         self.runs.remove(&pane);
         self.reported.remove(&pane);
-        if let Some(FilePane::Task(view)) = self.files.remove(&pane) {
+        match self.files.remove(&pane) {
             // Saved before it goes, unsaved edits included.
-            view.update(cx, |view, cx| view.save_in_background(cx)).detach();
+            Some(FilePane::Task(view)) => view.update(cx, |view, cx| view.save_in_background(cx)).detach(),
+            Some(FilePane::Hooks(view)) => cx.emit(HooksClosed(view)),
+            _ => {}
         }
         if self.panes.remove(&pane).is_some() {
             self.agent_gone(pane, cx);
         }
+        self.share_handles();
         self.opened_in.remove(&pane);
         self.passes.remove(&pane);
         self.agents.remove(&pane);
@@ -1860,7 +1969,7 @@ impl SpaceView {
         match self.files.get(&self.layout.focused()) {
             Some(FilePane::Reader(view)) => view.update(cx, |view, cx| view.save(cx)),
             Some(FilePane::Task(view)) => view.update(cx, |view, cx| view.save_in_background(cx)).detach(),
-            Some(FilePane::Diff(_) | FilePane::Check(_)) | None => {}
+            Some(FilePane::Diff(_) | FilePane::Hooks(_)) | None => {}
         }
     }
 
@@ -1956,6 +2065,25 @@ impl SpaceView {
         cx.notify();
     }
 
+    /// ⌘L: what the focused tab is, to paste anywhere (`oyez-pane-names`): a terminal's address,
+    /// its task's id then its handle (`fix-auth/fabu`), a file's whole path; nothing for a diff or
+    /// a hook's output, whose ⌘L sends to the agent.
+    fn copy_address(&mut self, _: &CopyAddress, _: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.layout.focused();
+        let copied = match (self.layout.handle(tab), self.files.get(&tab)) {
+            (Some(handle), _) => Some(match &self.task {
+                Some(task) => format!("{task}/{handle}"),
+                None => handle.to_string(),
+            }),
+            (None, Some(FilePane::Task(view))) => Some(view.read(cx).path().to_string_lossy().into_owned()),
+            (None, Some(FilePane::Reader(view))) => Some(view.read(cx).path().to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let Some(copied) = copied else { return };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
+        cx.emit(AddressCopied(copied));
+    }
+
     fn rename_tab(&mut self, _: &RenameTab, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(terminal) = self.focused_terminal().cloned() {
             terminal.update(cx, |terminal, cx| terminal.start_rename(window, cx));
@@ -2006,7 +2134,7 @@ impl SpaceView {
         match self.files.get(&tab)? {
             FilePane::Reader(view) => Some(view.read(cx).path().to_path_buf()),
             FilePane::Task(view) => Some(view.read(cx).path().to_path_buf()),
-            FilePane::Diff(_) | FilePane::Check(_) => None,
+            FilePane::Diff(_) | FilePane::Hooks(_) => None,
         }
     }
 
@@ -2050,7 +2178,7 @@ impl SpaceView {
                 (None, Some(FilePane::Task(view))) => view.update(cx, |view, cx| view.set_in_strip(in_strip, cx)),
                 (None, Some(FilePane::Reader(view))) => view.update(cx, |view, cx| view.set_in_strip(in_strip, cx)),
                 (None, Some(FilePane::Diff(view))) => view.update(cx, |view, cx| view.set_in_strip(in_strip, cx)),
-                (None, Some(FilePane::Check(view))) => view.update(cx, |view, cx| view.set_in_strip(in_strip, cx)),
+                (None, Some(FilePane::Hooks(view))) => view.update(cx, |view, cx| view.set_in_strip(in_strip, cx)),
                 (None, None) => {}
             }
         }
@@ -2130,7 +2258,7 @@ impl SpaceView {
                                 .size_full()
                                 .child(view.clone())
                                 .into_any_element(),
-                            FilePane::Check(view) => div().size_full().child(view.clone()).into_any_element(),
+                            FilePane::Hooks(view) => div().size_full().child(view.clone()).into_any_element(),
                         }
                     }));
                 div()
@@ -2186,7 +2314,7 @@ impl SpaceView {
             (None, Some(FilePane::Task(view))) => view.update(cx, |view, cx| view.header_right_element(cx)),
             (None, Some(FilePane::Reader(view))) => view.update(cx, |view, cx| view.header_right_element(cx)),
             (None, Some(FilePane::Diff(view))) => view.read(cx).header_right_element(),
-            (None, Some(FilePane::Check(_))) => None,
+            (None, Some(FilePane::Hooks(_))) => None,
             (None, None) => None,
         };
         let measured = self.measured.clone();
@@ -2298,10 +2426,16 @@ impl SpaceView {
         let draggable = renaming.is_none();
         let label: AnyElement = match renaming {
             Some(field) => div().w(px(layout::TAB_RENAME_WIDTH)).child(field).into_any_element(),
-            None => {
-                let unsaved = if face.unsaved { "*" } else { "" };
-                crate::pane::name(format!("{}{unsaved}", face.label)).into_any_element()
-            }
+            None => match face.handle.clone() {
+                Some(handle) => {
+                    let what_for = (!face.label.is_empty()).then(|| face.label.clone());
+                    crate::pane::named(handle, what_for, bright).into_any_element()
+                }
+                None => {
+                    let unsaved = if face.unsaved { "*" } else { "" };
+                    crate::pane::name(format!("{}{unsaved}", face.label)).into_any_element()
+                }
+            },
         };
         let dragged = self.dragging_tab == Some(tab);
         let indicator = match self.drop {
@@ -2488,6 +2622,7 @@ impl Render for SpaceView {
             .on_action(cx.listener(|space, _: &ResizeDown, _, cx| space.nudge(Direction::Down, cx)))
             .on_action(cx.listener(Self::even_out))
             .on_action(cx.listener(Self::rename_tab))
+            .on_action(cx.listener(Self::copy_address))
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::reopen_tab))
             .on_action(cx.listener(Self::choose_file))
@@ -3432,6 +3567,81 @@ mod tests {
         settle(cx);
         let face = space.read_with(cx, |space, cx| space.face(tab, cx)).unwrap();
         assert_eq!(face.label.as_ref(), "logs");
+        let handle = space.read_with(cx, |space, _| space.layout.handle(tab).map(SharedString::from));
+        assert!(handle.is_some() && face.handle == handle, "what it is for named, never its handle");
+        // Drawn as `oyez-pane-names`: the handle, the tab's gap, what it is for.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (handle, what_for) = (cx.debug_bounds("pane-handle").unwrap(), cx.debug_bounds("pane-what-for").unwrap());
+        assert_eq!(what_for.origin.x - (handle.origin.x + handle.size.width), px(layout::TAB_GAP));
+    }
+
+    #[gpui::test]
+    fn every_terminal_tab_gets_a_handle_of_its_own_shown_in_its_tab(cx: &mut TestAppContext) {
+        let (space, cx) = space(cx);
+        cx.simulate_keystrokes("cmd-t cmd-d");
+        settle(cx);
+        let handles: Vec<String> = space.read_with(cx, |space, _| {
+            space.layout.tabs().iter().filter_map(|tab| space.layout.handle(*tab).map(String::from)).collect()
+        });
+        assert_eq!(handles.len(), 3, "{handles:?}");
+        assert!(handles.iter().all(|h| oyez_core::pane_handles::is_handle(h)), "{handles:?}");
+        let mut unique = handles.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), 3, "{handles:?}");
+        let tab = PaneId(focused(&space, cx));
+        let face = space.read_with(cx, |space, cx| space.face(tab, cx)).unwrap();
+        let given = space.read_with(cx, |space, _| space.layout.handle(tab).unwrap().to_string());
+        assert_eq!(face.handle.as_deref(), Some(given.as_str()));
+        assert_eq!(face.label.as_ref(), "", "a shell at its prompt: its handle alone");
+    }
+
+    #[gpui::test]
+    fn command_l_copies_a_terminal_s_address_and_a_file_s_path_and_says_so(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+        let (space, cx) = saved_space(cx, &vault.0, &vault.0);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let said = heard.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&space, move |_, copied: &AddressCopied, _| said.borrow_mut().push(copied.0.clone())).detach()
+        });
+        let handle = space.read_with(cx, |space, _| space.layout.handle(space.layout.focused()).unwrap().to_string());
+        cx.simulate_keystrokes("cmd-l");
+        settle(cx);
+        let clipboard = |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(clipboard(cx), Some(format!("fix-auth/{handle}")), "pasted anywhere, it names one pane");
+        // The task file, beside it in a fresh space: its whole path.
+        let file = space.read_with(cx, |space, cx| space.task_file().map(|view| view.read(cx).path().to_path_buf()));
+        let file = file.expect("the task file shown");
+        let focus = space.read_with(cx, |space, _| space.file_pane(false)).unwrap();
+        space.update_in(cx, |space, window, cx| {
+            space.layout.focus(focus);
+            space.focus_pane(window, cx);
+        });
+        settle(cx);
+        cx.simulate_keystrokes("cmd-l");
+        settle(cx);
+        assert_eq!(clipboard(cx), Some(file.to_string_lossy().into_owned()));
+        assert_eq!(*heard.borrow(), [format!("fix-auth/{handle}"), file.to_string_lossy().into_owned()]);
+    }
+
+    #[gpui::test]
+    fn a_space_saved_before_handles_gives_each_terminal_one_and_keeps_its_name(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+        let mut layout = Layout::default();
+        let (shell, file) = (layout.new_tab(), layout.new_tab());
+        layout.rename(shell, "server");
+        layout.focus(shell);
+        let panes = [(file, SavedPane { task_file: true, ..SavedPane::default() })].into();
+        space_file::save(&vault.0, &task(), &SavedSpace { layout, panes, arrange: None }).unwrap();
+        let (space, cx) = saved_space(cx, &vault.0, &vault.0);
+        let (handles, face) = space.read_with(cx, |space, cx| {
+            let handles: Vec<Option<String>> =
+                [PaneId(0), shell, file].iter().map(|tab| space.layout.handle(*tab).map(String::from)).collect();
+            (handles, space.face(shell, cx).unwrap())
+        });
+        assert!(handles[0].is_some() && handles[1].is_some(), "{handles:?}");
+        assert_eq!(handles[2], None, "a file's path is its handle");
+        assert_eq!(face.label.as_ref(), "server", "beside its handle, in grey");
     }
 
     #[gpui::test]
@@ -3531,6 +3741,7 @@ mod tests {
         let after = space.read_with(cx, |space, _| space.layout.clone());
         assert_eq!(after.root(), before.root(), "ratios included");
         assert_eq!(after.names(), before.names(), "under its name");
+        assert_eq!(after.handles(), before.handles(), "and its handle");
         let every_tab_runs = space.read_with(cx, |space, _| after.tabs().iter().all(|t| space.panes.contains_key(t)));
         assert!(every_tab_runs);
         cx.simulate_keystrokes("cmd-shift-t");
@@ -3866,10 +4077,11 @@ mod tests {
         use oyez_core::agents::{Detail, Report};
         let claude = Detail { harness: Some("claude".into()), command: Some("cargo test".into()), ..Detail::default() };
         let (name, right) = said(cx, Report::Working, claude);
-        assert_eq!(name, "Claude Code");
+        let handle = terminal.read_with(cx, |terminal, _| terminal.face().handle.unwrap());
+        assert_eq!(name, format!("{handle} claude"), "its handle, then its agent");
         assert!(right.as_deref().is_some_and(|right| right.starts_with("running cargo test \u{b7} ")), "{right:?}");
         let asks = Detail { message: Some("Claude needs your permission to use Bash".into()), ..Detail::default() };
-        assert_eq!(said(cx, Report::NeedsYou, asks), ("Claude Code".into(), Some("needs permission".into())));
+        assert_eq!(said(cx, Report::NeedsYou, asks), (format!("{handle} claude"), Some("needs permission".into())));
         // Typing or choosing answers nothing; Enter answers its prompt, and it runs what it asked to.
         cx.update(|window, cx| window.focus(&terminal.focus_handle(cx), cx));
         let header = |cx: &mut VisualTestContext| terminal.read_with(cx, |terminal, _| terminal.header_words()).1;
@@ -4687,6 +4899,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn command_clicking_a_pane_s_handle_goes_to_that_pane(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+        let mut layout = Layout::default();
+        let other = layout.new_tab();
+        layout.set_handle(PaneId(0), "tamo");
+        layout.set_handle(other, "rizu");
+        layout.focus(PaneId(0));
+        space_file::save(&vault.0, &task(), &SavedSpace { layout, panes: BTreeMap::new(), arrange: None }).unwrap();
+        let script = "printf 'results in rizu, not zofi'; exec cat";
+        let program = with_keymap(cx).map(|_| ("/bin/sh".to_string(), vec!["-c".to_string(), script.to_string()]));
+        let store = Store { vault: vault.0.clone(), task: task() };
+        let loaded = space_file::load_to_reopen(&vault.0, &task(), &vault.0);
+        let model = model(cx, &vault.0);
+        let (space, cx) = cx.add_window_view(move |window, cx| {
+            SpaceView::reopen(program, store, model, Opened::bare(loaded), window, cx)
+        });
+        let terminal = space.read_with(cx, |space, _| space.panes[&PaneId(0)].clone());
+        crate::test_support::until(|| {
+            settle_quick(cx);
+            terminal.read_with(cx, |terminal, _| terminal.screen_text().contains("zofi"))
+        });
+        let over = terminal.read_with(cx, |terminal, _| terminal.cell_point(0, 12));
+        cx.simulate_modifiers_change(gpui::Modifiers::command());
+        cx.simulate_mouse_move(over, None, gpui::Modifiers::command());
+        crate::test_support::until(|| {
+            settle_quick(cx);
+            !terminal.read_with(cx, |terminal, _| terminal.link_spans()).is_empty()
+        });
+        assert_eq!(terminal.read_with(cx, |terminal, _| terminal.link_spans()), [(0, 11..15)], "`rizu`, its comma out");
+        cx.simulate_click(over, gpui::Modifiers::command());
+        settle_quick(cx);
+        assert_eq!(space.read_with(cx, |space, _| space.layout.focused()), other, "that pane, its tab shown");
+    }
+
+    #[gpui::test]
     fn a_file_that_is_not_text_is_said_with_finder_offered(cx: &mut TestAppContext) {
         let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
         std::fs::create_dir_all(vault.0.join("work")).unwrap();
@@ -4876,7 +5123,9 @@ mod tests {
         space_file::save(&vault.0, &task(), &saved).unwrap();
 
         let (space, cx) = saved_space(cx, &vault.0, &vault.0);
-        assert!(space.read_with(cx, |space, _| space.layout == layout), "tree, ratio, name and focus");
+        let back = space.read_with(cx, |space, _| space.layout.clone());
+        let kept = |layout: &Layout| (layout.root().clone(), layout.names().clone(), layout.focused());
+        assert_eq!(kept(&back), kept(&layout), "tree, ratio, name and focus");
         let terminal = |pane| space.read_with(cx, |space, _| space.panes[&pane].clone());
         let (left_view, right_view) = (terminal(PaneId(0)), terminal(right));
         let folder = |view: &Entity<TerminalView>, cx: &mut VisualTestContext| {
@@ -5055,7 +5304,7 @@ mod tests {
         let ran =
             space.update_in(cx, |space, window, cx| space.run(Some(PaneId(0)), None, ToRun::new(command), window, cx));
         match ran {
-            Ok(Reply::Pane { pane }) => pane,
+            Ok(Reply::Pane { pane, .. }) => pane,
             other => panic!("{other:?}"),
         }
     }
@@ -5101,11 +5350,11 @@ mod tests {
         let shown = |cx: &mut VisualTestContext| space.read_with(cx, |space, _| space.layout.shown());
         let opened = space
             .update_in(cx, |space, window, cx| space.open_pane_beside(Some(PaneId(0)), false, None, None, window, cx));
-        let Ok(Reply::Pane { pane: next }) = opened else { panic!("{opened:?}") };
+        let Ok(Reply::Pane { pane: next, .. }) = opened else { panic!("{opened:?}") };
         assert_eq!(shown(cx), [PaneId(0), next], "alone: a pane beside it");
         let ran = space
             .update_in(cx, |space, window, cx| space.run(Some(PaneId(0)), None, ToRun::new("sleep 30"), window, cx));
-        let Ok(Reply::Pane { pane: run }) = ran else { panic!("{ran:?}") };
+        let Ok(Reply::Pane { pane: run, .. }) = ran else { panic!("{ran:?}") };
         cx.executor().advance_clock(oyez_core::runs::SHOW_AFTER);
         settle_quick(cx);
         assert_eq!(shown(cx), [PaneId(0), run], "two: shown in the pane next to it");
@@ -5113,7 +5362,7 @@ mod tests {
         assert_eq!(strip, [next, run]);
         let opened = space
             .update_in(cx, |space, window, cx| space.open_pane_beside(Some(PaneId(0)), false, None, None, window, cx));
-        let Ok(Reply::Pane { pane: third }) = opened else { panic!("{opened:?}") };
+        let Ok(Reply::Pane { pane: third, .. }) = opened else { panic!("{opened:?}") };
         assert_eq!(shown(cx), [PaneId(0), third], "open_pane too: no third pane");
         assert_eq!(space.read_with(cx, |space, _| space.layout.focused()), PaneId(0), "the keyboard stays");
     }
@@ -5125,7 +5374,7 @@ mod tests {
         let ran = space.update_in(cx, |space, window, cx| {
             space.run(Some(PaneId(0)), None, ToRun::new("read -r token").named("Snyk token").now(), window, cx)
         });
-        let Ok(Reply::Pane { pane }) = ran else { panic!("{ran:?}") };
+        let Ok(Reply::Pane { pane, .. }) = ran else { panic!("{ran:?}") };
         settle_quick(cx);
         assert_eq!(space.read_with(cx, |space, _| space.layout.shown()), [PaneId(0), pane], "at once, beside it");
         assert_eq!(space.read_with(cx, |space, _| space.layout.focused()), PaneId(0), "the keyboard where it was");
@@ -5140,7 +5389,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let ran = space
             .update_in(cx, |space, window, cx| space.run(Some(PaneId(0)), None, ToRun::new("sleep 30"), window, cx));
-        let Ok(Reply::Pane { pane }) = ran else { panic!("{ran:?}") };
+        let Ok(Reply::Pane { pane, .. }) = ran else { panic!("{ran:?}") };
         cx.executor().advance_clock(oyez_core::runs::SHOW_AFTER);
         settle_quick(cx);
         let strip = space.read_with(cx, |space, _| space.layout.pane_of(pane).map(|tabs| tabs.tabs().to_vec()));
@@ -5200,19 +5449,19 @@ mod tests {
         let opened = space.update_in(cx, |space, window, cx| {
             space.open_pane_beside(Some(PaneId(0)), false, None, Some("Snyk token".into()), window, cx)
         });
-        let Ok(Reply::Pane { pane }) = opened else { panic!("{opened:?}") };
+        let Ok(Reply::Pane { pane, .. }) = opened else { panic!("{opened:?}") };
         let (name, line) = named(&space, pane, cx);
         assert_eq!(name.as_deref(), Some("Snyk token"), "named as ⌘R names it");
         assert!(line.contains("Snyk token"), "and the agent reads it so: {line}");
         let ran = space.update_in(cx, |space, window, cx| {
             space.run(Some(PaneId(0)), None, ToRun::new("sleep 30").named("dev server"), window, cx)
         });
-        let Ok(Reply::Pane { pane: run }) = ran else { panic!("{ran:?}") };
+        let Ok(Reply::Pane { pane: run, .. }) = ran else { panic!("{ran:?}") };
         assert_eq!(named(&space, run, cx).0.as_deref(), Some("dev server"));
         // No name: as before, the command says what it is.
         let ran = space
             .update_in(cx, |space, window, cx| space.run(Some(PaneId(0)), None, ToRun::new("sleep 31"), window, cx));
-        let Ok(Reply::Pane { pane: unnamed }) = ran else { panic!("{ran:?}") };
+        let Ok(Reply::Pane { pane: unnamed, .. }) = ran else { panic!("{ran:?}") };
         assert_eq!(named(&space, unnamed, cx).0, None);
     }
 
@@ -5222,7 +5471,7 @@ mod tests {
         let (space, _agents, cx) = marking_space(&vault, cx);
         let opened = space
             .update_in(cx, |space, window, cx| space.open_pane_beside(Some(PaneId(0)), false, None, None, window, cx));
-        let Ok(Reply::Pane { pane }) = opened else { panic!("{opened:?}") };
+        let Ok(Reply::Pane { pane, .. }) = opened else { panic!("{opened:?}") };
         let terminal = space.read_with(cx, |space, _| space.panes[&pane].clone());
         crate::test_support::until(|| {
             settle_quick(cx);
@@ -5231,7 +5480,7 @@ mod tests {
         terminal.update(cx, |terminal, _| terminal.type_into("echo half"));
         let ran =
             space.update_in(cx, |space, window, cx| space.run(None, Some(pane), ToRun::new("echo whole"), window, cx));
-        assert_eq!(ran, Ok(Reply::Pane { pane }));
+        assert!(matches!(ran, Ok(Reply::Pane { pane: ran, .. }) if ran == pane), "{ran:?}");
         assert!(said(&wait(&space, pane, cx), cx).starts_with("ok"));
         let read = space.read_with(cx, |space, cx| space.read_pane(None, Some(pane), 1, cx));
         assert_eq!(read, Ok(Reply::Said { text: "whole".into() }), "not `halfecho whole`");
@@ -5303,13 +5552,23 @@ mod tests {
         assert!(alone.is_err_and(|refusal| refusal.message.contains("no other terminal")), "only its own");
         let opened = space
             .update_in(cx, |space, window, cx| space.open_pane_beside(Some(PaneId(0)), true, None, None, window, cx));
-        let Ok(Reply::Pane { pane }) = opened else { panic!("{opened:?}") };
+        let Ok(Reply::Pane { pane, handle: Some(handle) }) = opened else { panic!("{opened:?}") };
         let (panes, focused) = space.read_with(cx, |space, _| (space.layout.tabs(), space.layout.focused()));
         assert!(panes.contains(&pane) && focused == PaneId(0), "beside it, focus where it was");
+        let own = space.read_with(cx, |space, _| space.layout.handle(PaneId(0)).unwrap().to_string());
+        // By its handle, or its address in the task, as ⌘L copies it.
+        let found = |named: &str, cx: &mut VisualTestContext| {
+            space.read_with(cx, |space, _| space.find_pane(&PaneRef::Named(named.into())))
+        };
+        assert_eq!(found(&handle, cx), Ok(pane));
+        assert_eq!(found(&format!("fix-auth/{handle}"), cx), Ok(pane));
+        let unknown = found("zzzz", cx).unwrap_err().message;
+        assert!(unknown.contains("no pane zzzz") && unknown.contains(&handle) && unknown.contains(&own), "{unknown}");
+        assert!(found(&format!("other-task/{handle}"), cx).is_err(), "another task's: not reached");
         let ran = space.update_in(cx, |space, window, cx| {
             space.run(None, Some(pane), ToRun::new("echo one; echo two"), window, cx)
         });
-        assert_eq!(ran, Ok(Reply::Pane { pane }), "typed into it");
+        assert_eq!(ran, Ok(Reply::Pane { pane, handle: Some(handle.clone()) }), "typed into it");
         assert!(said(&wait(&space, pane, cx), cx).starts_with("ok"));
         let read = space.read_with(cx, |space, cx| space.read_pane(None, Some(pane), 2, cx));
         let Ok(Reply::Said { text }) = read else { panic!("{read:?}") };
@@ -5317,9 +5576,9 @@ mod tests {
         // "Check the terminal": no pane named, the agent's other one, said first.
         let other = space.read_with(cx, |space, cx| space.read_pane(Some(PaneId(0)), None, 2, cx));
         let Ok(Reply::Said { text }) = other else { panic!("{other:?}") };
-        assert!(text.starts_with(&format!("pane {} \u{b7} ", pane.0)) && text.ends_with("one\ntwo"), "{text}");
+        assert!(text.starts_with(&format!("{handle} \u{b7} ")) && text.ends_with("one\ntwo"), "{text}");
         let described = space.read_with(cx, |space, cx| space.describe(cx));
-        assert!(described.contains("pane 0") && described.contains(&format!("pane {}", pane.0)), "{described}");
+        assert!(described.contains(&own) && described.contains(&format!("{handle} \u{b7} ")), "{described}");
         assert!(described.contains("echo one; echo two"), "a run's pane by its command: {described}");
         let missing = space.read_with(cx, |space, cx| space.read_pane(None, Some(PaneId(99)), 5, cx));
         assert!(missing.is_err_and(|refusal| refusal.message.contains("no pane 99")));
@@ -5329,9 +5588,9 @@ mod tests {
         assert!(third.is_ok(), "{third:?}");
         let several = space.read_with(cx, |space, cx| space.read_pane(Some(PaneId(0)), None, 2, cx));
         let Ok(Reply::Said { text }) = several else { panic!("{several:?}") };
-        assert!(text.contains(&format!("pane {}", pane.0)) && text.contains("`pane`"), "{text}");
+        assert!(text.contains(&handle) && text.contains("`pane`"), "{text}");
         assert!(!text.contains("one\ntwo"), "none read: {text}");
-        assert!(!text.contains("pane 0 "), "only the others, its own left out: {text}");
+        assert!(!text.contains(&own), "only the others, its own left out: {text}");
     }
 
     fn settle_quick(cx: &mut VisualTestContext) {

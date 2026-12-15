@@ -110,7 +110,7 @@ pub fn said(window: &Window, cx: &App) -> Option<AnyElement> {
         .justify_end()
         .gap(px(layout::STATUS_LINK_GAP))
         .text_color(colour::TEXT_SECONDARY)
-        .child(div().flex_none().child("open"))
+        .child(div().flex_none().child(said.verb))
         .children(lock)
         .child(
             div()

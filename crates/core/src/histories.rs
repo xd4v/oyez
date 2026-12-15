@@ -18,7 +18,7 @@ pub fn dir(support: &Path, vault: &Path, task: &TaskId) -> PathBuf {
 }
 
 /// Where the vault at `vault` keeps its tasks' histories.
-fn vault_dir(support: &Path, vault: &Path) -> PathBuf {
+pub(crate) fn vault_dir(support: &Path, vault: &Path) -> PathBuf {
     // FNV-1a over the vault's path: a short name the same each launch, the path never spelt out.
     let key =
         vault.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
@@ -28,28 +28,51 @@ fn vault_dir(support: &Path, vault: &Path) -> PathBuf {
 }
 
 /// Keeps `panes` (their numbers and histories) as the task's, and only them: a pane closed since,
-/// or that kept nothing, leaves no file. Each written aside then moved into place.
+/// or that kept nothing, leaves no file. Each written aside then moved into place. What else the
+/// task keeps here (its run of hooks, `hook_run::keep`) is left as it is.
 pub fn keep(dir: &Path, panes: &[(u64, Vec<u8>)]) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let kept: Vec<&(u64, Vec<u8>)> = panes.iter().filter(|(_, history)| !history.is_empty()).collect();
-    if kept.is_empty() {
-        return forget(dir);
+    if !kept.is_empty() {
+        make_dir(dir)?;
     }
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     for (pane, history) in &kept {
-        let (path, aside) = (dir.join(pane.to_string()), dir.join(format!("{pane}.part")));
-        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&aside)?;
-        io::Write::write_all(&mut file, history)?;
-        std::fs::rename(&aside, &path)?;
+        write_only_yours(&dir.join(pane.to_string()), history)?;
     }
     let names: Vec<String> = kept.iter().map(|(pane, _)| pane.to_string()).collect();
-    for entry in std::fs::read_dir(dir)?.flatten() {
-        if !names.iter().any(|name| entry.file_name() == name.as_str()) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let pane = name.to_str().is_some_and(|name| name.trim_end_matches(".part").parse::<u64>().is_ok());
+        if pane && !names.iter().any(|kept| name == kept.as_str()) {
             std::fs::remove_file(entry.path())?;
         }
     }
+    // Nothing left: no folder.
+    if kept.is_empty() && std::fs::read_dir(dir)?.next().is_none() {
+        std::fs::remove_dir(dir)?;
+    }
     Ok(())
+}
+
+/// The task's folder here, readable only by you.
+pub(crate) fn make_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// `bytes` written to `path`, readable only by you: written aside, then moved into place.
+pub(crate) fn write_only_yours(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(".part");
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&aside)?;
+    io::Write::write_all(&mut file, bytes)?;
+    std::fs::rename(&aside, path)
 }
 
 /// The task's kept histories by pane, with when each was kept; none when nothing is kept.
@@ -96,26 +119,46 @@ pub fn text(history: &[u8]) -> Vec<String> {
     if history.is_empty() {
         return Vec::new();
     }
-    let mut plain = Vec::with_capacity(history.len());
-    let mut at = 0;
-    while at < history.len() {
-        match history[at] {
-            // `ESC [ … m` and any other CSI: its parameters, then its final byte.
-            0x1b if history.get(at + 1) == Some(&b'[') => {
-                at += 2;
-                while at < history.len() && !(0x40..=0x7e).contains(&history[at]) {
-                    at += 1;
+    plain(&String::from_utf8_lossy(history)).split('\n').map(String::from).collect()
+}
+
+/// What a terminal's output says as text: its escapes (colours, titles, the cursor's moves) left
+/// out, a line written over after a carriage return (a progress bar) only as it was left.
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // Where the line being written starts in `out`: a carriage return writes over it.
+    let mut line = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                // A control sequence: its parameters, up to its final byte.
+                Some('[') => while chars.next().is_some_and(|c| !('\x40'..='\x7e').contains(&c)) {},
+                // A string (a title, a link, a folder): up to its bell or its string terminator.
+                Some(']' | 'P' | '_' | '^') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
                 }
-                at += 1;
+                // A character set chosen: its one byte more.
+                Some('(' | ')' | '*' | '+') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\r' => out.truncate(line),
+            '\n' => {
+                out.push('\n');
+                line = out.len();
             }
-            0x1b => at += 2,
-            byte => {
-                plain.push(byte);
-                at += 1;
-            }
+            c if c.is_control() && c != '\t' => {}
+            c => out.push(c),
         }
     }
-    String::from_utf8_lossy(&plain).split("\r\n").map(String::from).collect()
+    out
 }
 
 /// Forgets every history kept for the vault at `vault`: a vault made there anew (the first run)
@@ -196,13 +239,27 @@ mod tests {
         let back = load(&task_dir);
         assert_eq!(back.keys().collect::<Vec<_>>(), [&3], "pane 0 closed since: gone");
         assert_eq!(back[&3].0, b"three again");
+        std::fs::write(task_dir.join("hooks"), "its run of hooks").unwrap();
         keep(&task_dir, &[]).unwrap();
         assert!(load(&task_dir).is_empty());
+        assert!(task_dir.join("hooks").exists(), "what else the task keeps here stays");
+        std::fs::remove_file(task_dir.join("hooks")).unwrap();
+        keep(&task_dir, &[]).unwrap();
+        assert!(!task_dir.exists(), "nothing left: no folder");
         keep(&task_dir, &[(1, b"one".to_vec())]).unwrap();
         forget(&task_dir).unwrap();
         assert!(!task_dir.exists(), "the task gone: its histories too");
         assert!(load(&root.join("never")).is_empty(), "nothing kept: nothing");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_terminal_s_output_reads_as_the_text_it_shows() {
+        assert_eq!(plain("\x1b[1m\x1b[32mCompiling\x1b[0m oyez\r\n"), "Compiling oyez\n", "colours");
+        assert_eq!(plain("Building [=> ] 1/3\rBuilding [==>] 3/3\r\ndone"), "Building [==>] 3/3\ndone", "a bar");
+        assert_eq!(plain("\x1b]0;title\x07a\x1b]8;;https://x\x1b\\b\x1b]8;;\x1b\\"), "ab", "titles, links");
+        assert_eq!(plain("\x1b(Ba\tb\x07\x1b[2K\x1b[1Gc"), "a\tbc", "a charset, a bell, a line cleared");
+        assert_eq!(plain("one\ntwo\r"), "one\n", "a line left empty");
     }
 
     #[test]
