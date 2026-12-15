@@ -81,6 +81,9 @@ pub mod colour {
     pub const BACKDROP: Rgba = Rgba { r: 10.0 / 255.0, g: 11.0 / 255.0, b: 14.0 / 255.0, a: 0.62 };
     /// Text on the blue of a solid button.
     pub const ON_YOU: Rgba = GROUND;
+    /// The brand's one light (`brand/oyez/tokens.css`): the box's slab, in About alone, where the
+    /// app says what `--help` says (decisions.md §2 About). Never text, never anywhere else.
+    pub const BONE: Rgba = hex(0xECE8DF);
     /// How strongly panes other than the focused one are drawn, so you see where you are: a veil
     /// of the ground colour over the finished pane, so every pixel mixes toward the ground alike
     /// (per-element opacity let glyphs show through their backgrounds). A feel dial (not in a
@@ -389,6 +392,29 @@ pub mod layout {
     pub const READER_GUTTER_GAP: f32 = S16;
     /// Lines shown above the one the reader opens at, so you see what leads to it. A feel dial.
     pub const READER_CONTEXT_LINES: u32 = 6;
+    /// About (`oyez-about`): its width, the padding around what it says and between its parts,
+    /// the space above its licences' hairline. The box spans it inside the padding, as tall as its
+    /// master is for that width.
+    pub const ABOUT_WIDTH: f32 = 460.0;
+    pub const ABOUT_PAD: f32 = S24;
+    pub const ABOUT_FOOT_PAD: f32 = S16;
+    pub const ABOUT_BOX_WIDTH: f32 = ABOUT_WIDTH - ABOUT_PAD * 2.0;
+    /// As tall as its master for that width, on whole pixels, as it is laid out.
+    pub const ABOUT_BOX_HEIGHT: f32 = 136.0;
+    /// The box's master (`oyez-box-bone.svg`): its slab, and its letters' inset from each side.
+    pub const BOX_MASTER: (f32, f32) = (522.0, 172.0);
+    pub const BOX_INSET: (f32, f32) = (50.0, 36.0);
+    pub const ABOUT_HEIGHT: f32 = TITLE_BAR_HEIGHT
+        + ABOUT_BOX_HEIGHT
+        + ABOUT_PAD
+        + super::text::BODY * super::text::LINE_HEIGHT * 2.0
+        + ABOUT_PAD
+        + ABOUT_FOOT_PAD
+        + HAIRLINE
+        + super::text::META * super::text::LINE_HEIGHT
+        + ABOUT_PAD;
+    /// The licences' window: the file reader, as tall as Settings.
+    pub const LICENCES_SIZE: (f32, f32) = (720.0, 660.0);
     /// Settings (`oyez-settings-agents`): its window, its tabs' column, its page's padding
     /// (vertical, horizontal) and the space between sections.
     pub const SETTINGS_SIZE: (f32, f32) = (960.0, 660.0);
@@ -825,6 +851,7 @@ mod tests {
             (DIFF_HUNK, 0x111217),
             (SYNTAX_VALUE, 0xB8BAC2),
             (SYNTAX_LITERAL, 0x74AEAE),
+            (BONE, 0xECE8DF),
         ];
         for (token, value) in golden {
             assert_eq!(token.a, 1.0);
@@ -1029,6 +1056,7 @@ mod tests {
             ("TAB_HOVER", TAB_HOVER),
             ("BACKDROP", BACKDROP),
             ("ON_YOU", ON_YOU),
+            ("BONE", BONE),
         ];
         // Every colour of the module, so a new one cannot be left out of the CSS.
         let source = include_str!("theme.rs");

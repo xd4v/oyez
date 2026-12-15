@@ -352,22 +352,23 @@ is the cover; the product is the pages. A Supreme box logo works because the tee
 a very good tee; VICE had a loud cover and long, quiet reporting inside. You are not using a loud
 tool: you are using a quiet tool from a loud brand, and that is why it feels cool.
 
-| Volume | Where                                                              | Its job                                | What it may use                                                                  |
-| ------ | ------------------------------------------------------------------ | -------------------------------------- | -------------------------------------------------------------------------------- |
-| Loud   | the site, launch posts, the film, social cards, stickers           | get noticed, get picked                | the box, display capitals, the whole width                                       |
-| Medium | the README, `oyez --help`                                          | be recognised, like the sign on a door | the box once, at the top; printed only when someone asks for it                  |
-| Quiet  | the app icon, the About window, the weekly "what you shipped" card | sign off; the work is the hero         | the box small, or the icon's `O.`; on the card, the work in big capitals, not us |
-| Silent | the app window, everyday command output                            | get out of the way                     | the product's own mono, hairlines and dots. No wordmark, no capitals, no Archivo |
+| Volume | Where                                                    | Its job                                | What it may use                                                                  |
+| ------ | -------------------------------------------------------- | -------------------------------------- | -------------------------------------------------------------------------------- |
+| Loud   | the site, launch posts, the film, social cards, stickers | get noticed, get picked                | the box, display capitals, the whole width                                       |
+| Medium | the README, `oyez --help`, the About window              | be recognised, like the sign on a door | the box once, at the top; shown only when someone asks for it                    |
+| Quiet  | the app icon, the weekly "what you shipped" card         | sign off; the work is the hero         | the box small, or the icon's `O.`; on the card, the work in big capitals, not us |
+| Silent | the app window, everyday command output                  | get out of the way                     | the product's own mono, hairlines and dots. No wordmark, no capitals, no Archivo |
 
 - **One filled shape on each side.** Outside, the only filled shapes are the box and the one blue
-  button. Inside, the dots and the one blue button a screen (§16). The button is the same on both
-  sides, because it is where you act. Someone who has seen the box recognises that restraint in
-  the app, with no logo on screen.
+  button. Inside, the dots and the one blue button a screen (§16), and the box once, in the About
+  window, which says what `--help` says. The button is the same on both sides, because it is
+  where you act. Someone who has seen the box recognises that restraint in the app, with no logo
+  on its working screens.
 - **The loud moments are the ones people choose to share:** the sticker on a laptop, a `--help`
   screenshot sent to a colleague, the weekly card posted on X. Cool comes from what people show
   others, never from the tool shouting while they work.
-- **Never inside:** Archivo; capitals; the box in a toolbar or the title bar; the banner on every
-  command; slogans in empty states.
+- **Never inside:** Archivo; capitals, but for the About window's one line; the box in a toolbar
+  or the title bar; the banner on every command; slogans in empty states.
 
 ### Character
 
@@ -526,7 +527,7 @@ surface, it is a bug.
 | the name Atelier, "the workshop where a master works with many hands"                    | 11 December 2026 (David): namesakes in the category, no domain | oyez, the call for your attention (§8 here)                                |
 | `atl` as the command                                                                     | 11 December 2026 (David), with the name                        | `oyez`                                                                     |
 | Cell: the braille mark, dot 1 as the letter a, the redrawn lowercase wordmark `atelier`  | 11 December 2026 (David), direction B                          | the box, `OYEZ.`; `O.` for small spaces                                    |
-| `⠁ atelier <version>` at the top of `--help`; the brand's spinner resting on dot 1       | the same                                                       | the box in block characters, on `--help` only                              |
+| `⠁ atelier <version>` at the top of `--help`; the brand's spinner resting on dot 1       | the same                                                       | the box in block characters, on `--help` and `oyez welcome` only           |
 | "your atelier", the lockup's tagline                                                     | the same                                                       | no tagline; "your board", "your agents", "your week"                       |
 | "a calm, well-run workshop" as the whole brand's character                               | 11 December 2026 (David), Volume                               | a loud brand, a quiet tool: the workshop is the product's character        |
 | sentence case for every heading; Archivo for the site's body text                        | the same                                                       | loud headlines in capitals; JetBrains Mono for every word that is not one  |
@@ -543,6 +544,7 @@ surface, it is a bug.
 | a "ready for review" notification                                                        | 6 December 2026 (§7)                                           | a turn over is a banner like any (`pi finished`)                           |
 | `at` as the command                                                                      | §2                                                             | `oyez`                                                                     |
 | "passing hooks say nothing"; a hook's output shown only when it fails, beside the agent  | 14 December 2026 (David), hooks run in a pane of the task (§9) | a run of hooks shows in its task's pane as it goes, and nowhere else       |
+| the About window at quiet volume: the icon small, a sign-off                             | 15 December 2026 (David)                                       | medium, as `--help`: the box once at the top, then its two lines           |
 
 ---
 

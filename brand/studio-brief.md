@@ -81,12 +81,12 @@ is the pages. A Supreme box logo works because the tee under it is just a very g
 a loud cover and long, quiet reporting inside. Using oyez, you are not using a loud tool: you are
 using a quiet tool from a loud brand, and that is why it feels cool.
 
-| Volume | Where                                                              | Its job                                | What it may use                                                       |
-| ------ | ------------------------------------------------------------------ | -------------------------------------- | --------------------------------------------------------------------- |
-| Loud   | the site, launch posts, the film, social cards, stickers           | get noticed, get picked                | the box, display capitals, the whole width                            |
-| Medium | the README, the `oyez --help` banner                               | be recognised, like the sign on a door | the box once, at the top; printed only when someone asks for it       |
-| Quiet  | the app icon, the About window, the weekly "what you shipped" card | sign off; the work is the hero         | the box small, or `O.`; on the weekly card, the person's work set big |
-| Silent | the app window, everyday command output                            | get out of the way                     | the product's own monospace, hairlines and dots; no logo, no capitals |
+| Volume | Where                                                    | Its job                                | What it may use                                                       |
+| ------ | -------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------- |
+| Loud   | the site, launch posts, the film, social cards, stickers | get noticed, get picked                | the box, display capitals, the whole width                            |
+| Medium | the README, the `oyez --help` banner, the About window   | be recognised, like the sign on a door | the box once, at the top; shown only when someone asks for it         |
+| Quiet  | the app icon, the weekly "what you shipped" card         | sign off; the work is the hero         | the box small, or `O.`; on the weekly card, the person's work set big |
+| Silent | the app window, everyday command output                  | get out of the way                     | the product's own monospace, hairlines and dots; no logo, no capitals |
 
 Three more rules come with it:
 

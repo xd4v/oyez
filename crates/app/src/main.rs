@@ -1,5 +1,6 @@
 //! The oyez desktop app. Thin GPUI wiring: all logic lives in `oyez-core`.
 
+mod about;
 mod add_vault;
 mod agents_model;
 mod assets;
@@ -182,6 +183,7 @@ fn command_action(command: keymap::Command) -> Box<dyn gpui::Action> {
         SearchVault => Box::new(workspace::SearchVault),
         SyncNow => Box::new(vault_git::SyncNow),
         CheckForUpdates => Box::new(updates::CheckForUpdates),
+        About => Box::new(about::OpenAbout),
         DoneTimeline => Box::new(workspace::DoneTimeline),
         EditReposFile => Box::new(workspace::EditReposFile),
         EditBoardFile => Box::new(workspace::EditBoardYml),
@@ -198,6 +200,8 @@ fn command_action(command: keymap::Command) -> Box<dyn gpui::Action> {
 /// when your keys change, or ⌘Q would still quit from a menu that says so.
 pub fn set_menus(cx: &mut App) {
     cx.set_menus([Menu::new("oyez").items([
+        MenuItem::action("About oyez", about::OpenAbout),
+        MenuItem::separator(),
         MenuItem::action("Settings\u{2026}", settings_view::OpenSettings),
         MenuItem::action("Check for updates", updates::CheckForUpdates),
         MenuItem::action("Quit", Quit),
@@ -251,6 +255,7 @@ fn main() {
         keymap::remember_base(cx);
         keymap::apply(command_action, cx);
         cx.on_action(|_: &settings_view::OpenSettings, cx| settings_view::open(cx));
+        cx.on_action(|_: &about::OpenAbout, cx| about::open(cx));
         // Whether a newer oyez is out: a release checks on its own, any build when asked.
         updates::start(cx);
         set_menus(cx);
