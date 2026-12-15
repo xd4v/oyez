@@ -159,5 +159,38 @@ button{font:inherit}
 </div>
 </div>
 </div>
+
+<!-- Reordering: a board row dragged among the board rows; its key follows its place. -->
+<section style="padding: 48px 20px 64px; border-top: 1px solid var(--hairline); display: flex; flex-wrap: wrap; gap: 48px; align-items: flex-start; color: var(--text); font-size: 14px; line-height: 1.5">
+
+<div style="width: 240px">
+<p style="margin: 0 0 16px; min-height: 90px; font-size: 12px; color: var(--text-secondary)">1 &middot; infra (&#8984;3) dragged above website. Its row is veiled to 65% where it was, its copy follows the pointer, and a blue hairline shows where it lands, between two board rows. Escape lets go of it where it started; a press that does not move opens it.</p>
+<div style="position: relative">
+<nav aria-label="Boards" style="padding: 8px 16px; display: flex; flex-direction: column; border: 1px solid var(--hairline); border-radius: 6px">
+<a href="#" style="position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; background: var(--selected); color: var(--text)">native-app<span style="margin-left: auto; display: flex; gap: 4px"><span class="dot thinking"></span><span class="dot thinking"></span><span class="dot waiting"></span><span class="dot waiting"></span></span></a>
+<a href="#" style="position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; color: var(--text-secondary)">website<span aria-hidden="true" style="position: absolute; left: 0; right: 0; top: 0; height: 1px; background: var(--you)"></span></a>
+<a href="#" style="position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; color: var(--text-secondary); opacity: .65">infra<span style="margin-left: auto; display: flex; gap: 4px"><span class="dot waiting"></span><span class="dot waiting"></span></span></a>
+<a href="#" style="position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; color: var(--text-secondary)">experiments<span style="margin-left: auto; display: flex; gap: 4px"><span class="dot thinking"></span></span></a>
+</nav>
+<div aria-hidden="true" style="position: absolute; top: 36px; left: 52px; width: 206px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; background: var(--sheet); box-shadow: 0 0 0 1px var(--hairline); color: var(--text-secondary)">infra<span style="margin-left: auto; display: flex; gap: 4px"><span class="dot waiting"></span><span class="dot waiting"></span></span></div>
+</div>
+</div>
+
+<div style="width: 240px">
+<p style="margin: 0 0 16px; min-height: 90px; font-size: 12px; color: var(--text-secondary)">2 &middot; Let go: the rows take their new order in the frame you let go, and each key follows its place: infra is &#8984;2, website &#8984;3. The order is this Mac's; a board new to it comes last.</p>
+<nav aria-label="Boards" style="padding: 8px 16px; display: flex; flex-direction: column; border: 1px solid var(--hairline); border-radius: 6px">
+<a href="#" style="position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; background: var(--selected); color: var(--text)">native-app<span style="margin-left: auto; display: flex; gap: 4px"><span class="dot thinking"></span><span class="dot thinking"></span><span class="dot waiting"></span><span class="dot waiting"></span></span></a>
+<a href="#" style="position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; color: var(--text-secondary)">infra<span style="margin-left: auto; display: flex; gap: 4px"><span class="dot waiting"></span><span class="dot waiting"></span></span></a>
+<a href="#" style="position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; color: var(--text-secondary)">website</a>
+<a href="#" style="position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; color: var(--text-secondary)">experiments<span style="margin-left: auto; display: flex; gap: 4px"><span class="dot thinking"></span></span></a>
+</nav>
+</div>
+
+<div style="width: 820px">
+<p style="margin: 0 0 16px; min-height: 90px; font-size: 12px; color: var(--text-secondary)">3 &middot; An order that cannot be written goes back as it was, and the status bar says why in coral.</p>
+<footer style="display: flex; align-items: center; gap: 16px; padding: 8px 16px; border: 1px solid var(--hairline); border-radius: 6px; font-size: 12px"><span style="display: inline-flex; align-items: center; gap: 8px; white-space: nowrap"><span class="dot thinking"></span>3 agents working</span><span style="margin-left: auto; white-space: nowrap; color: var(--failed)">The boards are back in their order: it could not be saved (permission denied).</span></footer>
+</div>
+
+</section>
 </body>
 </html>

@@ -33,7 +33,7 @@ milestone builds the rest of its screen and leaves that slot to M4.5.
 | [`oyez-type-and-colour`](../../mockups/oyez-type-and-colour.html) | the type and colour sheet | M1.1 |
 | [`oyez-task-states`](../../mockups/oyez-task-states.html) | the six dots, and a card as its hooks run | M1.1 |
 | [`oyez-tabs`](../../mockups/oyez-tabs.html) | tabs in a pane: the strip, its menu, dragging | M1.8 |
-| [`oyez-board`](../../mockups/oyez-board.html) | the board, the vault switcher on top of the sidebar | M2.1, M4.5 |
+| [`oyez-board`](../../mockups/oyez-board.html) | the board, the vault switcher on top of the sidebar; a board dragged in the sidebar to reorder it | M2.1, M4.5 |
 | [`oyez-space`](../../mockups/oyez-space.html) | a space: panes of tabs, agents, the task file, a file | M2.3, M1.8 |
 | [`oyez-new-task`](../../mockups/oyez-new-task.html) | the new task sheet | M2.5 |
 | [`oyez-new-board`](../../mockups/oyez-new-board.html), [`-taken`](../../mockups/oyez-new-board-taken.html) | the new board sheet | M5.7 |
