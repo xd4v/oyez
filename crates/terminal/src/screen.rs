@@ -744,6 +744,54 @@ pub fn tail_text<L: EventListener>(term: &Term<L>, lines: usize) -> String {
     found.join("\n")
 }
 
+/// What the screen shows, read in one pass: each line on it by its hash, and the text of those not
+/// known before, so a row drawn again unchanged is never copied. Its buffers are kept between
+/// looks: on the reader thread, once a batch (`session::Tapped`).
+#[derive(Default)]
+pub struct Glance {
+    /// The hash of each line on screen, top to bottom; a blank row is none.
+    pub rows: Vec<u64>,
+    /// The lines `known` did not hold, with their hash.
+    pub new: Vec<(u64, String)>,
+    row: String,
+}
+
+impl Glance {
+    pub fn look<L: EventListener>(&mut self, term: &Term<L>, known: impl Fn(u64) -> bool) {
+        let Glance { rows, new, row } = self;
+        rows.clear();
+        new.clear();
+        let grid = term.grid();
+        for line in 0..grid.screen_lines() {
+            let cells = &grid[Line(line as i32)];
+            row.clear();
+            row.extend(
+                (0..grid.columns())
+                    .map(|column| &cells[Column(column)])
+                    .filter(|cell| !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER))
+                    .flat_map(|cell| {
+                        std::iter::once(as_text(cell.c)).chain(cell.zerowidth().into_iter().flatten().copied())
+                    }),
+            );
+            let text = row.trim_end();
+            if text.is_empty() {
+                continue;
+            }
+            let hash = line_hash(text);
+            rows.push(hash);
+            if !known(hash) {
+                new.push((hash, text.to_string()));
+            }
+        }
+    }
+}
+
+/// FNV-1a over a line's bytes: small, fast, and the same on every run, so a kept line's hash can
+/// be compared with one taken after a relaunch.
+pub fn line_hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// The screen line `line` as text, with the lines it wraps from and into (bounded).
 pub fn text_line<L: EventListener>(term: &Term<L>, line: usize) -> TextLine {
     let grid = term.grid();
@@ -1112,6 +1160,24 @@ pub(crate) mod tests {
         let mut term = new_term(20, 4, 100, VoidListener);
         Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut term, bytes.as_bytes());
         term
+    }
+
+    #[test]
+    fn a_glance_hashes_each_row_on_screen_and_copies_only_the_rows_not_known() {
+        let mut screen = term("one\r\ntwo  \r\n\r\nfour");
+        let mut glance = Glance::default();
+        glance.look(&screen, |_| false);
+        let texts: Vec<&str> = glance.new.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(texts, ["one", "two", "four"], "trailing blanks dropped, a blank row not a line");
+        assert_eq!(glance.rows.len(), 3);
+        assert_eq!(glance.rows, glance.new.iter().map(|(hash, _)| *hash).collect::<Vec<_>>());
+
+        // The row drawn over is the one copied; the others are known by their hash.
+        let known = glance.rows.clone();
+        Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut screen, b"\x1b[1;1Hzero");
+        glance.look(&screen, |hash| known.contains(&hash));
+        assert_eq!(glance.new.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["zero"]);
+        assert_eq!(glance.rows[1..], known[1..], "the same text, the same hash");
     }
 
     #[test]

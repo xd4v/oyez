@@ -339,6 +339,7 @@ impl TerminalView {
             scrollback: terminal::SCROLLBACK,
             restore,
             palette: terminal::PALETTE,
+            glances: true,
         })
         .map_err(|e| {
             let why = oyez_core::words::disk(&e);
@@ -368,6 +369,7 @@ impl TerminalView {
             scrollback: terminal::SCROLLBACK,
             restore: shown,
             palette: terminal::PALETTE,
+            glances: true,
         });
         TerminalView::over(Ok(session), SharedString::default(), window, cx)
     }

@@ -30,6 +30,7 @@ fn options(program: &str, args: &[&str]) -> Options {
         scrollback: 100,
         restore: Vec::new(),
         palette: PALETTE,
+        glances: true,
     }
 }
 
@@ -618,4 +619,34 @@ fn a_session_with_no_program_shows_what_it_is_fed_from_any_thread_and_takes_no_i
     assert_eq!(session.tail_text(3), "before\none\ntwo");
     assert!(!session.write(b"typed".as_slice()), "nothing reads what is typed");
     assert_eq!(session.exit_code(), None, "it never ends on its own");
+}
+
+#[test]
+fn the_reader_glances_at_the_screen_before_a_batch_draws_over_it() {
+    // On the alternate screen, as a full-screen agent draws: `first` is drawn over by `second`, in
+    // a later batch, and never reaches the history.
+    let script = r"printf '\033[?1049hfirst'; sleep 0.2; printf '\r\033[Ksecond'; sleep 0.2; printf '!'; sleep 0.2";
+    let session = Session::spawn(options("/bin/sh", &["-c", script])).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.exit_code().is_none() && Instant::now() < deadline {
+        sleep(Duration::from_millis(10));
+    }
+    let glanced = session.glanced();
+    assert!(glanced.iter().any(|line| line == "first"), "{glanced:?}");
+    assert!(glanced.iter().any(|line| line == "second"), "{glanced:?}");
+    assert_eq!(glanced.iter().filter(|line| *line == "first").count(), 1, "a line still shown is not copied again");
+}
+
+#[test]
+fn the_reader_looks_at_most_every_100_ms_however_often_the_screen_is_drawn() {
+    // A line a millisecond, each drawn over the last, for about 300 ms: a look at every batch would
+    // see hundreds; a look every 100 ms, a handful.
+    let script = r#"$|=1; print "\e[?1049h"; for my $f (1..300) { print "\r\e[Kframe $f"; select(undef,undef,undef,0.001) } sleep 1"#;
+    let session = Session::spawn(options("/usr/bin/perl", &["-e", script])).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.exit_code().is_none() && Instant::now() < deadline {
+        sleep(Duration::from_millis(10));
+    }
+    let glanced = session.glanced();
+    assert!((1..=10).contains(&glanced.len()), "{} looks found new lines: {glanced:?}", glanced.len());
 }
