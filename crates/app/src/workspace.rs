@@ -2151,6 +2151,8 @@ impl Workspace {
                 let trust = oyez_core::hook_trust::rename_board(&root, &from, &to)
                     .err()
                     .map(|why| format!("the hooks you trusted on it are asked about again: {why}"));
+                // Its place in the sidebar: a convenience, so one not kept is said nowhere (§16).
+                let _ = oyez_core::boards_order::rename_board(&root, &from, &to);
                 Ok::<_, String>((changes, copies.or(trust)))
             }
         });
@@ -2161,7 +2163,10 @@ impl Workspace {
                 workspace.note = Some(match renamed {
                     Err(why) => Note::Done { said: oyez_core::say!("board {from} not renamed"), failed: Some(why) },
                     Ok((changes, failed)) => {
-                        workspace.model.update(cx, |model, cx| model.changed(changes, cx));
+                        workspace.model.update(cx, |model, cx| {
+                            model.rename_in_order(&from, &to);
+                            model.changed(changes, cx)
+                        });
                         workspace.history.rename_board(&from, &to);
                         // Its open spaces: what their programs are told of where the task is.
                         let root = workspace.model.read(cx).root().to_path_buf();
@@ -2257,7 +2262,10 @@ impl Workspace {
                     workspace.model.update(cx, |model, cx| model.removed(task_path(&plan.board, task), cx));
                 }
                 let folder = oyez_core::vault::Change::Removed { path: Path::new("boards").join(&plan.board) };
-                workspace.model.update(cx, |model, cx| model.changed(vec![folder], cx));
+                workspace.model.update(cx, |model, cx| {
+                    model.forget_in_order(&plan.board);
+                    model.changed(vec![folder], cx)
+                });
                 // Where you were was on it: another board, the first.
                 let on_it = match workspace.current() {
                     Location::Board(board)
@@ -2282,6 +2290,8 @@ impl Workspace {
                     let forgot = histories.iter().find_map(|dir| oyez_core::histories::forget(dir).err());
                     // The hooks trusted on it go with it: a new board of its name is asked again.
                     let untrusted = oyez_core::hook_trust::forget_board(&root, &plan.board).err();
+                    // It leaves the sidebar's order: a convenience, said nowhere (§16).
+                    let _ = oyez_core::boards_order::forget_board(&root, &plan.board);
                     let sent = delete::run(&plan.rest(), |path| trash(path));
                     // Their folders gone, their branches with them (David: everything goes).
                     let unbranched = sent.is_ok().then(|| {
@@ -6412,6 +6422,7 @@ mod tests {
         let vault = TempDir::vault(FILES);
         let trusted = oyez_core::hook_trust::Trusted { board: "b".into(), column: "done".into(), cmd: "true".into() };
         oyez_core::hook_trust::trust(&vault.0, &trusted).unwrap();
+        oyez_core::boards_order::save(&vault.0, &["other".to_string(), "b".to_string()]).unwrap();
         let (workspace, cx) = workspace(cx, &vault, Some(Location::Space(task("drag-cards"))));
         let space = workspace.read_with(cx, |w, _| w.space(&task("drag-cards")).cloned()).expect("started");
         workspace.update_in(cx, |w, window, cx| w.open_board("b", window, cx));
@@ -6439,6 +6450,9 @@ mod tests {
         );
         let trust = oyez_core::hook_trust::load(&vault.0).unwrap();
         assert!(trust.trusts("engine", "done", "true"), "its hooks still trusted");
+        let order = workspace.read_with(cx, |w, cx| w.model().read(cx).vault().board_order());
+        assert_eq!(order, ["other", "engine"], "in its place in the sidebar, not alphabetical");
+        assert_eq!(oyez_core::boards_order::load(&vault.0).unwrap(), ["other", "engine"], "and on this Mac");
         let said = Note::Done { said: "board b renamed engine".into(), failed: None };
         assert_eq!(workspace.read_with(cx, |w, _| w.note().cloned()), Some(said));
         // A name a board cannot take: nothing changes, and why is said.
@@ -6704,6 +6718,8 @@ mod tests {
     fn a_board_without_tasks_goes_without_asking(cx: &mut TestAppContext) {
         let vault =
             TempDir::vault(&[FILES[0], FILES[1], FILES[2], ("boards/empty/board.yml", "columns: [todo, done]\n")]);
+        let order = ["empty", "other", "b"].map(String::from);
+        oyez_core::boards_order::save(&vault.0, &order).unwrap();
         let (workspace, cx) = workspace(cx, &vault, Some(Location::Board("empty".into())));
         let sent = fake_trash(cx, vault.0.join(".test-trash"), Default::default());
         workspace.update_in(cx, |w, window, cx| w.delete_board("empty", window, cx));
@@ -6713,6 +6729,13 @@ mod tests {
         }));
         assert!(workspace.read_with(cx, |w, _| w.delete_sheet.is_none()), "nothing to ask");
         assert!(workspace.read_with(cx, |w, cx| w.model.read(cx).vault().board("empty").is_none()));
+        let order = workspace.read_with(cx, |w, cx| w.model.read(cx).vault().order().to_vec());
+        assert_eq!(order, ["other", "b"], "it leaves the sidebar's order");
+        let forgotten = crate::test_support::until(|| {
+            settle(cx);
+            oyez_core::boards_order::load(&vault.0).unwrap() == ["other", "b"]
+        });
+        assert!(forgotten, "and this Mac's: a new board of its name comes last");
     }
 
     /// What leaving asked of the platform, recorded instead of done.

@@ -660,6 +660,9 @@ for a column) is kept quietly or not at all.
   > fix-auth was not moved: oyez is not allowed to write there.
 - `{id} was not renamed: {why}.`
   as above, for a title typed in the title bar.
+- `The boards are back in their order: it could not be saved ({e}).`
+  status bar, coral, after a board was dragged in the sidebar; the rows go back.
+  > The boards are back in their order: it could not be saved (oyez is not allowed to write there).
 - `The vault could not be read again ({why}): its boards are as last read.`
   status bar, coral.
 - `Changes made to this vault outside oyez show only once oyez opens again: it could not follow them ({e}).`
@@ -909,6 +912,7 @@ After `it is garbled (...)`, rarely seen: a file of oyez's own garbled is starte
 - `not a task's checks: {why}`
 - `not a task's marks: no schema version`
 - `not a list of windows: no schema version`
+- `not an order of boards: no schema version`
 - `not a saved space: {why}`
 - `no column`
 - `no time`

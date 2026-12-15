@@ -347,6 +347,9 @@ impl VaultModel {
                 let before = std::mem::replace(&mut self.vault, vault);
                 // What could not be read this time stays as it was read last.
                 self.vault.keep_unread(&before);
+                // The boards' order is this Mac's, changed only here: as on screen, even when
+                // a drag's is not written yet.
+                self.vault.set_order(before.order().to_vec());
                 // Read again whole (the watcher lost count): tasks no longer there may be gone.
                 let removed = before
                     .boards()
@@ -649,6 +652,43 @@ impl VaultModel {
             });
         })
         .detach();
+    }
+
+    /// The board shown at `from` let go at `slot` (the gap before the board there): every board in
+    /// its new place at once, its ⌘ key with it; this Mac's order written off the UI thread. Let
+    /// go where it was, nothing is written; an order that cannot be written goes back, said why.
+    pub fn move_board(&mut self, from: usize, slot: usize, cx: &mut Context<Self>) {
+        let before = self.vault.order().to_vec();
+        let Some(order) = self.vault.move_board(from, slot) else { return };
+        self.move_trouble = None;
+        // No file of the vault changed (nothing to commit, no board to read again): only what
+        // draws the order, which follows the model.
+        cx.notify();
+        let (root, written) = (self.root.clone(), order.clone());
+        let writing = cx.background_executor().spawn(async move { oyez_core::boards_order::save(&root, &written) });
+        cx.spawn(async move |this, cx| {
+            let Err(e) = writing.await else { return };
+            let _ = this.update(cx, |model, cx| {
+                // Unless another drop has ordered them since: that one is what you see.
+                if model.vault.order() == order {
+                    model.vault.set_order(before);
+                }
+                let said = oyez_core::say!("The boards are back in their order: it could not be saved ({e}).");
+                model.move_trouble = Some(said.into());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Board `from` renamed `to`: it keeps its place.
+    pub fn rename_in_order(&mut self, from: &str, to: &str) {
+        self.vault.rename_in_order(from, to);
+    }
+
+    /// Board `board` deleted: it leaves the order.
+    pub fn forget_in_order(&mut self, board: &str) {
+        self.vault.forget_in_order(board);
     }
 
     /// Who you are, found otherwise: a stand-in in tests.
@@ -1276,6 +1316,54 @@ pub mod tests {
         let trouble = model.read_with(cx, |model, _| model.trouble()).expect("said");
         assert!(trouble.starts_with("one was not renamed: "), "{trouble}");
         assert_eq!(std::fs::read_to_string(vault.0.join("boards/b/one.md")).unwrap(), TASK);
+    }
+
+    const BOARD: &str = "columns: [todo, done]\n";
+
+    fn order(model: &Entity<VaultModel>, cx: &mut TestAppContext) -> Vec<String> {
+        model.read_with(cx, |model, _| model.vault().board_order())
+    }
+
+    #[gpui::test]
+    fn a_board_dragged_takes_its_place_at_once_and_this_mac_keeps_it(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[
+            ("boards/a/board.yml", BOARD),
+            ("boards/b/board.yml", BOARD),
+            ("boards/c/board.yml", BOARD),
+        ]);
+        let model = model(cx, &vault);
+        let heard = std::rc::Rc::new(std::cell::Cell::new(false));
+        let told = heard.clone();
+        cx.update(|cx| cx.subscribe(&model, move |_, _: &VaultChanged, _| told.set(true)).detach());
+        model.update(cx, |model, cx| model.move_board(1, 1, cx));
+        settle(cx);
+        assert!(!vault.0.join(".oyez/boards-order.json").exists(), "let go where it was: nothing written");
+        model.update(cx, |model, cx| model.move_board(2, 0, cx));
+        assert_eq!(order(&model, cx), ["c", "a", "b"], "before anything is written");
+        assert!(!heard.get(), "no file of the vault changed: nothing to commit or read again");
+        // The vault read again whole before the order is written: the screen keeps it.
+        model.update(cx, |model, cx| model.apply(Update::Reload(Vault::load(&vault.0), next_read()), cx));
+        assert_eq!(order(&model, cx), ["c", "a", "b"]);
+        settle(cx);
+        assert_eq!(oyez_core::boards_order::load(&vault.0).unwrap(), ["c", "a", "b"], "written");
+        assert_eq!(model.read_with(cx, |model, _| model.trouble()), None);
+    }
+
+    #[gpui::test]
+    fn an_order_that_cannot_be_written_goes_back_and_says_why(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let vault = TempDir::vault(&[("boards/a/board.yml", BOARD), ("boards/b/board.yml", BOARD)]);
+        let model = model(cx, &vault);
+        let state = vault.0.join(".oyez");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o555)).unwrap();
+        model.update(cx, |model, cx| model.move_board(1, 0, cx));
+        settle(cx);
+        let back = order(&model, cx);
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(back, ["a", "b"], "back as it was");
+        let trouble = model.read_with(cx, |model, _| model.trouble()).expect("said");
+        assert!(trouble.starts_with("The boards are back in their order: it could not be saved ("), "{trouble}");
     }
 
     /// Tasks said gone, as the workspace hears them.

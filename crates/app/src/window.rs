@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative,
 };
 use oyez_core::task::TaskId;
 use oyez_core::windows::{self, Location};
@@ -113,21 +113,33 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
         }
     })
     .detach();
+    // The board rows, as a drag among them to reorder them needs them (`oyez-board`).
+    let board_rows = cx.new(|_| crate::reorder::Rows::default());
+    cx.observe(&board_rows, |_, _, cx| cx.notify()).detach();
     let sidebar: Slot = {
         let (model, workspace, board_menu) = (model.clone(), workspace.clone(), board_menu.clone());
         Box::new(move |_, cx| {
             let shown = workspace.read(cx).board().read(cx).board().map(String::from);
             let names: Vec<String> = model.read(cx).vault().boards().map(|b| b.name().to_string()).collect();
             // Every board's agents, in one pass.
+            let model_entity = model.clone();
             let model = model.read(cx);
             let vault = model.vault();
             let dots = model.agents().read(cx).agents().dots_by(|task| vault.board_of(task).map(String::from));
-            let entries = names.into_iter().map(|name| {
+            let count = names.len();
+            board_rows.read(cx).count(count);
+            let entries = names.into_iter().enumerate().map(|(at, name)| {
                 let selected = shown.as_deref() == Some(name.as_str());
                 let (workspace, open, selector) = (workspace.clone(), name.clone(), format!("sidebar-{name}"));
+                let lit = dots.get(&name).cloned().unwrap_or_default();
+                let rows = board_rows.read(cx);
+                let ground = if selected { colour::SELECTED } else { colour::GROUND };
+                let copy = BoardCopy { name: name.clone().into(), lit: lit.clone(), selected, width: rows.width(at) };
+                let dragged = board_rows.downgrade();
                 div()
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector)
+                    .relative()
                     // Its ring, below, taken from its padding: rows as tall as drawn.
                     .py(px(layout::SIDEBAR_ITEM_PAD.0 - layout::HAIRLINE))
                     .px(px(layout::SIDEBAR_ITEM_PAD.1 - layout::HAIRLINE))
@@ -155,17 +167,43 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                             cx.stop_propagation();
                         }
                     })
+                    // Dragged up or down among the others, it takes another place, its key with it.
+                    .on_drag(DraggedBoard(at), move |_, _, _, cx| start_board_drag(&dragged, copy.clone(), at, cx))
                     .flex()
                     .items_center()
                     .gap(px(layout::SIDEBAR_ITEM_GAP))
+                    .child(rows.measure(at))
                     .child(SharedString::from(name.clone()))
-                    .child(div().ml_auto().child(board_dots(
-                        &name,
-                        dots.get(&name).map(Vec::as_slice).unwrap_or_default(),
-                        cx,
-                    )))
+                    .child(div().ml_auto().child(board_dots(&name, &lit, cx)))
+                    .when(rows.dragging() == Some(at), |entry| {
+                        entry.child(crate::reorder::veil(gpui::Hsla::from(ground), "board-veil"))
+                    })
+                    .children(rows.line(at, count).map(|over| crate::reorder::line(over, "board-landing")))
             });
-            let boards = div().mt(px(layout::SWITCHER_BELOW)).flex().flex_col().children(entries);
+            let (over, dropped) = (board_rows.clone(), board_rows.clone());
+            let reordered = model_entity.clone();
+            let boards = div()
+                .mt(px(layout::SWITCHER_BELOW))
+                .flex()
+                .flex_col()
+                .on_drag_move(move |event: &gpui::DragMoveEvent<DraggedBoard>, _, cx| {
+                    let from = event.drag(cx).0;
+                    over.update(cx, |rows, cx| {
+                        if rows.over(from, event.event.position, event.bounds) {
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_drop(move |dragged: &DraggedBoard, _, cx| {
+                    let slot = dropped.update(cx, |rows, cx| {
+                        cx.notify();
+                        rows.drop()
+                    });
+                    if let Some(slot) = slot {
+                        reordered.update(cx, |model, cx| model.move_board(dragged.0, slot, cx));
+                    }
+                })
+                .children(entries);
             div()
                 .flex()
                 .flex_col()
@@ -503,6 +541,71 @@ fn sync_element(said: Said, workspace: &Entity<Workspace>, window: &Window, cx: 
 }
 
 /// A board's agents in the sidebar: a dot each, working ones first (decisions.md §7).
+/// A board row being dragged in the sidebar: its place in it.
+#[derive(Clone, Copy, Debug)]
+pub struct DraggedBoard(usize);
+
+/// A dragged board row's copy, under the pointer: as its row draws, as wide.
+#[derive(Clone)]
+struct BoardCopy {
+    name: SharedString,
+    lit: Vec<Lit>,
+    selected: bool,
+    width: Option<Pixels>,
+}
+
+impl Render for BoardCopy {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (pad_y, pad_x) = layout::SIDEBAR_ITEM_PAD;
+        div()
+            .when_some(self.width, |copy, width| copy.w(width))
+            .flex()
+            .items_center()
+            .gap(px(layout::SIDEBAR_ITEM_GAP))
+            // Its ring taken from its padding, as its row's: as tall as it.
+            .py(px(pad_y - layout::HAIRLINE))
+            .px(px(pad_x - layout::HAIRLINE))
+            .rounded(px(layout::RADIUS))
+            .bg(colour::SHEET)
+            .border(px(layout::HAIRLINE))
+            .border_color(colour::HAIRLINE)
+            .font_family(text::FAMILY)
+            .text_size(px(text::BODY))
+            .line_height(relative(text::LINE_HEIGHT))
+            .text_color(if self.selected { colour::TEXT } else { colour::TEXT_SECONDARY })
+            .child(self.name.clone())
+            .child(div().ml_auto().child(crate::dot::agent_dots(
+                &format!("board-copy-dot-{}", self.name),
+                &self.lit,
+                cx.reduce_motion(),
+            )))
+    }
+}
+
+/// Starts dragging the board row at `at`: veiled where it is, its copy under the pointer.
+fn start_board_drag(
+    rows: &gpui::WeakEntity<crate::reorder::Rows>,
+    copy: BoardCopy,
+    at: usize,
+    cx: &mut App,
+) -> Entity<BoardCopy> {
+    let copy = cx.new(|_| copy);
+    let _ = rows.update(cx, |rows, cx| {
+        rows.start(at);
+        cx.notify();
+    });
+    // However the drag ends (a drop, Escape, a release anywhere), its copy goes.
+    let rows = rows.clone();
+    cx.observe_release(&copy, move |_, cx| {
+        let _ = rows.update(cx, |rows, cx| {
+            rows.end();
+            cx.notify();
+        });
+    })
+    .detach();
+    copy
+}
+
 fn board_dots(board: &str, lit: &[Lit], cx: &App) -> gpui::AnyElement {
     crate::dot::agent_dots(&format!("sidebar-dot-{board}"), lit, cx.reduce_motion())
 }
@@ -3106,6 +3209,93 @@ mod tests {
         assert!(moved && !vault.0.join("boards/alpha/one.md").exists());
         assert!(bounds(cx, "crumb-alpha").is_some(), "you stay where you were");
         assert!(bounds(cx, "row-one").is_none(), "gone from it");
+    }
+
+    /// Presses on board `from`'s row in the sidebar and drags it into the top quarter of board
+    /// `to`'s; lets go there, unless `escape` first.
+    fn drag_board(cx: &mut VisualTestContext, from: &str, to: &str, escape: bool) {
+        use gpui::MouseButton;
+        let row = |cx: &mut VisualTestContext, name: &str| {
+            let selector: &'static str = Box::leak(format!("sidebar-{name}").into_boxed_str());
+            bounds(cx, selector).expect("its row")
+        };
+        let start = row(cx, from).center();
+        let over = row(cx, to);
+        let end = gpui::point(over.center().x, over.top() + over.size.height / 4.0);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        for step in 1..=4 {
+            let at = start + (end - start) * (step as f32 / 4.0);
+            cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+            redraw(cx);
+        }
+        assert!(cx.update(|_, cx| cx.has_active_drag()), "dragging");
+        assert!(bounds(cx, "board-veil").is_some(), "its row veiled where it was");
+        assert!(bounds(cx, "board-landing").is_some(), "the blue hairline where it lands");
+        if escape {
+            cx.simulate_keystrokes("escape");
+            redraw(cx);
+            assert!(!cx.update(|_, cx| cx.has_active_drag()), "Escape let go of it");
+        }
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        redraw(cx);
+    }
+
+    /// The boards `names` as the sidebar shows them, top to bottom.
+    fn sidebar_order(cx: &mut VisualTestContext, names: &[&'static str]) -> Vec<&'static str> {
+        let mut shown: Vec<(Pixels, &'static str)> = names
+            .iter()
+            .map(|name| {
+                let selector: &'static str = Box::leak(format!("sidebar-{name}").into_boxed_str());
+                (bounds(cx, selector).expect("in the sidebar").top(), *name)
+            })
+            .collect();
+        shown.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        shown.into_iter().map(|(_, name)| name).collect()
+    }
+
+    const GAMMA: (&str, &str) = ("boards/gamma/board.yml", "columns: [todo, done]\n");
+
+    /// A window on a vault of three boards, alpha, beta and gamma, its keys bound.
+    fn three_boards(cx: &mut TestAppContext) -> (TempDir, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            let bindings = crate::keymap::key_bindings(crate::command_action, cx);
+            cx.bind_keys(bindings);
+        });
+        let vault = TempDir::vault(&[FILES, &[GAMMA]].concat());
+        let cx = open(cx, &vault);
+        (vault, cx)
+    }
+
+    #[gpui::test]
+    fn a_board_dragged_to_the_top_of_the_sidebar_is_cmd_1(cx: &mut TestAppContext) {
+        let (vault, cx) = three_boards(cx);
+        let boards = ["alpha", "beta", "gamma"];
+        drag_board(cx, "gamma", "alpha", false);
+        assert_eq!(sidebar_order(cx, &boards), ["gamma", "alpha", "beta"], "in the frame it is let go");
+        assert!(bounds(cx, "board-veil").is_none() && bounds(cx, "board-landing").is_none(), "the drag is over");
+        assert!(bounds(cx, "crumb-alpha").is_some(), "a drag is not a click: you stay where you were");
+        let written = crate::test_support::until(|| {
+            redraw(cx);
+            oyez_core::boards_order::load(&vault.0).unwrap() == ["gamma", "alpha", "beta"]
+        });
+        assert!(written, "this Mac's order");
+        cx.simulate_keystrokes("cmd-1");
+        redraw(cx);
+        assert!(bounds(cx, "crumb-gamma").is_some(), "⌘1 opens it");
+        cx.simulate_keystrokes("cmd-3");
+        redraw(cx);
+        assert!(bounds(cx, "crumb-beta").is_some(), "and each key follows its place");
+    }
+
+    #[gpui::test]
+    fn a_board_let_go_with_escape_stays_where_it_was(cx: &mut TestAppContext) {
+        let (vault, cx) = three_boards(cx);
+        drag_board(cx, "gamma", "alpha", true);
+        assert_eq!(sidebar_order(cx, &["alpha", "beta", "gamma"]), ["alpha", "beta", "gamma"]);
+        assert!(bounds(cx, "board-veil").is_none(), "no longer veiled");
+        cx.run_until_parked();
+        assert!(!vault.0.join(".oyez/boards-order.json").exists(), "nothing written");
     }
 
     #[gpui::test]

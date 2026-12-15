@@ -20,6 +20,7 @@ pub mod base64;
 pub mod blocks;
 pub mod board;
 pub mod board_view;
+pub mod boards_order;
 pub mod burst;
 pub mod callers;
 pub mod changes;
