@@ -48,13 +48,19 @@ pub fn keep_earlier(dir: &Path, panes: &[(u64, Vec<Kept>)]) -> io::Result<()> {
 
 /// What each pane drew over, as `keep_earlier` kept it.
 pub fn load_earlier(dir: &Path) -> HashMap<u64, Vec<Kept>> {
+    load_earlier_where(dir, |_| true)
+}
+
+/// As `load_earlier`, only the panes `wanted` says.
+pub fn load_earlier_where(dir: &Path, wanted: impl Fn(u64) -> bool) -> HashMap<u64, Vec<Kept>> {
     let mut found = HashMap::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let Some(pane) = name.to_str().and_then(|name| name.strip_suffix(EARLIER)?.parse::<u64>().ok()) else {
             continue;
         };
-        if entry.metadata().is_ok_and(|metadata| metadata.len() <= MAX_BYTES)
+        if wanted(pane)
+            && entry.metadata().is_ok_and(|metadata| metadata.len() <= MAX_BYTES)
             && let Ok(text) = std::fs::read_to_string(entry.path())
         {
             found.insert(pane, crate::earlier::read(&text));
@@ -117,18 +123,23 @@ pub fn load(dir: &Path) -> HashMap<u64, (Vec<u8>, SystemTime)> {
     load_where(dir, |_| true)
 }
 
-/// Each pane's kept history, unread: its pane, size and when it was kept.
+/// What each pane kept, unread: its pane, the size of its history and of what it drew over
+/// together, and when it was kept.
 pub fn listed(dir: &Path) -> Vec<(u64, u64, SystemTime)> {
-    let mut found = Vec::new();
+    let mut found: HashMap<u64, (u64, SystemTime)> = HashMap::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let Some(pane) = entry.file_name().to_str().and_then(|name| name.parse::<u64>().ok()) else { continue };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(pane) = name.strip_suffix(EARLIER).unwrap_or(name).parse::<u64>().ok() else { continue };
         if let Ok(metadata) = entry.metadata()
             && let Ok(kept) = metadata.modified()
         {
-            found.push((pane, metadata.len(), kept));
+            let (size, at) = found.entry(pane).or_insert((0, kept));
+            *size += metadata.len();
+            *at = (*at).max(kept);
         }
     }
-    found
+    found.into_iter().map(|(pane, (size, at))| (pane, size, at)).collect()
 }
 
 /// As `load`, only the panes `wanted` says.
@@ -303,6 +314,10 @@ mod tests {
         assert_eq!(back[&3], [line("three")]);
         assert_eq!(std::fs::metadata(task_dir.join("3.earlier")).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(load(&task_dir).keys().collect::<Vec<_>>(), [&0], "a history and what a pane drew over apart");
+        let mut sizes: Vec<(u64, u64)> = listed(&task_dir).into_iter().map(|(pane, size, _)| (pane, size)).collect();
+        sizes.sort();
+        let earlier = |text: &str| crate::earlier::written(&[line(text)]).len() as u64;
+        assert_eq!(sizes, [(0, 4 + earlier("why only on push?")), (3, earlier("three"))], "what search's bound counts");
         keep_earlier(&task_dir, &[(3, vec![line("three again")]), (4, Vec::new())]).unwrap();
         let back = load_earlier(&task_dir);
         assert_eq!(back.keys().collect::<Vec<_>>(), [&3], "pane 0 closed since, pane 4 kept nothing");

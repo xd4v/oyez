@@ -51,6 +51,11 @@ pub enum Choice {
         phrase: String,
         nth: usize,
     },
+    /// A task found in what a pane drew over: its space, that pane focused, nothing selected.
+    Pane {
+        task: TaskId,
+        pane: oyez_core::space::PaneId,
+    },
 }
 
 /// The terminals search reads besides task files: open spaces' panes as they are (their readers,
@@ -142,7 +147,12 @@ impl Palette {
                 .map(|(task, panes)| {
                     let panes = panes
                         .into_iter()
-                        .map(|(pane, name, reader)| search::Pane { pane, name, lines: reader.lines() })
+                        .map(|(pane, name, reader)| search::Pane {
+                            pane,
+                            name,
+                            lines: reader.lines(),
+                            earlier: reader.earlier(),
+                        })
                         .collect();
                     (task, panes)
                 })
@@ -188,18 +198,19 @@ impl Palette {
                         .into(),
                 ),
                 detail: format!("{} \u{b7} {}", found.card.board, found.card.column),
-                // Found in a terminal: opened on that pane, its first place there shown.
-                choice: match found.lines.iter().find_map(|line| match &line.at {
-                    search::At::Terminal { pane, nth, .. } => Some((*pane, *nth)),
-                    _ => None,
-                }) {
-                    Some((pane, nth)) => Choice::Find {
-                        task: found.card.id,
+                // Found in a terminal: opened on that pane, its first place there shown, or the
+                // pane alone when what was found is no longer on its screen.
+                choice: match found.opens() {
+                    search::Opens::Place { pane, nth } => Choice::Find {
+                        task: found.card.id.clone(),
                         pane: oyez_core::space::PaneId(pane),
                         phrase: self.field.read(cx).value().trim().to_string(),
                         nth,
                     },
-                    None => Choice::Go(Place::Task(found.card.id)),
+                    search::Opens::Pane(pane) => {
+                        Choice::Pane { task: found.card.id.clone(), pane: oyez_core::space::PaneId(pane) }
+                    }
+                    search::Opens::Task => Choice::Go(Place::Task(found.card.id.clone())),
                 },
                 name: found.name,
                 lines: found.lines,
@@ -342,8 +353,14 @@ impl Palette {
                     .text_color(colour::TEXT_SECONDARY)
                     .child(SharedString::from(item.detail.clone())),
             );
-        let lines = item.lines.iter().enumerate().map(|(at, line)| {
+        // A line a pane drew over says when it showed, on the right (`oyez-search-earlier`).
+        let now = std::time::SystemTime::now();
+        let lines = item.lines.iter().enumerate().map(move |(at, line)| {
             let selector = format!("search-line-{this}-{at}");
+            let age = line.at.age(now).map(|age| {
+                let selector = format!("search-age-{this}-{at}");
+                div().debug_selector(move || selector).flex_none().ml_auto().child(age)
+            });
             let marks = line.marks.iter().map(|mark| (mark.clone(), marked));
             div()
                 .flex()
@@ -359,6 +376,7 @@ impl Palette {
                         .child(line.at.label()),
                 )
                 .child(div().min_w_0().truncate().child(StyledText::new(line.text.clone()).with_highlights(marks)))
+                .children(age)
         });
         let selector = format!("palette-row-{this}");
         div()
