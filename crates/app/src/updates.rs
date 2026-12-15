@@ -188,8 +188,7 @@ fn after_check(state: &State, checked: Checked, asked: bool) -> Option<Line> {
     match checked {
         Checked::Out(release) if newer_than_installed(&release) => Some(Line::Out(release)),
         _ if state.installed.is_some() => state.line.clone(),
-        Checked::Refused(_) => checked.said(asked).map(Line::Failed),
-        Checked::UpToDate if !asked => None,
+        Checked::UpToDate | Checked::Refused(_) if !asked => None,
         _ => checked.said(asked).map(Line::Answer).or_else(|| state.line.clone()),
     }
 }
@@ -396,12 +395,17 @@ fn update(release: &Release, cx: &mut App) {
 
 /// oyez puts the release's `dmg` in place of the copy running, when it can (`core::install`).
 fn itself(dmg: &core::Dmg, to: Version) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("oyez could not update: {e}"))?;
-    let app = core::bundle_of(&exe).ok_or("oyez could not update: it does not run from an app")?;
+    let exe = std::env::current_exe()
+        .map_err(|e| oyez_core::say!("oyez could not update itself: it could not tell where it is ({e})."))?;
+    let app = core::bundle_of(&exe).ok_or_else(|| {
+        oyez_core::say!("oyez could not update itself: it does not run from an app. Download the update by hand.")
+    })?;
     if let Some(blocked) = install::blocked(app, install::writable) {
         return Err(blocked.said());
     }
-    let home = std::env::home_dir().ok_or("oyez could not update: no home folder")?;
+    let home = std::env::home_dir().ok_or_else(|| {
+        oyez_core::say!("oyez could not update itself: this Mac gives no home folder to download it to.")
+    })?;
     install::update(dmg, to, app, &home.join("Library/Caches/oyez/updates"), RUNNING)
 }
 
@@ -426,7 +430,8 @@ fn restart_now(cx: &mut App) {
             Ok(()) => crate::away::leave(crate::away::Leave::Quit, cx),
             Err(why) => {
                 cx.global_mut::<State>().restart_failed();
-                set_line(Some(Line::Failed(format!("oyez could not restart: {why}"))), cx);
+                let said = oyez_core::say!("oyez could not open again ({why}): quit it, then open it yourself.");
+                set_line(Some(Line::Failed(said)), cx);
             }
         });
     })
@@ -437,7 +442,8 @@ fn restart_now(cx: &mut App) {
 /// never this one on its way out).
 fn reopen_when_gone() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let app = core::bundle_of(&exe).ok_or("it does not run from an app")?.to_string_lossy().into_owned();
+    let app = core::bundle_of(&exe).ok_or_else(|| oyez_core::say!("it does not run from an app"))?;
+    let app = app.to_string_lossy().into_owned();
     let mut waiting = core::when_gone(&["/usr/bin/open", "-n", &app]).map_err(|e| e.to_string())?;
     // Held until oyez exits: the system closing it is what opens the new one.
     std::mem::forget(waiting.stdin.take());
@@ -452,16 +458,20 @@ fn on_disk() -> Option<Version> {
 }
 
 /// The status bar's line of updates in coral, at its left, when there is one.
-pub fn failed_element(cx: &App) -> Option<gpui::AnyElement> {
-    let failed = |said: String| div().debug_selector(|| "update-failed".into()).child(said);
-    match cx.try_global::<State>()?.line.clone()? {
-        Line::Failed(said) => Some(failed(said).into_any_element()),
-        Line::NotUpdated(said) => {
-            let download = you_link("update-download", "download").on_click(|_, _, cx| cx.open_url(core::LATEST));
-            Some(fact_then(failed(said), download))
-        }
-        _ => None,
-    }
+pub fn failed_element(view: gpui::EntityId, window: &Window, cx: &App) -> Option<gpui::AnyElement> {
+    // Its words, then download (the release's page, to do it by hand), and what a tool printed
+    // behind copy output.
+    let (said, download) = match cx.try_global::<State>()?.line.clone()? {
+        Line::Failed(said) => (said, false),
+        Line::NotUpdated(said) => (said, true),
+        _ => return None,
+    };
+    let trouble = oyez_core::words::Trouble::read(&said);
+    let act: crate::trouble::Act = std::rc::Rc::new(|_, cx| cx.open_url(core::LATEST));
+    let download = download.then(|| crate::trouble::Action { label: "download", act });
+    let element =
+        crate::trouble::element(&trouble, "update-failed".into(), view, download.into_iter().collect(), window, cx);
+    Some(element)
 }
 
 /// The status bar's line of updates in the quiet tone, at its right, when there is one; a release
@@ -709,11 +719,13 @@ mod tests {
         let out = after_check(&idle, Checked::Out(release("0.4.0")), false);
         assert_eq!(out, Some(Line::Out(release("0.4.0"))));
         let refused = after_check(&idle, Checked::Refused(core::Refused::NotVerified), false);
-        assert!(matches!(refused, Some(Line::Failed(said)) if said.contains("did not verify")));
+        assert_eq!(refused, None, "ignored, nothing yours to do: said only when asked");
+        let refused = after_check(&idle, Checked::Refused(core::Refused::NotVerified), true);
+        assert!(matches!(&refused, Some(Line::Answer(said)) if said.contains("did not verify")), "{refused:?}");
         let asked = after_check(&idle, Checked::UpToDate, true);
         assert_eq!(asked, Some(Line::Answer("oyez is up to date".into())), "an answer, which fades");
         let offline = after_check(&idle, Checked::Unreachable("Could not resolve host: oyez.sh".into()), true);
-        assert_eq!(offline, Some(Line::Answer("could not check for updates: Could not resolve host: oyez.sh".into())));
+        assert_eq!(offline, Some(Line::Answer("oyez could not look for updates: this Mac seems offline.".into())));
     }
 
     #[test]

@@ -924,3 +924,64 @@ oyez looks for its next release in the background and updates itself, as Homebre
 
 - `cannot run curl: {e}`
   behind `copy output`, as an update is looked for.
+- `oyez is up to date`
+  status bar, grey, after Check for updates; it fades.
+- `oyez could not look for updates: this Mac seems offline.`
+  as above. A check of its own says nothing: it tries again later.
+- `oyez could not look for updates: try again later.`
+  as above.
+- `oyez’s update feed did not verify, so oyez ignored it: try again later.`
+  as above. A check of its own says nothing of a feed it ignores: nothing is yours to do.
+- `oyez’s update feed could not be read, so oyez ignored it: try again later.`
+- `oyez’s update feed links away from oyez.sh, so oyez ignored it.`
+- `the feed is not text`
+  behind the above, never shown.
+- `oyez could not update itself: Homebrew said no.`
+  status bar, coral, with `download` and `copy output` (what Homebrew printed).
+- `oyez could not update itself: Homebrew took more than 10 minutes.`
+  as above.
+- `oyez could not update itself: this Mac has no shell to run Homebrew in.`
+- `oyez could not update itself: {name} would not start ({}).`
+  > oyez could not update itself: zsh would not start (oyez is not allowed to write there).
+- `oyez updates itself only from Applications: move it there, or download the update by hand.`
+  status bar, coral, with `download`: run from Downloads or its DMG.
+- `oyez could not update itself: macOS does not let you change the {name} folder. Download the update by hand.`
+  > oyez could not update itself: macOS does not let you change the Applications folder. Download the update by hand.
+- `oyez could not update itself: it does not run from an app. Download the update by hand.`
+- `oyez could not update itself: it could not tell where it is ({e}).`
+- `oyez could not update itself: this Mac gives no home folder to download it to.`
+- `oyez could not update itself: {}.`
+  status bar, coral, with `download`, and `copy output` when a tool printed anything: oyez put
+  the release in place itself, and one step refused.
+  > oyez could not update itself: the new oyez is not signed by its developer.
+
+What follows `could not update itself:` there:
+
+- `it could not be downloaded: this Mac seems offline`
+- `it could not be downloaded`
+- `the download could not be read ({})`
+- `the download is not the release the feed names`
+- `the release could not be opened`
+- `the release holds no {APP}`
+  > the release holds no oyez.app
+- `the release holds oyez {}, not {}`
+  > the release holds oyez 0.3, not 0.4
+- `the release holds no version oyez can read`
+- `the new oyez could not be copied out of the download`
+- `the new oyez is not signed by its developer`
+- `Gatekeeper refused the new oyez`
+- `the new oyez could not be put in place ({})`
+- `what an earlier update left could not be cleared ({})`
+- `its folder could not be made ({})`
+- `{} is in no folder`
+- `{program} said no, and nothing more`
+  > /usr/bin/hdiutil said no, and nothing more
+- `{program} took more than 5 minutes`
+- `{program} would not start ({})`
+
+After an update:
+
+- `oyez could not open again ({why}): quit it, then open it yourself.`
+  status bar, coral, after *restart*.
+- `it does not run from an app`
+  after the line above.

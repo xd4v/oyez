@@ -297,7 +297,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                     .children(notes.clone())
                     .children(stopped_elsewhere_elements(cx))
                     .children(crash_notice(cx))
-                    .children(crate::updates::failed_element(cx)),
+                    .children(crate::updates::failed_element(workspace_id, window, cx)),
             )
             // At its right, together: the space's code, the sync, what was just done. A link's
             // place takes what room the line has left and no more, so the bar stays one line.
@@ -2391,10 +2391,11 @@ mod tests {
         use crate::updates::{Line, say};
         let vault = TempDir::vault(FILES);
         let cx = open(cx, &vault);
-        cx.update(|_, cx| say(Line::NotUpdated("oyez could not update: it is not in Applications".into()), cx));
+        let said = "oyez updates itself only from Applications: move it there, or download the update by hand.";
+        cx.update(|_, cx| say(Line::NotUpdated(said.into()), cx));
         redraw(cx);
-        let failed = bounds(cx, "update-failed").expect("why, in coral");
-        let download = bounds(cx, "update-download").expect("the release's page, to do it by hand");
+        let failed = bounds(cx, "update-failed-words").expect("why, in coral");
+        let download = bounds(cx, "update-failed-download").expect("the release's page, to do it by hand");
         let window = cx.update(|window, _| window.bounds().size.width);
         assert!(failed.left() < window / 2., "at the left, with what failed");
         assert!(failed.right() <= download.left(), "why, then download");

@@ -121,7 +121,7 @@ pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// bounded in time and size. Why not, as curl says it.
 pub fn fetch(running: &str) -> Result<String, String> {
     let fetched = https(FEED, running, 20, MAX_FEED as u64, &[])?;
-    String::from_utf8(fetched).map_err(|_| "the feed is not text".to_string())
+    String::from_utf8(fetched).map_err(|_| say!("the feed is not text"))
 }
 
 /// Asks the system's `curl` for `url` as oyez always does: HTTPS only, redirects too, as
@@ -136,7 +136,9 @@ pub(crate) fn https(url: &str, running: &str, seconds: u64, bytes: u64, more: &[
 /// prompting, its tap refreshed first so a release just out is seen; `Err` is what the status bar
 /// says. Never quits oyez: the cask has no `uninstall quit:`.
 pub fn upgrade(login_shell: &[String], brew: &str) -> Result<(), String> {
-    let (shell, given) = login_shell.split_first().ok_or("oyez could not update: no shell to run Homebrew in")?;
+    let (shell, given) = login_shell
+        .split_first()
+        .ok_or_else(|| say!("oyez could not update itself: this Mac has no shell to run Homebrew in."))?;
     let mut command = Command::new(shell);
     command.args(given).arg(brew).env("HOMEBREW_AUTO_UPDATE_SECS", "0").env("HOMEBREW_NO_ENV_HINTS", "1");
     match crate::process::output_within_group(command, UPGRADE_TIMEOUT) {
@@ -146,8 +148,11 @@ pub fn upgrade(login_shell: &[String], brew: &str) -> Result<(), String> {
             said.push_str(&String::from_utf8_lossy(&ran.stderr));
             Err(failed_said(&said))
         }
-        Ok(None) => Err("oyez could not update: Homebrew took more than 10 minutes".to_string()),
-        Err(e) => Err(format!("oyez could not update: cannot run {shell}: {e}")),
+        Ok(None) => Err(say!("oyez could not update itself: Homebrew took more than 10 minutes.")),
+        Err(e) => {
+            let name = crate::words::named(Path::new(shell));
+            Err(say!("oyez could not update itself: {name} would not start ({}).", crate::words::disk(&e)))
+        }
     }
 }
 
@@ -195,17 +200,31 @@ pub fn checked(running: Version, fetched: Result<String, String>, verifies: impl
 
 impl Checked {
     /// What the status bar says of it; a check of its own (not `asked` from the menu) says
-    /// nothing when nothing is newer or the feed was not reached, as it tries again later.
+    /// nothing but a release out: a feed not reached is tried again later, and one oyez ignores
+    /// (not verified, unreadable, linking away) is nothing yours to do.
     pub fn said(&self, asked: bool) -> Option<String> {
-        let feed = "oyez\u{2019}s update feed";
-        match self {
-            Checked::Out(release) => Some(out_said(release.version)),
-            Checked::UpToDate => asked.then(|| "oyez is up to date".to_string()),
-            Checked::Unreachable(why) => asked.then(|| format!("could not check for updates: {why}")),
-            Checked::Refused(Refused::NotVerified) => Some(format!("{feed} did not verify, ignored")),
-            Checked::Refused(Refused::Unreadable) => Some(format!("{feed} could not be read, ignored")),
-            Checked::Refused(Refused::LinksAway) => Some(format!("{feed} links away from oyez.sh, ignored")),
+        if let Checked::Out(release) = self {
+            return Some(out_said(release.version));
         }
+        if !asked {
+            return None;
+        }
+        Some(match self {
+            Checked::Out(_) | Checked::UpToDate => say!("oyez is up to date"),
+            Checked::Unreachable(why) if crate::sync::is_offline(why) => {
+                say!("oyez could not look for updates: this Mac seems offline.")
+            }
+            Checked::Unreachable(_) => say!("oyez could not look for updates: try again later."),
+            Checked::Refused(Refused::NotVerified) => {
+                say!("oyez\u{2019}s update feed did not verify, so oyez ignored it: try again later.")
+            }
+            Checked::Refused(Refused::Unreadable) => {
+                say!("oyez\u{2019}s update feed could not be read, so oyez ignored it: try again later.")
+            }
+            Checked::Refused(Refused::LinksAway) => {
+                say!("oyez\u{2019}s update feed links away from oyez.sh, so oyez ignored it.")
+            }
+        })
     }
 }
 
@@ -336,12 +355,10 @@ pub fn updating_said(to: Version) -> String {
     format!("updating oyez to {}", to.said())
 }
 
-/// The status bar when Homebrew could not: its last line, as what it said last says why.
+/// The status bar when Homebrew could not: said, what it printed behind copy output.
 pub fn failed_said(output: &str) -> String {
-    match output.lines().map(str::trim).rfind(|line| !line.is_empty()) {
-        Some(line) => format!("oyez could not update: {line}"),
-        None => "oyez could not update".to_string(),
-    }
+    let said = crate::words::Trouble::new(say!("oyez could not update itself: Homebrew said no."));
+    said.printed(output.trim_end()).to_string()
 }
 
 /// The version in a bundle's `Info.plist`, as written: what is on disk now, whatever runs.
@@ -707,23 +724,32 @@ mod tests {
     #[test]
     fn the_status_bar_says_a_check_asked_for_always_and_one_of_its_own_only_when_it_matters() {
         let out = checked_with("0.3.2", Ok(&feed(LINE, "good")));
-        let refused = Checked::Refused(Refused::NotVerified);
-        let offline = Checked::Unreachable("offline".into());
         for asked in [true, false] {
             assert_eq!(out.said(asked).as_deref(), Some("oyez 0.4 is out"));
-            assert_eq!(refused.said(asked).as_deref(), Some("oyez\u{2019}s update feed did not verify, ignored"));
         }
         assert_eq!(Checked::UpToDate.said(true).as_deref(), Some("oyez is up to date"));
         assert_eq!(Checked::UpToDate.said(false), None);
-        assert_eq!(offline.said(true).as_deref(), Some("could not check for updates: offline"));
+        // A feed oyez ignores, or does not reach, is nothing yours to do: said only when asked.
+        let offline = Checked::Unreachable("curl: (6) Could not resolve host: oyez.sh".into());
+        assert_eq!(offline.said(true).as_deref(), Some("oyez could not look for updates: this Mac seems offline."));
         assert_eq!(offline.said(false), None, "tried again at the next check");
+        let other = Checked::Unreachable("curl: (22) The requested URL returned error: 500".into());
+        assert_eq!(other.said(true).as_deref(), Some("oyez could not look for updates: try again later."));
+        let refused = [Refused::NotVerified, Refused::Unreadable, Refused::LinksAway];
+        for refused in refused.map(Checked::Refused) {
+            assert_eq!(refused.said(false), None, "{refused:?}: ignored, and said only when asked");
+        }
         assert_eq!(
-            Checked::Refused(Refused::Unreadable).said(false).as_deref(),
-            Some("oyez\u{2019}s update feed could not be read, ignored")
+            Checked::Refused(Refused::NotVerified).said(true).as_deref(),
+            Some("oyez\u{2019}s update feed did not verify, so oyez ignored it: try again later.")
         );
         assert_eq!(
-            Checked::Refused(Refused::LinksAway).said(false).as_deref(),
-            Some("oyez\u{2019}s update feed links away from oyez.sh, ignored")
+            Checked::Refused(Refused::Unreadable).said(true).as_deref(),
+            Some("oyez\u{2019}s update feed could not be read, so oyez ignored it: try again later.")
+        );
+        assert_eq!(
+            Checked::Refused(Refused::LinksAway).said(true).as_deref(),
+            Some("oyez\u{2019}s update feed links away from oyez.sh, so oyez ignored it.")
         );
     }
 
@@ -783,8 +809,10 @@ mod tests {
     fn an_update_says_where_it_is_and_a_failed_one_says_brews_last_line() {
         assert_eq!(updating_said(version("0.4.0")), "updating oyez to 0.4");
         let output = "==> Upgrading oyez\nError: Download failed on Cask 'oyez'\n\n";
-        assert_eq!(failed_said(output), "oyez could not update: Error: Download failed on Cask 'oyez'");
-        assert_eq!(failed_said(""), "oyez could not update");
+        let said = crate::words::Trouble::read(&failed_said(output));
+        assert_eq!(said.words, "oyez could not update itself: Homebrew said no.");
+        assert_eq!(said.output.as_deref(), Some("==> Upgrading oyez\nError: Download failed on Cask 'oyez'"));
+        assert_eq!(failed_said(""), "oyez could not update itself: Homebrew said no.");
     }
 
     #[test]

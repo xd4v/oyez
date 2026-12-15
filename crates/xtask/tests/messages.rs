@@ -16,9 +16,6 @@ const NOT_MESSAGES: [(&str, &str); 3] = [
     ("crates/terminal/src/graphics.rs", "answers to a program's image protocol, read by the program"),
 ];
 
-/// Files whose messages are not rewritten yet (`error-messages`): each batch takes its own out.
-const NOT_YET: [&str; 3] = ["crates/app/src/updates.rs", "crates/core/src/install.rs", "crates/core/src/updates.rs"];
-
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -61,7 +58,7 @@ fn no_message_says_what_no_message_may() {
 fn words_handed_to_an_error_go_through_say() {
     let mut unmarked_at = Vec::new();
     for (file, source) in sources() {
-        if NOT_MESSAGES.iter().any(|(not, _)| *not == file) || NOT_YET.contains(&file.as_str()) {
+        if NOT_MESSAGES.iter().any(|(not, _)| *not == file) {
             continue;
         }
         let mut lines = unmarked(&source, &SINKS);
@@ -72,11 +69,4 @@ fn words_handed_to_an_error_go_through_say() {
         unmarked_at.extend(lines.into_iter().map(|line| format!("{file}:{line}: {}", text[line - 1].trim())));
     }
     assert!(unmarked_at.is_empty(), "a message not written with say!:\n{}", unmarked_at.join("\n"));
-}
-
-#[test]
-fn the_files_not_yet_rewritten_are_still_there() {
-    let root = root();
-    let gone: Vec<&&str> = NOT_YET.iter().filter(|file| !root.join(file).exists()).collect();
-    assert!(gone.is_empty(), "{gone:?}");
 }

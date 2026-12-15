@@ -43,8 +43,9 @@ pub fn element(
 ) -> AnyElement {
     let words = SharedString::from(trouble.words.clone());
     let link = trouble.folder.clone().and_then(|folder| Some((named(&words, &folder)?, folder)));
+    let words_selector = format!("{selector}-words");
     let said: AnyElement = match link {
-        None => div().child(words).into_any_element(),
+        None => div().debug_selector(move || words_selector).child(words).into_any_element(),
         Some((range, folder)) => {
             let opens = Opens::Folder(folder.clone());
             let window_id = window.window_handle().window_id();
@@ -57,7 +58,7 @@ pub fn element(
             };
             let text = StyledText::new(words).with_highlights(pointed.then(|| (range.clone(), look)));
             let over = range.clone();
-            InteractiveText::new(SharedString::from(format!("{selector}-text")), text)
+            let text = InteractiveText::new(SharedString::from(format!("{selector}-text")), text)
                 .on_hover(move |index, _, window, cx| {
                     let on = index.is_some_and(|index| over.contains(&index)).then(|| opens.clone());
                     crate::pointed::point(window.window_handle().window_id(), view, on, cx);
@@ -66,8 +67,8 @@ pub fn element(
                     if window.modifiers().platform {
                         cx.open_with_system(&folder);
                     }
-                })
-                .into_any_element()
+                });
+            div().debug_selector(move || words_selector).child(text).into_any_element()
         }
     };
     let copied = cx.try_global::<Copied>().and_then(|copied| copied.0.as_deref()) == Some(selector.as_str());
@@ -137,6 +138,38 @@ pub fn named(words: &str, folder: &Path) -> Option<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    struct Said(Trouble);
+
+    impl gpui::Render for Said {
+        fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let view = cx.entity_id();
+            div().size_full().child(element(&self.0, "said".into(), view, Vec::new(), window, cx))
+        }
+    }
+
+    #[gpui::test]
+    fn the_folder_a_trouble_names_is_a_link_where_its_name_is(cx: &mut TestAppContext) {
+        let folder = std::path::PathBuf::from("/w/core/fix/skills");
+        let words = "The skills folder in this task is not a copy of acme/skills, so oyez left it alone.";
+        let trouble = Trouble::new(words).at(&folder);
+        let (_, cx) = cx.add_window_view(|_, _| Said(trouble));
+        cx.run_until_parked();
+        let said: &mut VisualTestContext = cx;
+        let bounds = said.debug_bounds("said-words").expect("its words");
+        // The name's letters, a little in: `The ` is four cells of twelve.
+        let over = bounds.origin + gpui::point(bounds.size.width * (5.5 / words.len() as f32), bounds.size.height / 2.);
+        said.simulate_mouse_move(over, None, Modifiers::command());
+        said.run_until_parked();
+        let window = said.update(|window, _| window.window_handle().window_id());
+        let pointed = said.update(|_, cx| crate::pointed::pointed(window, cx));
+        assert_eq!(pointed, Some(Opens::Folder(folder)), "the status bar says where a \u{2318}-click goes");
+        let past = bounds.origin + gpui::point(bounds.size.width * 0.9, bounds.size.height / 2.);
+        said.simulate_mouse_move(past, None, Modifiers::command());
+        said.run_until_parked();
+        assert_eq!(said.update(|_, cx| crate::pointed::pointed(window, cx)), None, "off the name, nothing");
+    }
 
     #[test]
     fn a_folder_is_named_by_its_name_as_a_word_of_its_own() {

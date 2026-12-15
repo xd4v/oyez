@@ -49,19 +49,23 @@ fn homebrew_runs_the_command_it_is_given_at_its_own_path() {
 fn homebrew_failing_says_its_last_line() {
     let dir = TempDir::new();
     let script = "echo '==> Upgrading oyez'; echo \"Error: Download failed on Cask 'oyez'\" >&2; exit 1";
-    assert_eq!(
-        upgrade(&shell_with_brew(&dir, script), "brew upgrade --cask oyez"),
-        Err("oyez could not update: Error: Download failed on Cask 'oyez'".to_string())
+    let said = oyez_core::words::Trouble::read(
+        &upgrade(&shell_with_brew(&dir, script), "brew upgrade --cask oyez").unwrap_err(),
+    );
+    assert_eq!(said.words, "oyez could not update itself: Homebrew said no.");
+    assert!(
+        said.output.is_some_and(|printed| printed.contains("Error: Download failed on Cask 'oyez'")),
+        "behind copy output"
     );
 }
 
 #[test]
 fn no_shell_to_run_homebrew_in_is_said() {
-    assert!(upgrade(&[], "brew upgrade --cask oyez").is_err_and(|why| why.starts_with("oyez could not update")));
+    assert!(upgrade(&[], "brew upgrade --cask oyez").is_err_and(|why| why.starts_with("oyez could not update itself")));
     let missing = ["/no/such/shell", "-c"].map(String::from);
     assert!(
         upgrade(&missing, "brew upgrade --cask oyez")
-            .is_err_and(|why| why.starts_with("oyez could not update: cannot run /no/such/shell"))
+            .is_err_and(|why| why.starts_with("oyez could not update itself: shell would not start"))
     );
 }
 
