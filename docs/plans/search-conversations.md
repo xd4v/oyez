@@ -1,8 +1,7 @@
 # Search finds what a terminal showed earlier
 
-Status: waiting on `pane-word-names` (each pane's 4-letter id). David likes the direction (15
-December 2026, mockup `oyez-search-earlier`); its row is drawn again with pane ids once they ship,
-then built. No code yet.
+Status: mockup redrawn with pane ids (15 December 2026, `oyez-search-earlier`), for David to
+judge; pane ids are in main (`d5f1f8e`). Then the benchmark, then the build. No code yet.
 
 One sentence: **search finds any line a terminal showed you, even after it left the screen.**
 
@@ -81,11 +80,11 @@ on a batch's parse time, or a frame missing 16 ms, and it stops there.
 
 ## Build order (test first, one commit each)
 
-0. Wait for `pane-word-names`; draw `oyez-search-earlier` again with pane ids, for David.
+0. Draw `oyez-search-earlier` again with pane ids, for David (done, 15 December 2026).
 1. The benchmark, on a stub of step 3's hook; stop if it fails its bound.
 2. `Seen`, the rule (core, pure).
 3. The reader thread's hook, its bound, kept with the history at quit (terminal).
 4. Kept lines in `search`, said once, with when they showed (core).
 5. The app: ↵ focuses the pane; then `decisions.md` §6 and the mockup's draft kept.
 
-About two days after the wait.
+About two days.
