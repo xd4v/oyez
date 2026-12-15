@@ -930,6 +930,18 @@ After `it is garbled (...)`, rarely seen: a file of oyez's own garbled is starte
 - `macOS did not say who you are, so there is no shell to start`
 - `no program to follow`
 
+## About
+
+About and its licences open from the oyez menu. Run outside its app (`cargo run`), oyez has no
+licences to show: only a developer sees that.
+
+- `About could not open. Try again from the oyez menu.`
+  status bar, coral, with `copy output` (what macOS said).
+- `The licences could not open. Try again from About.`
+  as above, from About's `licences`.
+- `This oyez runs outside its app, which holds the licences. Run cargo xtask bundle, then open the app.`
+  status bar, coral, from About's `licences`, run outside a bundle.
+
 ## Updates
 
 oyez looks for its next release in the background and updates itself, as Homebrew or the app.

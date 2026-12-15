@@ -120,6 +120,8 @@ pub enum Command {
     SyncNow,
     /// Whether a newer oyez is out, now (`updates.rs`).
     CheckForUpdates,
+    /// About oyez (`oyez-about`): the box, its two lines, the licences.
+    About,
     /// The board's done timeline (`oyez-done-timeline`), from the command palette.
     DoneTimeline,
     EditReposFile,
@@ -610,6 +612,7 @@ pub fn scopes_where(contexts: &[gpui::KeyContext]) -> Vec<Scope> {
 pub const KEYLESS: &[(Command, Scope)] = &[
     (Command::SyncNow, Scope::App),
     (Command::CheckForUpdates, Scope::App),
+    (Command::About, Scope::App),
     (Command::DoneTimeline, Scope::App),
     (Command::EditReposFile, Scope::App),
     (Command::EditBoardFile, Scope::App),
@@ -662,6 +665,7 @@ impl Command {
             Settings => "Settings",
             SyncNow => "Sync now",
             CheckForUpdates => "Check for updates",
+            About => "About oyez",
             DoneTimeline => "Done timeline",
             EditReposFile => "Edit repos.yml",
             EditBoardFile => "Edit board.yml",

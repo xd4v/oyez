@@ -67,7 +67,7 @@ fn the_dmg_holds_the_app_and_a_way_to_applications_signed() {
     let icon = dir.0.join("AppIcon.icns");
     std::fs::write(&icon, b"icns").unwrap();
     let app = dir.0.join("oyez.app");
-    bundle::make(&app, &[&main, &oyez], &icon, &bundle::info_plist(IDENTIFIER, "0.1.0"), Signing::AdHoc).unwrap();
+    bundle::make(&app, &[&main, &oyez], &[&icon], &bundle::info_plist(IDENTIFIER, "0.1.0"), Signing::AdHoc).unwrap();
     let dmg = dir.0.join(release::DMG);
     release::disk_image(&app, &dmg, Signing::AdHoc).unwrap();
     said("codesign", &["--verify", path(&dmg)]);

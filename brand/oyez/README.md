@@ -11,7 +11,7 @@ The bridge between them is one rule: **one filled shape**. Outside, the box is t
 
 ## Before you build anything
 
-1. **Name the layer.** A landing page is Brand. A settings screen is Product. An About window or the weekly "what you shipped" card is Brand at low volume (see `volume.md`).
+1. **Name the layer.** A landing page is Brand. A settings screen is Product. The About window is Brand at medium volume, as `oyez --help`; the weekly "what you shipped" card at low volume (see `volume.md`).
 2. **Read `volume.md`** for how loud this surface may be, and `voice.md` before writing any copy.
 3. **Use the real product.** Show real screens as they are. No invented UI, no laptop or device frames, no stock photography, no illustrations of agents or robots.
 4. **No emoji, anywhere.** Reach for type, a glyph, a dot or a hairline.
