@@ -49,6 +49,11 @@ pub fn origin_default(dir: &Path) -> Option<String> {
     Some(remote.strip_prefix("origin/").unwrap_or(&remote).to_string())
 }
 
+/// Whether `dir` is in a repository, read from its files, never by running git.
+pub fn in_repo(dir: &Path) -> bool {
+    git_dir(dir).is_some()
+}
+
 /// The repository folder of `dir`: its `.git` folder, or the one a `.git` file points to (a
 /// worktree), from `dir` up.
 fn git_dir(dir: &Path) -> Option<std::path::PathBuf> {

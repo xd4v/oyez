@@ -239,8 +239,10 @@ pub fn save(vault: &Path, task: &TaskId, space: &SavedSpace) -> Result<(), State
 
 /// The saved space as it reopens: every pane given a folder that is there, its saved one or
 /// `fallback`; with nothing saved, one pane in `fallback`. Disk work (the file, a look at each
-/// folder), so off the UI thread.
+/// folder), so off the UI thread. Refused while the vault's git holds its state: what it types
+/// would be whoever committed it's.
 pub fn load_to_reopen(vault: &Path, task: &TaskId, fallback: &Path) -> Result<SavedSpace, StateFileError> {
+    state::not_in_git(vault)?;
     let mut space = load(vault, task)?.unwrap_or_else(fresh);
     for pane in space.layout.tabs() {
         let saved = space.panes.entry(pane).or_default();
@@ -256,6 +258,8 @@ pub fn load_to_reopen(vault: &Path, task: &TaskId, fallback: &Path) -> Result<Sa
 /// column with that layout while it was closed); a space never opened is written fresh. Disk:
 /// off the UI thread.
 pub fn arrange_on_open(vault: &Path, task: &TaskId, preset: Preset) -> Result<(), StateFileError> {
+    // Never written into what git holds: a file changed there is one `git rm` keeps.
+    state::not_in_git(vault)?;
     let mut space = load(vault, task)?.unwrap_or_else(fresh);
     space.arrange = Some(preset);
     save(vault, task, &space)
@@ -264,6 +268,7 @@ pub fn arrange_on_open(vault: &Path, task: &TaskId, preset: Preset) -> Result<()
 /// A task's saved space, its folder moved from `from` to `to` (to another board): what its panes
 /// had there, there now. A space never opened has nothing to follow. Disk: off the UI thread.
 pub fn folder_moved(vault: &Path, task: &TaskId, from: &Path, to: &Path) -> Result<(), StateFileError> {
+    state::not_in_git(vault)?;
     let Some(mut space) = load(vault, task)? else { return Ok(()) };
     if space.folder_moved(from, to) {
         save(vault, task, &space)?;

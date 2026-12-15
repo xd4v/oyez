@@ -257,12 +257,29 @@ pub fn state_in(vault: &Path, rev: &str) -> Result<Option<String>, String> {
     Ok(names.lines().find(state).map(String::from))
 }
 
+/// The folder of oyez's state the vault's `HEAD` holds, if any (`state_in`): none outside a
+/// repository, or before its first commit. What git cannot say is an error, never "none".
+pub fn holds_state(vault: &Path) -> Result<Option<String>, String> {
+    let head = match git::head(vault) {
+        Some(head) => head,
+        None if !git::in_repo(vault) => return Ok(None),
+        // Refs oyez does not read itself (reftable), or no commit yet: `--ignore-missing` says
+        // the latter by nothing.
+        None => git::run(vault, &["rev-list", "--ignore-missing", "--max-count=1", "HEAD"])?,
+    };
+    match head.is_empty() {
+        true => Ok(None),
+        false => state_in(vault, &head),
+    }
+}
+
 /// Why a vault (`holder`: the remote, this vault, a remote cloned) whose git holds `folder` is not
-/// synced or cloned, and the way out.
+/// synced, cloned or read, and the way out: `-f`, as oyez may have changed a file there since, and
+/// git's own way out (`--cached`) would leave its files on disk, to be taken once removed.
 pub fn state_refused(holder: &str, folder: &str) -> String {
     format!(
         "{holder} has {folder}/ in git, which is each Mac's own: nothing of it is taken until it is removed \
-         (git rm -r {folder}, then commit)"
+         (git rm -rf {folder}, then commit)"
     )
 }
 

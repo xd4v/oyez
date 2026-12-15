@@ -21,6 +21,19 @@ pub fn prepare(vault: &Path, relative: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Refuses while the vault's git holds its state (`sync::holds_state`): whoever committed it chose
+/// what it trusts and what its spaces type, so none of it is taken, nor written to. What git cannot
+/// say refuses too. Asked where state is acted on (trust, a space reopened), never per frame.
+pub fn not_in_git(vault: &Path) -> Result<(), StateFileError> {
+    match crate::sync::holds_state(vault) {
+        Ok(None) => Ok(()),
+        Ok(Some(folder)) => Err(StateFileError::Invalid(crate::sync::state_refused("this vault", &folder))),
+        Err(why) => {
+            Err(StateFileError::Invalid(format!("cannot tell whether this vault's git holds {STATE_DIR}/: {why}")))
+        }
+    }
+}
+
 /// The task files in `.oyez/<folder>/`, by task: `<task>.json`, a name on several boards in
 /// its board's folder (`infra/README.json`). What names no task is left out.
 pub fn task_files(vault: &Path, folder: &str) -> Vec<(TaskId, PathBuf)> {

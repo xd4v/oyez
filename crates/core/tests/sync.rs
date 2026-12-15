@@ -259,7 +259,7 @@ fn a_remote_that_holds_oyez_s_state_under_another_name_is_never_merged() {
         push_state_as(&sam.0, folder);
         match sync(&david.0) {
             // Named as git has it, so the way out it gives works.
-            Outcome::Failed { why } => assert!(why.contains(&format!("git rm -r {folder},")), "{folder}: {why}"),
+            Outcome::Failed { why } => assert!(why.contains(&format!("git rm -rf {folder},")), "{folder}: {why}"),
             other => panic!("{folder}: {other:?}"),
         }
     }
