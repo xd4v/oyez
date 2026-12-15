@@ -14,7 +14,7 @@ Every pane has a name you can say, search finds what agents drew over, and your 
 - A run of hooks that failed, or that quitting cut short, comes back with oyez, ready to retry from where it stopped.
 - Messages say what happened, then what to do, with `try again`, `open` or `copy output` where they help.
 - What oyez can fix, it fixes and says nothing: an empty folder where a task's copy goes, a copy whose clone moved, a stale git lock.
-- About oyez, in the app menu and ⇧⌘P, lists the licences of everything oyez is built from.
+- About oyez, in the app menu and ⇧⌘P.
 - oyez no longer reads trusted hooks or a saved layout from a `.oyez/` your vault's git holds, where a pull could change them, and says how to take it out.
 
 ## 0.2.0 · 2026-12-14
