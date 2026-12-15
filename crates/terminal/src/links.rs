@@ -85,8 +85,8 @@ pub enum Kind {
     Package,
 }
 
-/// What ⌘-click opens: a folder (in Finder), a file (at a line), a URL (in the browser), or a task
-/// (its space), by its id as the vault says it.
+/// What ⌘-click opens: a folder (in Finder), a file (at a line), a URL (in the browser), a task
+/// (its space), by its id as the vault says it, or a pane of the space, by its handle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Opens {
     Folder(PathBuf),
@@ -99,6 +99,7 @@ pub enum Opens {
     },
     Url(String),
     Task(String),
+    Pane(String),
 }
 
 /// A link found on a line: what it opens, and the characters of the line it covers.
@@ -111,25 +112,27 @@ pub struct Link {
 /// The link at character `index` of `line`, if any: an OSC 8 link the program printed, when it
 /// goes to the web or a file here (its address is not on screen, so nothing else it might name
 /// opens); else the first candidate that is a URL or a path that exists, as `kind_of` says (the
-/// disk: called off the UI thread, a dozen times at most); else the first that names a task, as
-/// `task` says.
+/// disk: called off the UI thread, a dozen times at most); else the first that names a pane or a
+/// task, as `named` says.
 pub fn find(
     line: &TextLine,
     index: usize,
     folder: Option<&Path>,
     home: Option<&Path>,
     kind_of: impl Fn(&Path) -> Option<Kind>,
-    task: impl Fn(&str) -> Option<String>,
+    named: impl Fn(&str) -> Option<Opens>,
 ) -> Option<Link> {
     if let Some((url, chars)) = line.link_at(index).filter(|(url, _)| unseen_opens(url)) {
         return open_url(url, &kind_of).map(|opens| Link { opens, chars });
     }
-    find_in_text(&line.text, index, folder, home, kind_of, task)
+    find_in_text(&line.text, index, folder, home, kind_of, named)
 }
 
 /// What the status bar says a ⌘-click opens, after `open` (`oyez-link-address`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Said {
+    /// What a click does: `open`, `go to` for a pane.
+    pub verb: &'static str,
     /// Where it goes: an address without `https://`, a whole path (`~` for home), a task's id.
     pub text: String,
     /// The bytes of `text` said brightest: an address's host, else all of it.
@@ -142,7 +145,8 @@ pub struct Said {
 
 /// What `opens` is said as while ⌘ is held over it, `home` written `~`.
 pub fn said(opens: &Opens, home: Option<&Path>) -> Said {
-    let whole = |text: String, in_finder| Said { bright: 0..text.len(), text, insecure: false, in_finder };
+    let whole =
+        |text: String, in_finder| Said { verb: "open", bright: 0..text.len(), text, insecure: false, in_finder };
     match opens {
         Opens::Url(url) => said_url(&oyez_core::words::shown(url)),
         Opens::File { path, line, column } => {
@@ -152,6 +156,7 @@ pub fn said(opens: &Opens, home: Option<&Path>) -> Said {
         Opens::Folder(path) => whole(format!("{}/", from_home(path, home).trim_end_matches('/')), true),
         Opens::Package(path) => whole(from_home(path, home), true),
         Opens::Task(id) => whole(oyez_core::words::shown(id), false),
+        Opens::Pane(handle) => Said { verb: "go to", ..whole(oyez_core::words::shown(handle), false) },
     }
 }
 
@@ -173,7 +178,13 @@ fn said_url(url: &str) -> Said {
         None => name.split(':').next().unwrap_or_default().to_string(),
     };
     let local = name == "localhost" || name.ends_with(".localhost") || name == "127.0.0.1" || name == "[::1]";
-    Said { bright: host..end, insecure: web == Some("http") && !local, in_finder: false, text: text.to_string() }
+    Said {
+        verb: "open",
+        bright: host..end,
+        insecure: web == Some("http") && !local,
+        in_finder: false,
+        text: text.to_string(),
+    }
 }
 
 /// A path as said: from `~` when it is under `home`.
@@ -200,7 +211,7 @@ pub fn find_in_text(
     folder: Option<&Path>,
     home: Option<&Path>,
     kind_of: impl Fn(&Path) -> Option<Kind>,
-    task: impl Fn(&str) -> Option<String>,
+    named: impl Fn(&str) -> Option<Opens>,
 ) -> Option<Link> {
     let candidates = candidates(text, index);
     let there = candidates.iter().find_map(|candidate| {
@@ -210,11 +221,11 @@ pub fn find_in_text(
         };
         Some(Link { opens, chars: candidate.columns.clone() })
     });
-    // A task only once no candidate is a path that is there: a path is what it says.
+    // A pane or a task only once no candidate is a path that is there: a path is what it says.
     there.or_else(|| {
         candidates.into_iter().find_map(|candidate| match candidate.target {
             Target::Path { path, line: None, column: None } => {
-                Some(Link { opens: Opens::Task(task(&path)?), chars: candidate.columns })
+                Some(Link { opens: named(&path)?, chars: candidate.columns })
             }
             _ => None,
         })
@@ -230,7 +241,7 @@ pub fn all_in_text(
     folders: &[Option<&Path>],
     home: Option<&Path>,
     kind_of: impl Fn(&Path) -> Option<Kind>,
-    task: impl Fn(&str) -> Option<String>,
+    task: impl Fn(&str) -> Option<Opens>,
 ) -> Vec<Link> {
     let chars: Vec<char> = text.chars().collect();
     let mut links = Vec::new();
@@ -254,7 +265,7 @@ pub fn all_in_text(
         };
         let opens =
             folders.iter().find_map(|folder| opens_path(resolve(&path, *folder, home)?, line, column, &kind_of));
-        let opens = opens.or(named.map(Opens::Task));
+        let opens = opens.or(named);
         links.extend(opens.map(|opens| Link { opens, chars: columns }));
     }
     links
@@ -495,18 +506,33 @@ mod tests {
         assert_eq!(opens_address("missing.md", folder, None, there), None, "not there: nothing");
     }
 
-    /// A vault with no task.
-    fn no_task(_: &str) -> Option<String> {
+    /// A vault with no task, a space with no pane.
+    fn no_task(_: &str) -> Option<Opens> {
         None
     }
 
-    /// A vault with `fix-auth` (on board `oyez`) and `crates`.
-    fn tasks(written: &str) -> Option<String> {
+    /// A vault with `fix-auth` (on board `oyez`) and `crates`, and a space with a pane `rizu`.
+    fn tasks(written: &str) -> Option<Opens> {
         match written {
-            "fix-auth" | "oyez/fix-auth" | "task/fix-auth" => Some("fix-auth".into()),
-            "crates" => Some("crates".into()),
+            "fix-auth" | "oyez/fix-auth" | "task/fix-auth" => Some(Opens::Task("fix-auth".into())),
+            "crates" => Some(Opens::Task("crates".into())),
+            "rizu" | "fix-auth/rizu" => Some(Opens::Pane("rizu".into())),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_pane_s_handle_on_a_row_is_a_link_to_it_said_go_to() {
+        let pane = |row: &str, pointer: &str| {
+            find_in_text(row, pointer.find('^').expect("a ^"), None, None, disk(&[], &[]), tasks)
+        };
+        let rizu = |chars: Range<usize>| Some(Link { opens: Opens::Pane("rizu".into()), chars });
+        assert_eq!(pane("results in rizu.", "           ^"), rizu(11..15));
+        assert_eq!(pane("see fix-auth/rizu", "    ^"), rizu(4..17), "its address, as copied");
+        assert_eq!(pane("see zofi", "    ^"), None, "no pane of that handle here");
+        let said = said(&Opens::Pane("rizu".into()), None);
+        assert_eq!((said.verb, said.text.as_str(), said.in_finder), ("go to", "rizu", false));
+        assert_eq!(super::said(&Opens::Task("fix-auth".into()), None).verb, "open");
     }
 
     #[test]

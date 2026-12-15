@@ -39,6 +39,8 @@ pub fn open<V: Opener>(opens: &Opens, cx: &mut Context<V>) {
                 cx.emit(OpenTask(id));
             }
         }
+        // Only a terminal finds a pane's handle, and goes to it itself.
+        Opens::Pane(_) => {}
     }
 }
 
@@ -149,7 +151,7 @@ pub fn found(text: &str, index: usize, folders: &Folders) -> Option<(Range<usize
 pub fn written(text: &str, folders: &Folders) -> Vec<(Range<usize>, Opens)> {
     let home = std::env::home_dir();
     let each = folders.each();
-    let task = |written: &str| folders.task(written);
+    let task = |written: &str| folders.task(written).map(Opens::Task);
     links::all_in_text(text, &tried(&each), home.as_deref(), links::kind_on_disk, task)
         .into_iter()
         .map(|link| (bytes(text, link.chars), link.opens))
@@ -186,7 +188,9 @@ fn found_in(
         None => tried
             .iter()
             .find_map(|folder| links::find_in_text(text, index, *folder, home, links::kind_on_disk, |_| None))
-            .or_else(|| links::find_in_text(text, index, None, home, |_| None, |written| folders.task(written)))
+            .or_else(|| {
+                links::find_in_text(text, index, None, home, |_| None, |written| folders.task(written).map(Opens::Task))
+            })
             .map(|link| (link.chars, link.opens)),
     }
 }

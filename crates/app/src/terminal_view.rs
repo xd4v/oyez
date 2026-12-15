@@ -5,7 +5,7 @@
 //! most one repaint per frame. Each frame takes only the rows that changed, re-shapes just those,
 //! and keeps the rest from before.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +35,8 @@ use crate::shell::ShellStart;
 use crate::theme::motion::RESIZE_SETTLE;
 use crate::theme::{colour, hex, layout, terminal, text};
 use oyez_core::agents::{self, Agent, Running};
+use oyez_core::space::PaneId;
+use oyez_core::task::TaskId;
 use oyez_terminal::drawn;
 
 actions!(terminal, [Copy, Paste, ClearPane, ClearScreen, Find, FindNext, FindPrevious]);
@@ -74,6 +76,38 @@ pub struct OpenFile {
 impl EventEmitter<OpenFile> for TerminalView {}
 
 impl EventEmitter<crate::board::OpenTask> for TerminalView {}
+
+/// A pane's handle was ⌘-clicked: the space shows that pane and puts the keyboard in it.
+pub struct GoToPane(pub String);
+
+impl EventEmitter<GoToPane> for TerminalView {}
+
+/// The handles of a space's panes and its task, shared by its terminals, so ⌘ over one (`fabu`,
+/// `fix-auth/fabu`) finds it: a handful, held in memory, read off the UI thread.
+#[derive(Clone, Default)]
+pub struct SpaceHandles(Arc<std::sync::RwLock<Handles>>);
+
+/// A space's task, and its panes' handles.
+type Handles = (Option<TaskId>, BTreeMap<PaneId, String>);
+
+impl SpaceHandles {
+    pub fn set(&self, task: Option<TaskId>, handles: BTreeMap<PaneId, String>) {
+        if let Ok(mut shared) = self.0.write() {
+            *shared = (task, handles);
+        }
+    }
+
+    /// The pane `written` names, as a link to it.
+    fn link(&self, written: &str) -> Option<Opens> {
+        let shared = self.0.read().ok()?;
+        let (task, handles) = &*shared;
+        let found = match task {
+            Some(task) => oyez_core::pane_handles::find(written, task, handles).ok()?,
+            None => *handles.iter().find(|(_, handle)| handle.as_str() == written)?.0,
+        };
+        Some(Opens::Pane(handles.get(&found)?.clone()))
+    }
+}
 
 /// ⌘V held an image that could not be saved to paste its path: why, for the status bar.
 pub struct NotPasted(pub String);
@@ -127,6 +161,8 @@ pub struct TerminalView {
     window: gpui::WindowId,
     /// Where a task named on screen is found, once its space says.
     tasks: Option<crate::file_links::TaskScope>,
+    /// Its space's panes, by handle: ⌘ over one underlines it.
+    handles: Option<SpaceHandles>,
     /// What the pane's agent last said (decisions.md §7), shown in the header.
     agent: Option<Agent>,
     /// Draws the header again when the agent's own command's label next reads differently.
@@ -401,6 +437,7 @@ impl TerminalView {
             link: LinkHover::default(),
             window: window.window_handle().window_id(),
             tasks: None,
+            handles: None,
             agent: None,
             _agent_tick: None,
             run: None,
@@ -528,6 +565,11 @@ impl TerminalView {
     /// Its tasks are `scope`'s: ⌘ over one's id underlines it.
     pub fn set_tasks(&mut self, scope: crate::file_links::TaskScope) {
         self.tasks = Some(scope);
+    }
+
+    /// Its space's panes' handles: ⌘ over one underlines it.
+    pub fn set_handles(&mut self, handles: SpaceHandles) {
+        self.handles = Some(handles);
     }
 
     pub fn set_name(&mut self, name: Option<String>, cx: &mut Context<Self>) {
@@ -1031,11 +1073,16 @@ impl TerminalView {
         };
         let (folder, home) = (session.folder(), std::env::home_dir());
         let tasks = self.tasks.as_ref().map(|scope| scope.tasks(cx));
+        let handles = self.handles.clone();
         self.link.asked += 1;
         let asked = self.link.asked;
         let finding = cx.background_executor().spawn(async move {
-            let task = |written: &str| tasks.as_ref()?.find(written);
-            let link = links::find(&text, index, folder.as_deref(), home.as_deref(), links::kind_on_disk, task)?;
+            // A pane of the space, then a task of the vault.
+            let named = |written: &str| {
+                let pane = handles.as_ref().and_then(|handles| handles.link(written));
+                pane.or_else(|| tasks.as_ref()?.find(written).map(Opens::Task))
+            };
+            let link = links::find(&text, index, folder.as_deref(), home.as_deref(), links::kind_on_disk, named)?;
             Some((text.spans(link.chars), link.opens))
         });
         self.link._finding = Some(cx.spawn(async move |this, cx| {
@@ -1059,7 +1106,10 @@ impl TerminalView {
             && self.link.covers(at)
             && let Some((_, opens)) = &self.link.found
         {
-            crate::file_links::open(opens, cx);
+            match opens {
+                Opens::Pane(handle) => cx.emit(GoToPane(handle.clone())),
+                opens => crate::file_links::open(opens, cx),
+            }
             return;
         }
         let (Some(at), Some(button)) = (self.cell(event.position), term_button(event.button)) else { return };

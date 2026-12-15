@@ -31,7 +31,8 @@ use crate::preview::Previewed;
 use crate::reader::ReaderView;
 use crate::task_file::TaskFileView;
 use crate::terminal_view::{
-    Answered, Bell, CommandEnded, Exited, Interrupted, NotPasted, OpenFile, Renamed, RunningChanged, TerminalView,
+    Answered, Bell, CommandEnded, Exited, GoToPane, Interrupted, NotPasted, OpenFile, Renamed, RunningChanged,
+    SpaceHandles, TerminalView,
 };
 use crate::theme::{colour, layout, motion, text};
 use crate::vault_model::VaultModel;
@@ -135,6 +136,8 @@ impl Render for TabPreview {
 
 pub struct SpaceView {
     layout: Layout,
+    /// Its panes' handles, shared with its terminals for ⌘-click.
+    handles: SpaceHandles,
     panes: HashMap<PaneId, Entity<TerminalView>>,
     program: Program,
     measured: Rc<RefCell<Measured>>,
@@ -960,6 +963,7 @@ impl SpaceView {
     fn empty(program: Program, cx: &mut Context<Self>) -> SpaceView {
         SpaceView {
             layout: Layout::default(),
+            handles: SpaceHandles::default(),
             panes: HashMap::new(),
             program,
             measured: Rc::default(),
@@ -1589,6 +1593,8 @@ impl SpaceView {
         let text_size = self.text_size;
         let name = self.layout.name(pane).map(String::from);
         let handle = self.layout.give_handle(pane, handle_seed(pane)).to_string();
+        self.share_handles();
+        let handles = self.handles.clone();
         if let Some(cwd) = &cwd {
             self.opened_in.insert(pane, cwd.clone());
         }
@@ -1599,6 +1605,7 @@ impl SpaceView {
             terminal.set_text_size(text_size, cx);
             terminal.set_name(name, cx);
             terminal.set_handle(Some(handle), cx);
+            terminal.set_handles(handles);
             if let Some(tasks) = tasks {
                 terminal.set_tasks(tasks);
             }
@@ -1638,6 +1645,11 @@ impl SpaceView {
                 space.open_file(pane, open.path.clone(), open.line, open.column, window, cx);
             }),
             cx.subscribe(&terminal, |_, _, open: &OpenTask, cx| cx.emit(OpenTask(open.0.clone()))),
+            cx.subscribe_in(&terminal, window, |space, _, go: &GoToPane, window, cx| {
+                if let Some(pane) = space.layout.by_handle(&go.0) {
+                    space.focus_pane_at(pane, window, cx);
+                }
+            }),
             cx.subscribe_in(&terminal, window, move |space, terminal, renamed: &Renamed, _, cx| {
                 space.layout.rename(pane, &renamed.0);
                 let name = space.layout.name(pane).map(String::from);
@@ -1746,6 +1758,11 @@ impl SpaceView {
         }
     }
 
+    /// Tells its terminals its panes' handles as they are now.
+    fn share_handles(&self) {
+        self.handles.set(self.task.clone(), self.layout.handles().clone());
+    }
+
     /// Its terminal panes as search reads them: each pane's number, its name (its handle and what
     /// it is for, `search::pane_name_with`), and what reads its text off the UI thread.
     pub fn terminal_readers(&self, cx: &App) -> Vec<(u64, Arc<str>, oyez_terminal::session::Reader)> {
@@ -1844,6 +1861,7 @@ impl SpaceView {
         if self.panes.remove(&pane).is_some() {
             self.agent_gone(pane, cx);
         }
+        self.share_handles();
         self.opened_in.remove(&pane);
         self.passes.remove(&pane);
         self.agents.remove(&pane);
@@ -4803,6 +4821,41 @@ mod tests {
         cx.simulate_click(over, gpui::Modifiers::command());
         settle_quick(cx);
         assert_eq!(*asked.borrow(), ["export-md"]);
+    }
+
+    #[gpui::test]
+    fn command_clicking_a_pane_s_handle_goes_to_that_pane(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
+        let mut layout = Layout::default();
+        let other = layout.new_tab();
+        layout.set_handle(PaneId(0), "tamo");
+        layout.set_handle(other, "rizu");
+        layout.focus(PaneId(0));
+        space_file::save(&vault.0, &task(), &SavedSpace { layout, panes: BTreeMap::new(), arrange: None }).unwrap();
+        let script = "printf 'results in rizu, not zofi'; exec cat";
+        let program = with_keymap(cx).map(|_| ("/bin/sh".to_string(), vec!["-c".to_string(), script.to_string()]));
+        let store = Store { vault: vault.0.clone(), task: task() };
+        let loaded = space_file::load_to_reopen(&vault.0, &task(), &vault.0);
+        let model = model(cx, &vault.0);
+        let (space, cx) = cx.add_window_view(move |window, cx| {
+            SpaceView::reopen(program, store, model, Opened::bare(loaded), window, cx)
+        });
+        let terminal = space.read_with(cx, |space, _| space.panes[&PaneId(0)].clone());
+        crate::test_support::until(|| {
+            settle_quick(cx);
+            terminal.read_with(cx, |terminal, _| terminal.screen_text().contains("zofi"))
+        });
+        let over = terminal.read_with(cx, |terminal, _| terminal.cell_point(0, 12));
+        cx.simulate_modifiers_change(gpui::Modifiers::command());
+        cx.simulate_mouse_move(over, None, gpui::Modifiers::command());
+        crate::test_support::until(|| {
+            settle_quick(cx);
+            !terminal.read_with(cx, |terminal, _| terminal.link_spans()).is_empty()
+        });
+        assert_eq!(terminal.read_with(cx, |terminal, _| terminal.link_spans()), [(0, 11..15)], "`rizu`, its comma out");
+        cx.simulate_click(over, gpui::Modifiers::command());
+        settle_quick(cx);
+        assert_eq!(space.read_with(cx, |space, _| space.layout.focused()), other, "that pane, its tab shown");
     }
 
     #[gpui::test]
