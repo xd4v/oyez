@@ -105,8 +105,10 @@ pub fn path(vault: &Path) -> PathBuf {
 
 const FILE: &str = "hooks-trusted.json";
 
-/// A vault's trust; none yet when nothing was trusted.
+/// A vault's trust; none yet when nothing was trusted. Refused while the vault's git holds it, and
+/// so is every change to it, each read through here.
 pub fn load(vault: &Path) -> Result<Trust, StateFileError> {
+    state::not_in_git(vault)?;
     match std::fs::read_to_string(path(vault)) {
         Ok(text) => Trust::from_json(&Json::parse(&text).map_err(StateFileError::Json)?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Trust::default()),

@@ -21,6 +21,22 @@ pub fn prepare(vault: &Path, relative: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Refuses while the vault's git holds its state (`sync::holds_state`): whoever committed it chose
+/// what it trusts and what its spaces type, so none of it is taken, nor written to. What git cannot
+/// say refuses too. Asked where state is acted on (trust, a space reopened), never per frame.
+pub fn not_in_git(vault: &Path) -> Result<(), StateFileError> {
+    match crate::sync::holds_state(vault) {
+        Ok(None) => Ok(()),
+        Ok(Some(folder)) => Err(StateFileError::InGit(say!(
+            "the vault has {folder}/ in git, which holds each Mac's own settings, so none of it is used: \
+             remove it with git rm -rf {folder}, then commit, in the vault"
+        ))),
+        Err(why) => {
+            Err(StateFileError::Invalid(say!("git could not say whether the vault has {STATE_DIR}/ in it ({why})")))
+        }
+    }
+}
+
 /// The task files in `.oyez/<folder>/`, by task: `<task>.json`, a name on several boards in
 /// its board's folder (`infra/README.json`). What names no task is left out.
 pub fn task_files(vault: &Path, folder: &str) -> Vec<(TaskId, PathBuf)> {
@@ -50,6 +66,9 @@ pub enum StateFileError {
     /// Written by a newer oyez: left as it is.
     Newer(i64),
     Invalid(String),
+    /// Refused while the vault's git holds oyez's state (`not_in_git`): never taken for garbled,
+    /// so never started fresh and written over.
+    InGit(String),
 }
 
 /// Why, in plain words, after a message's colon.
@@ -59,7 +78,7 @@ impl fmt::Display for StateFileError {
             StateFileError::Io(e) => f.write_str(&crate::words::disk(e)),
             StateFileError::Json(e) => f.write_str(&say!("it is garbled ({e})")),
             StateFileError::Newer(_) => f.write_str(&say!("a newer oyez wrote it: update this one")),
-            StateFileError::Invalid(why) => f.write_str(why),
+            StateFileError::Invalid(why) | StateFileError::InGit(why) => f.write_str(why),
         }
     }
 }

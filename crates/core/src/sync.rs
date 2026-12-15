@@ -292,7 +292,7 @@ pub fn run(vault: &Path, you: &Finder, phase: &dyn Fn(Phase)) -> Outcome {
             assigned.extend(assigned_by(vault, &before, you));
         }
         // Here already (cloned by hand with it): said, and only its removal is pushed.
-        match state_in(vault, "HEAD") {
+        match holds_state(vault) {
             Ok(None) => {}
             Ok(Some(folder)) => return Outcome::Failed(Trouble::new(state_refused(Holder::Vault, &folder))),
             Err(why) => return Outcome::Failed(failed(&why)),
@@ -327,6 +327,22 @@ pub fn state_in(vault: &Path, rev: &str) -> Result<Option<String>, String> {
     Ok(names.lines().find(state).map(String::from))
 }
 
+/// The folder of oyez's state the vault's `HEAD` holds, if any (`state_in`): none outside a
+/// repository, or before its first commit. What git cannot say is an error, never "none".
+pub fn holds_state(vault: &Path) -> Result<Option<String>, String> {
+    let head = match git::head(vault) {
+        Some(head) => head,
+        None if !git::in_repo(vault) => return Ok(None),
+        // Refs oyez does not read itself (reftable), or no commit yet: `--ignore-missing` says
+        // the latter by nothing.
+        None => git::run(vault, &["rev-list", "--ignore-missing", "--max-count=1", "HEAD"])?,
+    };
+    match head.is_empty() {
+        true => Ok(None),
+        false => state_in(vault, &head),
+    }
+}
+
 /// Whose git holds oyez's state.
 pub enum Holder<'a> {
     /// The remote the vault syncs with.
@@ -337,20 +353,22 @@ pub enum Holder<'a> {
     Cloned(&'a str),
 }
 
-/// Why a vault whose git (`holder`'s) holds `folder` is not synced or cloned, and the way out.
+/// Why a vault whose git (`holder`'s) holds `folder` is not synced or cloned, and the way out: `-f`,
+/// as oyez may have changed a file there since, and git's own way out (`--cached`) would leave its
+/// files on disk, to be taken once removed.
 pub fn state_refused(holder: Holder<'_>, folder: &str) -> String {
     match holder {
         Holder::Remote => say!(
             "The vault is not synced: its remote has {folder}/ in git, which holds each Mac's own settings, so nothing \
-             of it is taken. Remove it there (git rm -r {folder}, then commit and push)."
+             of it is taken. Remove it there (git rm -rf {folder}, then commit and push)."
         ),
         Holder::Vault => say!(
             "The vault is not synced: it has {folder}/ in git, which holds each Mac's own settings. \
-             Remove it (git rm -r {folder}, then commit, in the vault)."
+             Remove it (git rm -rf {folder}, then commit, in the vault)."
         ),
         Holder::Cloned(remote) => say!(
             "{remote} has {folder}/ in git, which holds each Mac's own settings, so it is not cloned. \
-             Remove it there (git rm -r {folder}, then commit and push)."
+             Remove it there (git rm -rf {folder}, then commit and push)."
         ),
     }
 }

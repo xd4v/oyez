@@ -37,8 +37,7 @@
 | 8 | The repo: no `SECURITY.md`; private reporting and Dependabot alerts off | low | `SECURITY.md` written; settings wait on David |
 
 Not blocking 0.1.0, each its own task: an `https` link that says one thing and goes to another is
-said before the click (`link-says-where-it-goes`, needs a drawing); a vault cloned by hand with
-`.oyez/` in git is refused on open, not only at its first sync (`state-in-git-on-open`); `main`
+said before the click (`link-says-where-it-goes`, needs a drawing); `main`
 protected, CI actions pinned by hash, the unmaintained crates watched (`repo-hardening`).
 
 ### 1. A pull or a clone can bring `.oyez/` (high)
@@ -61,8 +60,22 @@ protected, CI actions pinned by hash, the unmaintained crates watched (`repo-har
   `a_vault_whose_own_branch_holds_oyez_s_state_says_so_until_it_is_removed`,
   `a_team_s_vault_that_holds_oyez_s_state_is_not_cloned`,
   `what_git_cannot_say_of_a_commit_is_an_error_never_nothing_held`.
-- **Left** (`state-in-git-on-open`): a vault cloned by hand with `.oyez/` in git is read as it is
-  until its first sync, which comes at once and says so.
+- **Opened** (`state-in-git-on-open`): a vault cloned by hand with `.oyez/` in git was read as it
+  was until its first sync. Now, while the vault's `HEAD` holds oyez's state
+  (`sync::holds_state`), what you trusted and the saved spaces are neither read nor written: a
+  move asks about every hook, a space opens fresh and says why in its header, and
+  `.atelier/` is not carried into `.oyez/` (carried, it would be untracked, and taken once git let
+  it go). The way out is `git rm -rf`, not `-r`: oyez may have changed a file there since, and
+  git then suggests `--cached`, which leaves the files on disk to be taken once removed. Outside
+  git and before a first commit, state is read as before; what git cannot say refuses.
+  `a_vault_whose_git_holds_oyez_s_state_trusts_nothing_of_it_until_it_is_removed`,
+  `a_vault_whose_git_holds_oyez_s_state_reopens_no_saved_space_and_writes_none`,
+  `a_vault_whose_git_holds_oyez_s_state_under_another_name_takes_none_of_it`,
+  `atelier_s_state_that_git_holds_is_never_carried_into_oyez_s`,
+  `what_git_cannot_say_of_the_vault_takes_nothing_either`.
+- **Left:** removed off script (`git rm --cached`), its files stay on disk and are taken once the
+  removal is committed; oyez cannot tell them from yours. The display-only state (check results,
+  what you looked at) is still read while git holds it: nothing in it runs.
 
 ### 2. ⌘-click on a folder that is an app launches it (high)
 

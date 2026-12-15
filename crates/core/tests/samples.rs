@@ -36,11 +36,27 @@ fn releases() -> Vec<(String, PathBuf)> {
     found
 }
 
+/// `from` and all it holds, copied into `to`.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let there = to.join(entry.file_name());
+        match entry.file_type().unwrap().is_dir() {
+            true => copy(&entry.path(), &there),
+            false => drop(std::fs::copy(entry.path(), &there).unwrap()),
+        }
+    }
+}
+
 #[test]
 fn every_release_reads_as_it_wrote() {
     let releases = releases();
     assert!(releases.iter().any(|(version, _)| version == "0.1.0"), "{releases:?}");
     for (version, dir) in releases {
-        assert_eq!(samples::read(&dir), Ok(samples::expected_from(&version)), "what {version} wrote");
+        // Read from a copy outside oyez's own repo, as a vault is: in it, its `.oyez/` is in git,
+        // and none of it is taken (`state::not_in_git`).
+        let outside = TempDir::new();
+        copy(&dir, &outside.0);
+        assert_eq!(samples::read(&outside.0), Ok(samples::expected_from(&version)), "what {version} wrote");
     }
 }

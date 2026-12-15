@@ -150,16 +150,16 @@ pulled and a clash kept yours are states, in grey (`oyez-sync-states`), not mess
   > board.yml changed here and on the remote in a way git cannot merge, so the vault is not synced. Merge it by hand (git pull in the vault).
 - `The vault was left in the middle of a merge oyez could not undo. Undo it by hand (git merge --abort, in the vault).`
   status bar, at its right, coral, with `copy output`.
-- `The vault is not synced: its remote has {folder}/ in git, which holds each Mac's own settings, so nothing of it is taken. Remove it there (git rm -r {folder}, then commit and push).`
+- `The vault is not synced: its remote has {folder}/ in git, which holds each Mac's own settings, so nothing of it is taken. Remove it there (git rm -rf {folder}, then commit and push).`
   status bar, at its right, coral. A teammate's push carried oyez's state; pulling it would
   write over the hooks you trusted.
-  > The vault is not synced: its remote has .oyez/ in git, which holds each Mac's own settings, so nothing of it is taken. Remove it there (git rm -r .oyez, then commit and push).
-- `The vault is not synced: it has {folder}/ in git, which holds each Mac's own settings. Remove it (git rm -r {folder}, then commit, in the vault).`
+  > The vault is not synced: its remote has .oyez/ in git, which holds each Mac's own settings, so nothing of it is taken. Remove it there (git rm -rf .oyez, then commit and push).
+- `The vault is not synced: it has {folder}/ in git, which holds each Mac's own settings. Remove it (git rm -rf {folder}, then commit, in the vault).`
   as above, when the vault's own branch holds it.
-  > The vault is not synced: it has .oyez/ in git, which holds each Mac's own settings. Remove it (git rm -r .oyez, then commit, in the vault).
-- `{remote} has {folder}/ in git, which holds each Mac's own settings, so it is not cloned. Remove it there (git rm -r {folder}, then commit and push).`
+  > The vault is not synced: it has .oyez/ in git, which holds each Mac's own settings. Remove it (git rm -rf .oyez, then commit, in the vault).
+- `{remote} has {folder}/ in git, which holds each Mac's own settings, so it is not cloned. Remove it there (git rm -rf {folder}, then commit and push).`
   sheet (add vault), after cloning a team's vault.
-  > github.com/acme/vault has .oyez/ in git, which holds each Mac's own settings, so it is not cloned. Remove it there (git rm -r .oyez, then commit and push).
+  > github.com/acme/vault has .oyez/ in git, which holds each Mac's own settings, so it is not cloned. Remove it there (git rm -rf .oyez, then commit and push).
 - `The vault's changes are not committed: git does not know your name. Set it (git config --global user.name, then user.email), and oyez commits them.`
   status bar, coral, with `copy output`.
 - `The vault's changes are not committed. oyez tries again with the next change.`
@@ -339,6 +339,13 @@ In the task's pane, each line oyez writes after a violet bar (`oyez-setup`).
   > it is garbled (offset 2: expected a key)
 - `a newer oyez wrote it: update this one`
   after a message's colon, when one of oyez's own files was written by a newer oyez.
+- `the vault has {folder}/ in git, which holds each Mac's own settings, so none of it is used: remove it with git rm -rf {folder}, then commit, in the vault`
+  after a message's colon, when the vault's git holds oyez's state (cloned by hand with it): the
+  hooks trusted and the layouts saved there were chosen by whoever committed them, so they are neither
+  read nor written. `-f`: a file oyez changed there since would stop `-r`.
+  > the vault has .oyez/ in git, which holds each Mac's own settings, so none of it is used: remove it with git rm -rf .oyez, then commit, in the vault
+- `git could not say whether the vault has {STATE_DIR}/ in it ({why})`
+  as above, when git cannot read the vault's last commit: nothing of it is used either.
 
 ## Agents and connect
 
@@ -750,7 +757,8 @@ What a board's edit refused says after it:
 - `Your side of {} could not be kept aside ({why}): copy it out before you go on.`
   status bar, coral, as the file changed elsewhere while you edited it.
 - `This space opens fresh: its saved layout could not be read ({e}).`
-  status bar, coral, in a task's space: a layout a newer oyez saved, never written over.
+  status bar, coral, in a task's space: a layout a newer oyez saved, or one the vault's git holds,
+  never written over.
   > This space opens fresh: its saved layout could not be read (a newer oyez wrote it: update this one).
 - `This space's layout is not kept for next time: {e}.`
   status bar, coral, in a task's space.

@@ -62,7 +62,12 @@ pub fn carry_support(home: &Path) -> io::Result<()> {
     carry(&old, &new, &SUPPORT_DROPPED)
 }
 
-/// A vault's `.atelier/`, into `.oyez/`.
+/// A vault's `.atelier/`, into `.oyez/`; never one its git holds, which, carried, would be taken
+/// once git let it go. Git is asked only when there is an `.atelier/` to carry.
 pub fn carry_state(vault: &Path) -> io::Result<()> {
-    carry(&vault.join(STATE), &vault.join(crate::state::STATE_DIR), &[])
+    let old = vault.join(STATE);
+    if old.is_dir() {
+        crate::state::not_in_git(vault).map_err(|why| io::Error::other(why.to_string()))?;
+    }
+    carry(&old, &vault.join(crate::state::STATE_DIR), &[])
 }
