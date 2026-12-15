@@ -1,5 +1,14 @@
 //! Words the app and `oyez` say, made one way everywhere.
 
+/// A message a person or an agent reads (decisions.md §16 "Messages"): `format!`, marked so
+/// `docs/messages.md` lists it, and a test holds the two together.
+#[macro_export]
+macro_rules! say {
+    ($($words:tt)+) => {
+        ::std::format!($($words)+)
+    };
+}
+
 /// A count and its noun, the noun plural but for one: `1 task`, `3 tasks`, `0 changes`. Every
 /// noun counted so far takes an `s`.
 pub fn count<N: std::fmt::Display + PartialEq + From<u8>>(count: N, noun: &str) -> String {
