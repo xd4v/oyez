@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{Context, SharedString, Task};
+use gpui::{Context, Task};
 use oyez_core::code_state::{self, Affected, RepoCode};
 use oyez_core::kept;
 use oyez_core::task::TaskId;
@@ -40,11 +40,6 @@ pub struct CodeModel {
     /// The first and last event of the burst waiting, and whether a read is running.
     burst: Option<(Instant, Instant)>,
     reading: bool,
-    trouble: Option<SharedString>,
-    /// Why what a task brought was not kept as its code was last read: gone once one is.
-    unkept: Option<SharedString>,
-    /// Why what tasks brought was not read at launch, or not found in git: said until next launch.
-    unread: Option<SharedString>,
     _timer: Option<Task<()>>,
     _follow: Option<Task<()>>,
     _watchers: Vec<Watcher>,
@@ -74,9 +69,6 @@ impl CodeModel {
             all: false,
             burst: None,
             reading: false,
-            trouble: None,
-            unkept: None,
-            unread: None,
             _timer: None,
             _follow: None,
             _watchers: Vec::new(),
@@ -96,7 +88,9 @@ impl CodeModel {
         let (work, clones, vault) = (self.wanted.clone(), self.clones.clone(), self.vault.clone());
         let found = cx.background_executor().spawn(async move {
             let kept = kept::load_all(&vault);
-            let made = std::fs::create_dir_all(&work);
+            // A work folder that cannot be made is said where it matters: a task's space, as its
+            // folder cannot be made either.
+            let _ = std::fs::create_dir_all(&work);
             let work = work.canonicalize().unwrap_or(work);
             let gits: Vec<PathBuf> = task_folder::load_clones(&clones)
                 .unwrap_or_default()
@@ -105,15 +99,14 @@ impl CodeModel {
                 .filter(|git| git.is_dir())
                 .filter_map(|git| git.canonicalize().ok())
                 .collect();
-            (made.err(), work, gits, kept)
+            (work, gits, kept)
         });
         cx.spawn(async move |this, cx| {
-            let (unmade, work, gits, (kept, unread)) = found.await;
+            let (work, gits, kept) = found.await;
             let _ = this.update(cx, |model, cx| {
                 // Read before any code is, so a range kept is never counted again.
                 model.kept = kept.into_iter().collect();
-                model.unread = unread.into_iter().next().map(SharedString::from);
-                model.follow(unmade, work, gits, cx);
+                model.follow(work, gits, cx);
                 model.backfill(cx);
             });
         })
@@ -135,14 +128,11 @@ impl CodeModel {
             kept::backfill(&vault, &work, &clones, &wanted)
         });
         cx.spawn(async move |this, cx| {
-            let (found, said) = looking.await;
+            let found = looking.await;
             let _ = this.update(cx, |model, cx| {
                 for (task, ranges) in found {
                     // Kept meanwhile as its code was read: that one is newer.
                     model.kept.entry(task).or_insert(ranges);
-                }
-                if let Some(said) = said.into_iter().next() {
-                    model.unread = Some(format!("what done tasks brought is not all found: {said}").into());
                 }
                 cx.notify();
             });
@@ -150,8 +140,10 @@ impl CodeModel {
         .detach();
     }
 
-    /// Follows the work folder and the clones' git folders, then reads every task's code.
-    fn follow(&mut self, unmade: Option<std::io::Error>, work: PathBuf, gits: Vec<PathBuf>, cx: &mut Context<Self>) {
+    /// Follows the work folder and the clones' git folders, then reads every task's code. One the
+    /// system will not follow is read each time its task's space opens and each launch: cards may
+    /// lag, nothing of yours is lost, and nothing is yours to do, so nothing is said.
+    fn follow(&mut self, work: PathBuf, gits: Vec<PathBuf>, cx: &mut Context<Self>) {
         // Events are told apart on the watcher's thread; the UI hears of those that matter, each
         // once a batch, however many came (an agent's build): bounded by the tasks.
         let pending = Arc::new(Mutex::new(HashSet::new()));
@@ -171,13 +163,8 @@ impl CodeModel {
                     woken.signal();
                 }
             })
-            .map_err(|e| format!("{}: {e}", root.display()))
         };
-        let (watchers, failed): (Vec<_>, Vec<_>) =
-            std::iter::once(&work).chain(&gits).map(watch).partition(Result::is_ok);
-        let why = unmade.map(|e| format!("{}: {e}", work.display())).or(failed.into_iter().find_map(Result::err));
-        self.trouble = why.map(|why| format!("tasks' code is not followed: {why}").into());
-        self._watchers = watchers.into_iter().flatten().collect();
+        self._watchers = std::iter::once(&work).chain(&gits).filter_map(|root| watch(root).ok()).collect();
         self._follow = Some(cx.spawn(async move |this, cx| {
             while woken.wait().await {
                 let affected = std::mem::take(&mut *pending.lock().unwrap_or_else(|e| e.into_inner()));
@@ -263,26 +250,22 @@ impl CodeModel {
             let read = folders.as_ref().map_or(dirty.as_slice(), Vec::as_slice);
             let code: Vec<(TaskId, Vec<RepoCode>)> =
                 read.iter().map(|(task, folder)| (task.clone(), code_state::read_task(folder))).collect();
-            let (mut kept_now, mut unkept) = (Vec::new(), None);
-            for (task, code) in &code {
-                let before = kept_before.get(task).map_or(&[][..], Vec::as_slice);
-                match kept::record(&vault, task, code, before) {
-                    Ok(Some(ranges)) => kept_now.push((task.clone(), ranges)),
-                    Ok(None) => {}
-                    Err(why) => unkept = Some(format!("what {task} brought is not kept: {why}")),
-                }
-            }
-            (folders, code, kept_now, unkept)
+            // What a task brought, kept as it moves; one not kept (git or the disk said no) is
+            // kept the next time its code is read, as nothing kept moved.
+            let kept_now: Vec<_> = code
+                .iter()
+                .filter_map(|(task, code)| {
+                    let before = kept_before.get(task).map_or(&[][..], Vec::as_slice);
+                    Some((task.clone(), kept::record(&vault, task, code, before).ok()??))
+                })
+                .collect();
+            (folders, code, kept_now)
         });
         cx.spawn(async move |this, cx| {
-            let (folders, code, kept_now, unkept) = reading.await;
+            let (folders, code, kept_now) = reading.await;
             let _ = this.update(cx, |model, cx| {
                 model.reading = false;
-                let mut changed = !kept_now.is_empty() || unkept.is_some();
-                // Kept again without trouble: what was said no longer holds.
-                if unkept.is_some() || !kept_now.is_empty() {
-                    model.unkept = unkept.map(SharedString::from);
-                }
+                let mut changed = !kept_now.is_empty();
                 model.kept.extend(kept_now);
                 if let Some(folders) = folders {
                     model.folders = folders.into_iter().collect();
@@ -306,11 +289,6 @@ impl CodeModel {
             });
         })
         .detach();
-    }
-
-    /// Why tasks' code is not followed, or what they brought not kept, for the status bar.
-    pub fn trouble(&self) -> Option<SharedString> {
-        self.trouble.clone().or_else(|| self.unkept.clone()).or_else(|| self.unread.clone())
     }
 
     /// How many times `task`'s code was read after its files moved: what follows its whole text
@@ -434,21 +412,19 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_kept_diff_not_read_at_launch_stays_said_while_others_are_kept(cx: &mut TestAppContext) {
+    fn a_kept_diff_not_read_at_launch_is_left_out_and_others_are_kept(cx: &mut TestAppContext) {
         let (dir, clone, work, tree) = worktree();
         let vault = dir.0.join("vault");
         let broken = oyez_core::kept::path(&vault, &TaskId::parse("other").unwrap());
         std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
         std::fs::write(&broken, "{").unwrap();
         let model = cx.new(|cx| CodeModel::new(work, dir.0.join("repos.json"), vault, vec![], cx));
-        let said = |cx: &mut TestAppContext| model.read_with(cx, |model, _| model.trouble()).map(|s| s.to_string());
         settle(cx);
-        assert!(said(cx).is_some_and(|said| said.contains("other")), "{:?}", said(cx));
         write(tree.join("a.rs"), "two\n");
         commit(&tree, &clone, "task/drag-cards", &["commit", "-q", "-am", "two"]);
         settle(cx);
         assert!(model.read_with(cx, |model, _| !model.kept(&TaskId::parse("drag-cards").unwrap()).is_empty()));
-        assert!(said(cx).is_some_and(|said| said.contains("other")), "still unread: {:?}", said(cx));
+        assert!(model.read_with(cx, |model, _| model.kept(&TaskId::parse("other").unwrap()).is_empty()));
     }
 
     #[gpui::test]
@@ -463,17 +439,6 @@ mod tests {
         let model = cx.new(|cx| CodeModel::new(work, dir.0.join("repos.json"), dir.0.join("vault"), done, cx));
         settle(cx);
         assert_eq!(model.read_with(cx, |model, _| model.words(&task)).as_deref(), Some("+2 \u{2212}1"));
-    }
-
-    #[gpui::test]
-    fn a_work_folder_that_cannot_be_followed_is_said(cx: &mut TestAppContext) {
-        let dir = TempDir::new();
-        std::fs::write(dir.0.join("a-file"), "not a folder").unwrap();
-        let work = dir.0.join("a-file/work");
-        let model = cx.new(|cx| CodeModel::new(work, dir.0.join("repos.json"), dir.0.join("vault"), vec![], cx));
-        settle(cx);
-        let said = model.read_with(cx, |model, _| model.trouble()).unwrap();
-        assert!(said.contains("code is not followed"), "{said}");
     }
 
     #[gpui::test]

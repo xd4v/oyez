@@ -209,6 +209,9 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
         let here = workspace.read(cx).current().task().cloned();
         let folder = here.and_then(|task| workspace.read(cx).folder(&task).cloned().map(|folder| (task, folder)));
         // What stands in the way of the task's folder: each with `try again`, which makes it again.
+        let committed = committer.read(cx).trouble().map(|trouble| {
+            crate::trouble::element(&trouble, "commit-trouble".into(), workspace_id, Vec::new(), window, cx)
+        });
         let folder_troubles: Vec<gpui::AnyElement> = folder
             .iter()
             .flat_map(|(task, folder)| {
@@ -225,22 +228,15 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                 })
             })
             .collect();
-        let said = [
-            vault.trouble(),
-            vault.problems(),
-            workspace.read(cx).trouble(),
-            committer.read(cx).trouble(),
-            code.read(cx).trouble(),
-            crate::vaults::trouble(cx),
-        ]
-        .into_iter()
-        .chain([space.and_then(|space| space.read(cx).trouble(cx))])
-        .flatten();
+        let said = [vault.trouble(), vault.problems(), workspace.read(cx).trouble(), crate::vaults::trouble(cx)]
+            .into_iter()
+            .chain([space.and_then(|space| space.read(cx).trouble(cx))])
+            .flatten();
         let repos = folder.map(|(task, folder)| repo_lines(&workspace, &task, &folder)).unwrap_or_default();
         // Not a failure: quiet, beside what was just done.
         let unassigned = vault.unassigned().map(|why| div().text_color(colour::TEXT_SECONDARY).child(why));
         let noted = workspace.read(cx).note().cloned().map(|note| note_element(note, &workspace));
-        let synced = committer.read(cx).said().map(|said| sync_element(said, &workspace));
+        let synced = committer.read(cx).said().map(|said| sync_element(said, &workspace, window, cx));
         // In a space: its worktrees' branches, and how they stand (`task/x · 2 ahead · 1 behind main`).
         let here = workspace.read(cx).current().task().cloned();
         let link = crate::pointed::said(window, cx);
@@ -272,6 +268,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                     .gap(px(layout::STATUS_BAR_GAP))
                     .text_color(colour::FAILED)
                     .children(said)
+                    .children(committed)
                     .children(folder_troubles)
                     .children(notes.clone())
                     .children(stopped_elsewhere_elements(cx))
@@ -425,15 +422,25 @@ fn note_element(note: Note, workspace: &Entity<Workspace>) -> gpui::AnyElement {
     }
 }
 
-/// What the status bar says of the vault's sync, at its right (`oyez-sync-states`): in grey, a
-/// conflict in blue (your move), a failure in coral; the tasks a pull assigned to you, a link to
-/// the first.
-fn sync_element(said: Said, workspace: &Entity<Workspace>) -> gpui::AnyElement {
+/// What the status bar says of the vault's sync, at its right (`oyez-sync-states`): in grey, what
+/// needs you in coral (a conflict, a failure, with what git printed behind copy output); the tasks
+/// a pull assigned to you, a link to the first.
+fn sync_element(said: Said, workspace: &Entity<Workspace>, window: &Window, cx: &App) -> gpui::AnyElement {
     let tone = match &said {
-        Said::Conflict { .. } => colour::YOU,
-        Said::Failed { .. } => colour::FAILED,
+        Said::Conflict { .. } | Said::Failed(_) => colour::FAILED,
         Said::Syncing(_) | Said::Offline { .. } | Said::Pulled { .. } | Said::Clashed(_) => colour::TEXT_SECONDARY,
     };
+    // What needs you: its words, and what git printed behind copy output.
+    if let Said::Failed(trouble) = &said {
+        let element =
+            crate::trouble::element(trouble, "sync-trouble".into(), workspace.entity_id(), vec![], window, cx);
+        return div()
+            .debug_selector(|| "sync-said".into())
+            .ml_auto()
+            .text_color(tone)
+            .child(element)
+            .into_any_element();
+    }
     let right = div()
         .debug_selector(|| "sync-said".into())
         .ml_auto()
@@ -839,7 +846,7 @@ mod tests {
             ("boards/native-app/pty-resize.md", "---\nstatus: done\n---\n# Resize the PTY on pane split\n"),
             ("boards/website/hero.md", "---\nstatus: todo\n---\n# Hero\n"),
         ]);
-        // A vault is a git repository: without one, the status bar says so.
+        // A vault is a git repository, as the first run makes it.
         let init = std::process::Command::new("git").arg("-C").arg(&vault.0).args(["init", "-q"]).run();
         assert!(init.status.success());
         let root = vault.0.clone();

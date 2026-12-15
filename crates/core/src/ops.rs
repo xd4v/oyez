@@ -326,7 +326,7 @@ pub fn clone_vault(remote: &str, root: &Path) -> Result<(), OpError> {
         // What you trust and what your spaces type would be whoever pushed it.
         match crate::sync::state_in(root, "HEAD") {
             Ok(None) => None,
-            Ok(Some(folder)) => Some(crate::sync::state_refused(remote, &folder)),
+            Ok(Some(folder)) => Some(crate::sync::state_refused(crate::sync::Holder::Cloned(remote), &folder)),
             Err(why) => Some(format!("could not read {remote}'s clone: {why}")),
         }
     };

@@ -20,6 +20,7 @@ use oyez_core::task::TaskId;
 use oyez_core::task_folder::{self, Folder};
 use oyez_core::vault::task_path;
 use oyez_core::windows::{self, Location};
+use oyez_core::words::Trouble;
 
 use crate::add_vault::{AddVaultEvent, AddVaultSheet};
 use crate::board::{BoardView, DeleteColumn, DeleteTask, EditBoardFile, NewTaskIn, OpenTask, RenameColumn};
@@ -2466,17 +2467,14 @@ fn load_diff(
     let (plan, _, _) = task_folder::make(root, machine, board, task, repos);
     let several = plan.worktrees.len() > 1;
     let (mut files, mut trouble, mut base) = (Vec::new(), None, None);
-    let marks = oyez_core::looked::load(root, task).unwrap_or_else(|why| {
-        trouble = Some(format!("what you viewed is not read: {why}"));
-        Default::default()
-    });
-    let mut kept = oyez_core::kept::load(root, task).unwrap_or_else(|why| {
-        trouble = Some(format!("what it brought is not read: {why}"));
-        Vec::new()
-    });
+    // What you viewed, or what it brought, unreadable: none, as for a task never looked at.
+    let marks = oyez_core::looked::load(root, task).unwrap_or_default();
+    let mut kept = oyez_core::kept::load(root, task).unwrap_or_default();
+    let unread = |copy: &str, printed: String| {
+        Trouble::new(oyez_core::say!("The changes in this task's {copy} copy could not be read.")).printed(printed)
+    };
     let mut note = None;
     for worktree in plan.worktrees.iter().filter(|worktree| worktree.path.exists()) {
-        let repo = worktree.repo.rsplit('/').next().unwrap_or(&worktree.repo).to_string();
         let folder = worktree.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let range = kept.iter().position(|range| range.repo == folder).map(|at| kept.remove(at));
         match oyez_core::diff::read(&worktree.path, oyez_core::diff::MAX_LINES) {
@@ -2485,7 +2483,7 @@ fn load_diff(
                 let range = range.expect("matched");
                 let shown = |path: &str| crate::diff_pane::shown_path(several.then_some(worktree.repo.as_str()), path);
                 let read = brought(&range, Some(&worktree.path), &marks, &shown, boards, &mut files, &mut note);
-                trouble = read.err().map(|why| format!("{repo}: {why}")).or(trouble);
+                trouble = read.err().map(|why| unread(&folder, why)).or(trouble);
             }
             Ok(diffs) => {
                 let shown: Vec<String> = diffs
@@ -2514,7 +2512,7 @@ fn load_diff(
                     }
                 }));
             }
-            Err(why) => trouble = Some(format!("{repo}: {why}")),
+            Err(why) => trouble = Some(unread(&folder, why)),
         }
         base = base.or_else(|| oyez_core::changes::base(&worktree.path).ok().map(|(default, _)| default));
     }
@@ -2522,10 +2520,10 @@ fn load_diff(
     for range in kept {
         let shown = |path: &str| crate::diff_pane::shown_path(Some(range.repo.as_str()), path);
         let read = brought(&range, None, &marks, &shown, boards, &mut files, &mut note);
-        trouble = read.err().map(|why| format!("{}: {why}", range.repo)).or(trouble);
+        trouble = read.err().map(|why| unread(&range.repo, why)).or(trouble);
     }
     if plan.worktrees.is_empty() && files.is_empty() && note.is_none() {
-        trouble = Some("this task works in no repo: there is no code to compare".into());
+        note = Some(oyez_core::say!("This task works in no repo, so there is no code to compare."));
     }
     crate::diff_pane::Loaded { branch: plan.branch.clone(), base, files, trouble, note }
 }
@@ -2544,7 +2542,7 @@ fn brought(
 ) -> Result<(), String> {
     if oyez_core::kept::gone(range) {
         let counts = oyez_core::changes::counts_words(Some(range.added), Some(range.removed));
-        *note = Some(format!("its commits are gone from git: it changed {counts}"));
+        *note = Some(oyez_core::say!("Its commits are gone from git: it changed {counts}."));
         return Ok(());
     }
     let diffs = oyez_core::diff::read_range(&range.git, &range.fork, &range.tip, oyez_core::diff::MAX_LINES)?;
@@ -3748,7 +3746,7 @@ mod tests {
             cx.debug_bounds("diff-gone").is_some()
         }));
         let said = view.read_with(cx, |view, _| view.note());
-        assert_eq!(said.as_deref(), Some("its commits are gone from git: it changed +2 \u{2212}1"));
+        assert_eq!(said.as_deref(), Some("Its commits are gone from git: it changed +2 \u{2212}1."));
     }
 
     #[gpui::test]
@@ -3996,6 +3994,23 @@ mod tests {
         });
         assert_eq!(troubles(cx), Vec::new());
         assert!(in_the_way.join("README").is_file(), "the copy, made");
+    }
+
+    #[test]
+    fn a_diff_of_a_task_with_no_repo_is_a_note_and_marks_it_cannot_read_are_none() {
+        let vault = TempDir::vault(&[("boards/b/notes.md", "---\nstatus: todo\n---\n# Notes\n")]);
+        let machine = Machine {
+            work: root_work(&vault),
+            clones: vault.0.join("clones.json"),
+            hooks_shell: vec!["/bin/sh".into(), "-c".into()],
+            hook_defaults: vault.0.join("hooks.yml"),
+            found_in: None,
+        };
+        let marks = oyez_core::state::prepare(&vault.0, Path::new("looked/notes.json")).unwrap();
+        std::fs::write(marks, "{ not json").unwrap();
+        let loaded = load_diff(&vault.0, &machine, "b", &task("notes"), &[], oyez_core::settings::Boards::default());
+        assert_eq!(loaded.trouble, None, "nothing for you to do");
+        assert_eq!(loaded.note.as_deref(), Some("This task works in no repo, so there is no code to compare."));
     }
 
     #[gpui::test]

@@ -112,20 +112,25 @@ pub fn read(dir: &Path) -> Result<Changes, String> {
     let branch = git::run(dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let (default, base) = base(dir)?;
     let commits = git::run(dir, &["rev-list", "--count", &format!("{base}..HEAD")])?;
-    let commits = commits.parse().map_err(|_| format!("git counted `{commits}` commits"))?;
+    let commits = commits.parse().map_err(|_| say!("git counted `{commits}` commits."))?;
     // From where it left, to the files as they are: committed or not, it is what is reviewed.
     let mut files = parse_numstat(&git::run(dir, &["diff", "--numstat", &base])?);
     // Files never `git add`ed are not in a diff: each is counted wholly added (ignored ones not).
     let untracked = git::run_untrimmed(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     for path in untracked.split('\0').filter(|path| !path.is_empty()) {
-        let counted = std::fs::File::open(dir.join(path)).and_then(added_lines);
-        let added = counted.map_err(|e| format!("{path}: {e}"))?;
+        // Gone since git listed it (a build's file): not there to count. Not readable: counted as
+        // a file whose lines are not shown, never the whole read stopped for it.
+        let added = match std::fs::File::open(dir.join(path)).and_then(added_lines) {
+            Ok(added) => added,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => None,
+        };
         files.push(FileChange { path: path.to_string(), added, removed: added.map(|_| 0) });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let uncommitted = !git::run(dir, &["status", "--porcelain"])?.is_empty();
     let behind = git::run(dir, &["rev-list", "--count", &format!("HEAD..{default}")])?;
-    let behind = behind.parse().map_err(|_| format!("git counted `{behind}` commits"))?;
+    let behind = behind.parse().map_err(|_| say!("git counted `{behind}` commits."))?;
     // Named as you know it: `main`, whether it was read locally or as `origin/main`.
     let name = default.strip_prefix("origin/").unwrap_or(&default).to_string();
     // Read from git's files, no process: a git call only when they cannot say.
@@ -152,7 +157,7 @@ pub fn default_branch(dir: &Path) -> Result<String, String> {
         .into_iter()
         .find(|name| git::run(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")]).is_ok())
         .map(String::from)
-        .ok_or_else(|| "its repo has no default branch to compare with (origin/HEAD, main or master)".into())
+        .ok_or_else(|| say!("Its repo has no default branch to compare with: no origin/HEAD, main or master."))
 }
 
 #[cfg(test)]

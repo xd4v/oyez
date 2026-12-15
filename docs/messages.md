@@ -124,3 +124,88 @@ What follows a colon when the disk said no, said plainly; anything else is the s
 - `no schema version`
   after a message's colon, when one of this Mac's own files (in oyez's folder or `.oyez/`) is
   not one oyez wrote.
+
+## Sync and git
+
+The vault commits what changed and syncs with its remote by itself. What oyez fixes or waits out
+says nothing: a remote that moved as the vault pushed (pushed at the next sync), a lock another
+git holds (tried again with the next change), a lock a crashed git left more than 10 minutes ago
+(taken away, as git says to), a vault made by hand without git (its owner's choice). Offline,
+pulled and a clash kept yours are states, in grey (`oyez-sync-states`), not messages.
+
+- `The vault is not synced: its remote did not let this Mac in. Check that git reaches it (git pull in the vault).`
+  status bar, at its right, coral, with `copy output` (what git printed). git's words name a
+  refusal: permission denied, authentication failed, a 403.
+- `The vault is not synced: its remote is not there. Check its address (git remote -v in the vault).`
+  as above. git's words say the repository is not found.
+- `The vault is not synced. oyez tries again in a few minutes.`
+  as above, for whatever else git said when it fetched or merged.
+- `The vault's changes are not pushed: git would not push them. oyez tries again in a few minutes.`
+  as above, for a push refused (a hook, a protected branch).
+- `The vault is not synced: it is on no branch. Switch it back to its branch, and oyez syncs it.`
+  status bar, at its right, coral. Someone checked out a commit in the vault by hand.
+- `{file} changed here and on the remote in a way git cannot merge, so the vault is not synced. Merge it by hand (git pull in the vault).`
+  status bar, at its right, coral. A clash oyez cannot settle by keeping yours (a file git
+  cannot merge at all); the vault is left as it was.
+  > board.yml changed here and on the remote in a way git cannot merge, so the vault is not synced. Merge it by hand (git pull in the vault).
+- `The vault was left in the middle of a merge oyez could not undo. Undo it by hand (git merge --abort, in the vault).`
+  status bar, at its right, coral, with `copy output`.
+- `The vault is not synced: its remote has {folder}/ in git, which holds each Mac's own settings, so nothing of it is taken. Remove it there (git rm -r {folder}, then commit and push).`
+  status bar, at its right, coral. A teammate's push carried oyez's state; pulling it would
+  write over the hooks you trusted.
+  > The vault is not synced: its remote has .oyez/ in git, which holds each Mac's own settings, so nothing of it is taken. Remove it there (git rm -r .oyez, then commit and push).
+- `The vault is not synced: it has {folder}/ in git, which holds each Mac's own settings. Remove it (git rm -r {folder}, then commit, in the vault).`
+  as above, when the vault's own branch holds it.
+  > The vault is not synced: it has .oyez/ in git, which holds each Mac's own settings. Remove it (git rm -r .oyez, then commit, in the vault).
+- `{remote} has {folder}/ in git, which holds each Mac's own settings, so it is not cloned. Remove it there (git rm -r {folder}, then commit and push).`
+  sheet (add vault), after cloning a team's vault.
+  > github.com/acme/vault has .oyez/ in git, which holds each Mac's own settings, so it is not cloned. Remove it there (git rm -r .oyez, then commit and push).
+- `The vault's changes are not committed: git does not know your name. Set it (git config --global user.name, then user.email), and oyez commits them.`
+  status bar, coral, with `copy output`.
+- `The vault's changes are not committed. oyez tries again with the next change.`
+  status bar, coral, with `copy output`: anything else git said (a hook of the vault's, the disk).
+
+### A task's code
+
+What a task's copies changed shows on its card, in its space's status bar and in its diff pane.
+Following them, keeping what a task brought and finding what done tasks brought are done again
+by oyez (each launch, each read), so a miss says nothing; a file that cannot be read shows as not
+shown, and one gone as git listed it is not there.
+
+- `The changes in this task's {copy} copy could not be read.`
+  pane (the diff pane), coral, with `copy output`.
+  > The changes in this task's api copy could not be read.
+- `This task works in no repo, so there is no code to compare.`
+  pane (the diff pane), grey: a task of writing or research.
+- `Its commits are gone from git: it changed {counts}.`
+  pane (the diff pane), grey. A squash merge or a deleted branch let them go; what is left is
+  what it was counted.
+  > Its commits are gone from git: it changed +184 −22.
+- `This file could not be marked as viewed.`
+  pane (the diff pane), coral, with `copy output`.
+- `No agent works in this space to take it: start one in a pane, then send it again.`
+  pane (the diff pane), coral, under a note to an agent (⌘L), kept.
+- `Its repo has no default branch to compare with: no origin/HEAD, main or master.`
+  behind `copy output`, after the diff pane's `could not be read`.
+
+### What git printed, in oyez's words
+
+What a git oyez ran says when it says nothing itself, or never answers: behind `copy output`.
+
+- `oyez could not run git ({}). Install Apple's command line tools (xcode-select --install), then try again.`
+  behind `copy output`, or after a message in `oyez`.
+  > oyez could not run git (No such file or directory). Install Apple's command line tools (xcode-select --install), then try again.
+- `git {} ended with {exit}, and said nothing.`
+  behind `copy output`.
+  > git status --porcelain ended with exit 128, and said nothing.
+- `git {} took longer than {} s and was stopped.`
+  behind `copy output`; a fetch or a push stopped so is offline.
+  > git fetch --quiet origin took longer than 30 s and was stopped.
+- `git cat-file took longer than {} s and was stopped.`
+  behind `copy output`.
+- `git cat-file answered short.`
+  behind `copy output`.
+- `` git counted `{commits}` commits. ``
+  behind `copy output`.
+- `` git counted `{behind}` commits. ``
+  behind `copy output`.

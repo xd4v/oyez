@@ -145,7 +145,7 @@ pub fn to_json(ranges: &[Range]) -> Json {
 /// Ranges as written; an entry missing what it needs is left out.
 pub fn from_json(json: &Json) -> Result<Vec<Range>, StateFileError> {
     let schema = json.get("schema").and_then(Json::as_i64);
-    let schema = schema.ok_or_else(|| StateFileError::Invalid("not a task's kept diff: no schema version".into()))?;
+    let schema = schema.ok_or_else(|| StateFileError::Invalid(say!("no schema version")))?;
     if schema > SCHEMA {
         return Err(StateFileError::Newer(schema));
     }
@@ -188,22 +188,20 @@ pub(crate) fn save(vault: &Path, task: &TaskId, ranges: &[Range]) -> Result<(), 
     crate::fs::write_atomic(&path, format!("{}\n", to_json(ranges)).as_bytes()).map_err(|e| e.to_string())
 }
 
-/// Every task's ranges in a vault, by task; a file that cannot be read is left out, and said.
-pub fn load_all(vault: &Path) -> (BTreeMap<TaskId, Vec<Range>>, Vec<String>) {
-    let (mut all, mut said) = (BTreeMap::new(), Vec::new());
+/// Every task's ranges in a vault, by task. A file that cannot be read is left out: its task's
+/// ranges are kept anew as its code is read, or found again in git once it is done.
+pub fn load_all(vault: &Path) -> BTreeMap<TaskId, Vec<Range>> {
+    let mut all = BTreeMap::new();
     for (task, path) in state::task_files(vault, "kept") {
         let read = std::fs::read_to_string(&path)
             .map_err(StateFileError::Io)
             .and_then(|text| Json::parse(&text).map_err(StateFileError::Json))
             .and_then(|json| from_json(&json));
-        match read {
-            Ok(ranges) => {
-                all.insert(task, ranges);
-            }
-            Err(why) => said.push(format!("{task}'s kept diff is not read: {why}")),
+        if let Ok(ranges) = read {
+            all.insert(task, ranges);
         }
     }
-    (all, said)
+    all
 }
 
 /// Keeps the ranges of `live` (a task's code, as read) that moved since `kept`: each counted once,
@@ -218,7 +216,7 @@ pub fn record(vault: &Path, task: &TaskId, live: &[RepoCode], kept: &[Range]) ->
     for code in moved {
         let Some(git) = code.clone.clone() else { continue };
         let (fork, tip) = (code.changes.fork.clone(), code.changes.tip.clone());
-        let (added, removed) = count(&git, &fork, &tip).map_err(|why| format!("{}: {why}", code.repo))?;
+        let (added, removed) = count(&git, &fork, &tip)?;
         new.push(Range { repo: code.repo.clone(), git, fork, tip, added, removed });
     }
     let ranges = with(kept, new);
@@ -242,14 +240,15 @@ pub fn gone(range: &Range) -> bool {
 /// Ranges found in git for tasks that have none kept (`tasks`: each one's board, id and repos as
 /// its file names them), each repo's clone as this Mac knows it (`clones`): its latest landing on
 /// the default branch (`landings`), else its branch as it stands while it is ahead. Each counted,
-/// then written. What was found, by task, and what went wrong. Git: off the UI thread.
+/// then written. What was found, by task: what could not be (git or the disk said no) is looked
+/// for again at the next launch. Git: off the UI thread.
 pub fn backfill(
     vault: &Path,
     work: &Path,
     clones: &Clones,
     tasks: &[(String, TaskId, Vec<String>)],
-) -> (Vec<(TaskId, Vec<Range>)>, Vec<String>) {
-    let (mut found, mut said) = (Vec::new(), Vec::new());
+) -> Vec<(TaskId, Vec<Range>)> {
+    let mut found = Vec::new();
     // Each clone's landings, read once.
     let mut read: HashMap<PathBuf, Option<Landed>> = HashMap::new();
     for (board, task, repos) in tasks {
@@ -257,36 +256,26 @@ pub fn backfill(
         let plan = crate::task_folder::plan(work, board, task, &repos, clones);
         let mut ranges = Vec::new();
         for planned in &plan.worktrees {
-            let landed = read.entry(planned.clone.clone()).or_insert_with(|| match Landed::read(&planned.clone) {
-                Ok(landed) => Some(landed),
-                Err(why) => {
-                    said.push(format!("{}: landings not read: {why}", planned.repo));
-                    None
-                }
-            });
+            let landed = read.entry(planned.clone.clone()).or_insert_with(|| Landed::read(&planned.clone).ok());
             let Some(landed) = landed else { continue };
             let branch = task.branch();
             let Some((fork, tip)) = landed.landings.get(&branch).cloned().or_else(|| landed.ahead(&branch)) else {
                 continue;
             };
             let repo = planned.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            match count(&landed.git, &fork, &tip) {
-                Ok((added, removed)) => {
-                    ranges.push(Range { repo, git: landed.git.clone(), fork, tip, added, removed });
-                }
-                Err(why) => said.push(format!("{task}: {why}")),
+            if let Ok((added, removed)) = count(&landed.git, &fork, &tip) {
+                ranges.push(Range { repo, git: landed.git.clone(), fork, tip, added, removed });
             }
         }
         if ranges.is_empty() {
             continue;
         }
         ranges.sort_by(|a, b| a.repo.cmp(&b.repo));
-        match save(vault, task, &ranges) {
-            Ok(()) => found.push((task.clone(), ranges)),
-            Err(why) => said.push(format!("{task}'s kept diff is not written: {why}")),
+        if save(vault, task, &ranges).is_ok() {
+            found.push((task.clone(), ranges));
         }
     }
-    (found, said)
+    found
 }
 
 /// How many reflog entries and merge commits are read back for landings: the latest.
