@@ -220,12 +220,12 @@ mod tests {
 
     fn vault() -> Vault {
         Vault::from_raw([
-            ("boards/monom-core/board.yml", "columns: [todo, in-progress, review, done]\n"),
-            ("boards/monom-core/drag-cards.md", "---\nstatus: in-progress\n---\n# Drag tasks\n"),
-            ("boards/monom-core/task-store.md", "---\nstatus: in-progress\n---\n# Task store\n"),
-            ("boards/monom-core/pane-layout.md", "---\nstatus: review\n---\n# Pane layout\n"),
-            ("boards/monom-core/shortcuts.md", "---\nstatus: in-progress\n---\n# Shortcuts\n"),
-            ("boards/monom-core/exit-codes.md", "---\nstatus: review\n---\n# Exit codes\n"),
+            ("boards/native-app/board.yml", "columns: [todo, in-progress, review, done]\n"),
+            ("boards/native-app/drag-cards.md", "---\nstatus: in-progress\n---\n# Drag tasks\n"),
+            ("boards/native-app/task-store.md", "---\nstatus: in-progress\n---\n# Task store\n"),
+            ("boards/native-app/pane-layout.md", "---\nstatus: review\n---\n# Pane layout\n"),
+            ("boards/native-app/shortcuts.md", "---\nstatus: in-progress\n---\n# Shortcuts\n"),
+            ("boards/native-app/exit-codes.md", "---\nstatus: review\n---\n# Exit codes\n"),
         ])
     }
 
@@ -268,17 +268,17 @@ mod tests {
                 (
                     "drag-cards",
                     "Claude Code needs permission",
-                    "monom-core \u{b7} drag-cards",
+                    "native-app \u{b7} drag-cards",
                     "Allow cargo test board::drag?"
                 ),
                 (
                     "pane-layout",
                     "Claude Code finished",
-                    "monom-core \u{b7} pane-layout",
+                    "native-app \u{b7} pane-layout",
                     "its turn is over \u{b7} +184 \u{2212}22"
                 ),
-                ("shortcuts", "Codex finished", "monom-core \u{b7} shortcuts", "its turn is over"),
-                ("task-store", "pi has a question", "monom-core \u{b7} task-store", "SQLite, or keep JSON files?"),
+                ("shortcuts", "Codex finished", "native-app \u{b7} shortcuts", "its turn is over"),
+                ("task-store", "pi has a question", "native-app \u{b7} task-store", "SQLite, or keep JSON files?"),
             ],
             "a turn over is one, in review as anywhere; finished and seen says nothing"
         );
@@ -294,7 +294,7 @@ mod tests {
         let shortcuts = banners.iter().find(|banner| banner.task.as_str() == "shortcuts").expect("its banner");
         assert_eq!(
             said(shortcuts),
-            ("shortcuts", "Codex finished", "monom-core \u{b7} shortcuts", "its turn is over \u{b7} +3")
+            ("shortcuts", "Codex finished", "native-app \u{b7} shortcuts", "its turn is over \u{b7} +3")
         );
         assert_eq!((shortcuts.kind, shortcuts.action()), (Kind::Finished, Action::OpenTask));
         assert!(banners.iter().all(|banner| banner.task.as_str() != "exit-codes"), "seen: nothing");

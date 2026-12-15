@@ -816,11 +816,11 @@ mod tests {
             cx.text_system().add_fonts(crate::assets::FONTS.map(std::borrow::Cow::Borrowed).to_vec()).unwrap();
         });
         let vault = TempDir::vault(&[
-            ("boards/monom-core/shortcuts.md", "---\nstatus: todo\n---\n# Keyboard shortcuts for moving tasks\n"),
-            ("boards/monom-core/empty-board.md", "---\nstatus: todo\n---\n# Empty state for a new board\n"),
-            ("boards/monom-core/drag-cards.md", "---\nstatus: ongoing\n---\n# Drag tasks between columns\n"),
-            ("boards/monom-core/pane-layout.md", "---\nstatus: review\n---\n# Persist pane layout per task\n"),
-            ("boards/monom-core/pty-resize.md", "---\nstatus: done\n---\n# Resize the PTY on pane split\n"),
+            ("boards/native-app/shortcuts.md", "---\nstatus: todo\n---\n# Keyboard shortcuts for moving tasks\n"),
+            ("boards/native-app/empty-board.md", "---\nstatus: todo\n---\n# Empty state for a new board\n"),
+            ("boards/native-app/drag-cards.md", "---\nstatus: ongoing\n---\n# Drag tasks between columns\n"),
+            ("boards/native-app/pane-layout.md", "---\nstatus: review\n---\n# Persist pane layout per task\n"),
+            ("boards/native-app/pty-resize.md", "---\nstatus: done\n---\n# Resize the PTY on pane split\n"),
             ("boards/website/hero.md", "---\nstatus: todo\n---\n# Hero\n"),
         ]);
         // A vault is a git repository: without one, the status bar says so.
