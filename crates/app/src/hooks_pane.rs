@@ -60,7 +60,7 @@ pub struct HooksPane {
     agent: Option<SharedString>,
     in_strip: bool,
     copied: pane::Copied,
-    /// Draws the running hook's time again each second.
+    /// Draws the running hook's time again when it next reads differently.
     _tick: Option<Task<()>>,
 }
 
@@ -102,12 +102,13 @@ impl HooksPane {
     /// It runs: `foot` says where the task goes and what is left; `hook`, the one running now.
     pub fn running(&mut self, foot: String, hook: Option<String>, cx: &mut Context<Self>) {
         let hook = hook.map(|hook| (hook, Instant::now()));
-        let ticks = hook.is_some();
+        let since = hook.as_ref().map(|(_, since)| *since);
         self.state = State::Running { foot, hook };
-        self._tick = ticks.then(|| {
+        // Drawn again only when its time reads differently (`12s`, `13s`, then `1m`, `2m`).
+        self._tick = since.map(|since| {
             cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    cx.background_executor().timer(oyez_core::date::until_short_changes(since.elapsed())).await;
                     if this.update(cx, |_, cx| cx.notify()).is_err() {
                         return;
                     }
