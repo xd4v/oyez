@@ -18,7 +18,7 @@ pub fn dir(support: &Path, vault: &Path, task: &TaskId) -> PathBuf {
 }
 
 /// Where the vault at `vault` keeps its tasks' histories.
-fn vault_dir(support: &Path, vault: &Path) -> PathBuf {
+pub(crate) fn vault_dir(support: &Path, vault: &Path) -> PathBuf {
     // FNV-1a over the vault's path: a short name the same each launch, the path never spelt out.
     let key =
         vault.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
@@ -28,28 +28,51 @@ fn vault_dir(support: &Path, vault: &Path) -> PathBuf {
 }
 
 /// Keeps `panes` (their numbers and histories) as the task's, and only them: a pane closed since,
-/// or that kept nothing, leaves no file. Each written aside then moved into place.
+/// or that kept nothing, leaves no file. Each written aside then moved into place. What else the
+/// task keeps here (its run of hooks, `hook_run::keep`) is left as it is.
 pub fn keep(dir: &Path, panes: &[(u64, Vec<u8>)]) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let kept: Vec<&(u64, Vec<u8>)> = panes.iter().filter(|(_, history)| !history.is_empty()).collect();
-    if kept.is_empty() {
-        return forget(dir);
+    if !kept.is_empty() {
+        make_dir(dir)?;
     }
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     for (pane, history) in &kept {
-        let (path, aside) = (dir.join(pane.to_string()), dir.join(format!("{pane}.part")));
-        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&aside)?;
-        io::Write::write_all(&mut file, history)?;
-        std::fs::rename(&aside, &path)?;
+        write_only_yours(&dir.join(pane.to_string()), history)?;
     }
     let names: Vec<String> = kept.iter().map(|(pane, _)| pane.to_string()).collect();
-    for entry in std::fs::read_dir(dir)?.flatten() {
-        if !names.iter().any(|name| entry.file_name() == name.as_str()) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let pane = name.to_str().is_some_and(|name| name.trim_end_matches(".part").parse::<u64>().is_ok());
+        if pane && !names.iter().any(|kept| name == kept.as_str()) {
             std::fs::remove_file(entry.path())?;
         }
     }
+    // Nothing left: no folder.
+    if kept.is_empty() && std::fs::read_dir(dir)?.next().is_none() {
+        std::fs::remove_dir(dir)?;
+    }
     Ok(())
+}
+
+/// The task's folder here, readable only by you.
+pub(crate) fn make_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// `bytes` written to `path`, readable only by you: written aside, then moved into place.
+pub(crate) fn write_only_yours(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(".part");
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&aside)?;
+    io::Write::write_all(&mut file, bytes)?;
+    std::fs::rename(&aside, path)
 }
 
 /// The task's kept histories by pane, with when each was kept; none when nothing is kept.
@@ -196,8 +219,13 @@ mod tests {
         let back = load(&task_dir);
         assert_eq!(back.keys().collect::<Vec<_>>(), [&3], "pane 0 closed since: gone");
         assert_eq!(back[&3].0, b"three again");
+        std::fs::write(task_dir.join("hooks"), "its run of hooks").unwrap();
         keep(&task_dir, &[]).unwrap();
         assert!(load(&task_dir).is_empty());
+        assert!(task_dir.join("hooks").exists(), "what else the task keeps here stays");
+        std::fs::remove_file(task_dir.join("hooks")).unwrap();
+        keep(&task_dir, &[]).unwrap();
+        assert!(!task_dir.exists(), "nothing left: no folder");
         keep(&task_dir, &[(1, b"one".to_vec())]).unwrap();
         forget(&task_dir).unwrap();
         assert!(!task_dir.exists(), "the task gone: its histories too");

@@ -104,6 +104,123 @@ pub fn failed_foot(to: &str, back: Option<&str>) -> String {
     }
 }
 
+/// The line a run oyez quit in the middle of ends on: `▍ × check stopped when oyez quit`.
+pub fn quit(title: &str) -> String {
+    coral(&format!("\u{d7} {}", quit_words(title)))
+}
+
+/// What a hook oyez quit in the middle of says: `check stopped when oyez quit`.
+pub fn quit_words(title: &str) -> String {
+    format!("{title} stopped when oyez quit")
+}
+
+/// Its foot once oyez quit in the middle of it: `in done · stopped when oyez quit`.
+pub fn quit_foot(to: &str) -> String {
+    format!("in {to} \u{b7} stopped when oyez quit")
+}
+
+/// A run kept when oyez quits, failed or cut short, to come back with its task: what its pane
+/// showed and its foot, what `copy` and `send` give, and the move to retry (from hook `at`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub board: String,
+    /// The task's title, as a confirmation says it.
+    pub title: String,
+    pub from: String,
+    pub to: String,
+    pub at: usize,
+    /// The column the failure took the task back to.
+    pub back: Option<String>,
+    /// The hook that failed, by its name.
+    pub hook: String,
+    /// What failed: `check failed`.
+    pub failed: String,
+    pub foot: String,
+    pub copy: String,
+    pub message: String,
+    pub output: Vec<u8>,
+}
+
+/// The most of a run's output kept: its last lines, within so many bytes.
+pub const KEPT_BYTES: usize = 1024 * 1024;
+
+/// Where a task's run is kept: beside its panes' histories, so it goes with them.
+const KEPT_NAME: &str = "hooks";
+
+impl Kept {
+    pub fn to_json(&self) -> crate::json::Json {
+        use crate::json::Json;
+        Json::object([
+            ("board", Json::str(&self.board)),
+            ("title", Json::str(&self.title)),
+            ("from", Json::str(&self.from)),
+            ("to", Json::str(&self.to)),
+            ("at", Json::Int(self.at as i64)),
+            ("back", Json::opt_str(self.back.as_deref())),
+            ("hook", Json::str(&self.hook)),
+            ("failed", Json::str(&self.failed)),
+            ("foot", Json::str(&self.foot)),
+            ("copy", Json::str(&self.copy)),
+            ("message", Json::str(&self.message)),
+            ("output", Json::str(crate::base64::encode(&self.output))),
+        ])
+    }
+
+    /// Read back; `None` when it is not a kept run (a newer oyez's, or broken).
+    pub fn from_json(json: &crate::json::Json) -> Option<Kept> {
+        let text = |key: &str| json.get(key).and_then(crate::json::Json::as_str).map(String::from);
+        Some(Kept {
+            board: text("board")?,
+            title: text("title")?,
+            from: text("from")?,
+            to: text("to")?,
+            at: usize::try_from(json.get("at")?.as_i64()?).ok()?,
+            back: text("back"),
+            hook: text("hook")?,
+            failed: text("failed")?,
+            foot: text("foot")?,
+            copy: text("copy")?,
+            message: text("message")?,
+            output: crate::base64::decode(text("output")?.as_bytes())?,
+        })
+    }
+}
+
+/// A terminal's history, its last lines within `KEPT_BYTES`: cut where a line starts.
+pub fn bounded(history: &[u8]) -> Vec<u8> {
+    if history.len() <= KEPT_BYTES {
+        return history.to_vec();
+    }
+    let from = history.len() - KEPT_BYTES;
+    let start = history[from..].iter().position(|byte| *byte == b'\n').map_or(from, |at| from + at + 1);
+    history[start..].to_vec()
+}
+
+/// Keeps `kept` as the task's run, in its histories' folder (`histories::dir`), readable only
+/// by you: a terminal shows secrets.
+pub fn keep(dir: &std::path::Path, kept: &Kept) -> std::io::Result<()> {
+    crate::histories::make_dir(dir)?;
+    crate::histories::write_only_yours(&dir.join(KEPT_NAME), kept.to_json().to_string().as_bytes())
+}
+
+/// Every run the vault at `vault` kept, by task, each read once: taken, it is no longer kept
+/// (kept again if it is still there when oyez next quits). One that cannot be read is let go.
+pub fn take_all(support: &std::path::Path, vault: &std::path::Path) -> Vec<(crate::task::TaskId, Kept)> {
+    let mut taken = Vec::new();
+    let Ok(tasks) = std::fs::read_dir(crate::histories::vault_dir(support, vault)) else { return taken };
+    for entry in tasks.flatten() {
+        let path = entry.path().join(KEPT_NAME);
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let _ = std::fs::remove_file(&path);
+        let task = entry.file_name().to_str().and_then(|name| crate::task::TaskId::parse(name).ok());
+        let kept = crate::json::Json::parse(&text).ok().and_then(|json| Kept::from_json(&json));
+        if let (Some(task), Some(kept)) = (task, kept) {
+            taken.push((task, kept));
+        }
+    }
+    taken
+}
+
 fn violet(words: &str) -> String {
     format!("{}{BAR} {words}{RESET}\r\n", fg(AUTOMATION))
 }
@@ -181,6 +298,58 @@ mod tests {
         assert_eq!(shown(&not_run(&left)), "\u{258d} not run: push, install\n");
         assert_eq!(not_run(&[]), "", "the last step failed: nothing left");
         assert_eq!(shown(&retry("check")), "\n\u{258d} retry from check\n");
+    }
+
+    #[test]
+    fn a_run_oyez_quit_in_the_middle_of_says_so() {
+        assert_eq!(shown(&quit("check")), "\u{258d} \u{d7} check stopped when oyez quit\n");
+        assert_eq!(quit_foot("done"), "in done \u{b7} stopped when oyez quit");
+    }
+
+    #[test]
+    fn a_kept_run_reads_back_as_it_was_its_output_bounded_to_its_last_lines() {
+        let kept = Kept {
+            board: "oyez".into(),
+            title: "Hooks in a pane".into(),
+            from: "review".into(),
+            to: "done".into(),
+            at: 1,
+            back: Some("review".into()),
+            hook: "check".into(),
+            failed: "check failed".into(),
+            foot: "back in review".into(),
+            copy: "check failed (exit 101 \u{b7} 53s)".into(),
+            message: "The hook failed".into(),
+            output: b"\x1b[32mok\x1b[0m\r\n\xff".to_vec(),
+        };
+        let json = crate::json::Json::parse(&kept.to_json().to_string()).unwrap();
+        assert_eq!(Kept::from_json(&json), Some(kept.clone()));
+        let none_back = Kept { back: None, ..kept };
+        let json = crate::json::Json::parse(&none_back.to_json().to_string()).unwrap();
+        assert_eq!(Kept::from_json(&json), Some(none_back));
+        assert_eq!(Kept::from_json(&crate::json::Json::parse("{}").unwrap()), None);
+        let long: Vec<u8> = (0..KEPT_BYTES / 4).flat_map(|n| format!("{:03}\r\n", n % 1000).into_bytes()).collect();
+        let kept = bounded(&long);
+        assert!(kept.len() <= KEPT_BYTES && long.ends_with(&kept), "its end");
+        assert!(long[..long.len() - kept.len()].ends_with(b"\n"), "from a line's start");
+        assert_eq!(bounded(b"short"), b"short");
+    }
+
+    #[test]
+    fn a_kept_run_is_taken_once_beside_its_task_s_histories() {
+        let support = std::env::temp_dir().join(format!("oyez-kept-runs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&support);
+        let vault = std::path::Path::new("/Users/me/vault");
+        let task = crate::task::TaskId::parse("fix-auth").unwrap();
+        let dir = crate::histories::dir(&support, vault, &task);
+        let kept = Kept { to: "done".into(), output: b"out".to_vec(), ..Kept::default() };
+        keep(&dir, &kept).unwrap();
+        crate::histories::keep(&dir, &[(0, b"a pane".to_vec())]).unwrap();
+        assert_eq!(take_all(&support, vault), [(task.clone(), kept)], "its panes' histories kept beside it");
+        assert!(take_all(&support, vault).is_empty(), "taken once");
+        assert_eq!(crate::histories::load(&dir).len(), 1, "the panes' left");
+        assert!(take_all(&support, std::path::Path::new("/elsewhere")).is_empty());
+        let _ = std::fs::remove_dir_all(&support);
     }
 
     #[test]
