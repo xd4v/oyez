@@ -304,9 +304,13 @@ fn a_copy_of_another_repo_in_its_place_is_said_and_left_alone() {
     let plan = api_plan(&work, &api);
     std::fs::create_dir_all(&plan.dir).unwrap();
     git(&web, &["worktree", "add", "-q", plan.dir.join("api").to_str().unwrap()]);
+    let link = std::fs::read_to_string(plan.dir.join("api/.git")).unwrap();
     let prepared = prepare(&work, &plan);
     assert_eq!(prepared.troubles.len(), 1, "{:?}", prepared.troubles);
     assert!(prepared.troubles[0].words.starts_with("The api folder in this task is not a copy of org/api"));
+    // Tried as a copy whose clone moved, and left as web's: never told it is api's.
+    assert_eq!(std::fs::read_to_string(plan.dir.join("api/.git")).unwrap(), link, "its link to web as it was");
+    assert_eq!(git(&web, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 2, "web knows it still");
 }
 
 #[test]

@@ -150,6 +150,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn copy_output_copies_what_the_tool_printed_and_says_so_for_a_moment(cx: &mut TestAppContext) {
+        let trouble = Trouble::new("acme/api could not be cloned.").printed("fatal: repository not found\n");
+        let (_, cx) = cx.add_window_view(|_, _| Said(trouble));
+        cx.run_until_parked();
+        let copy = cx.debug_bounds("said-copy-output").expect("copy output, beside its words");
+        cx.simulate_click(copy.center(), Modifiers::default());
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("fatal: repository not found\n"));
+        assert!(cx.debug_bounds("said-copied").is_some(), "copied, said");
+        cx.executor().advance_clock(crate::theme::motion::COPIED_SAID);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("said-copy-output").is_some(), "and back");
+        let (_, cx) = cx.add_window_view(|_, _| Said(Trouble::new("Said.")));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("said-copy-output").is_none(), "nothing printed, nothing to copy");
+    }
+
+    #[gpui::test]
     fn the_folder_a_trouble_names_is_a_link_where_its_name_is(cx: &mut TestAppContext) {
         let folder = std::path::PathBuf::from("/w/core/fix/skills");
         let words = "The skills folder in this task is not a copy of acme/skills, so oyez left it alone.";

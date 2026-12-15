@@ -12,6 +12,9 @@ pub struct Trouble {
     pub output: Option<String>,
 }
 
+/// The most of what a tool printed a trouble keeps, in bytes: its end, where it says why.
+pub const PRINTED_MOST: usize = 64 * 1024;
+
 impl Trouble {
     pub fn new(words: impl Into<String>) -> Trouble {
         Trouble { words: words.into(), folder: None, output: None }
@@ -32,7 +35,16 @@ impl Trouble {
 
     /// With what a tool printed: nothing when it printed nothing.
     pub fn printed(self, output: impl Into<String>) -> Trouble {
-        let output = output.into();
+        let mut output = output.into();
+        // Past the bound, its last whole lines: a tool says why at its end.
+        if output.len() > PRINTED_MOST {
+            let mut from = output.len() - PRINTED_MOST;
+            while !output.is_char_boundary(from) {
+                from += 1;
+            }
+            let from = output[from..].find('\n').map_or(from, |at| from + at + 1);
+            output.drain(..from);
+        }
         Trouble { output: (!output.trim().is_empty()).then_some(output), ..self }
     }
 }
@@ -132,6 +144,17 @@ mod tests {
             "This task's copy of acme/api could not be made.\n  fatal: a branch named 'x' already exists\n  hint: try again"
         );
         assert_eq!(Trouble::new("Said.").printed("  \n").output, None, "nothing printed, nothing to show");
+    }
+
+    #[test]
+    fn what_a_tool_printed_is_kept_to_its_end() {
+        let long: String = (0..20_000).map(|n| format!("line {n}\n")).collect();
+        let kept = Trouble::new("Said.").printed(long).output.unwrap();
+        assert!(kept.len() <= PRINTED_MOST, "{}", kept.len());
+        assert!(
+            kept.starts_with("line ") && kept.ends_with("line 19999\n"),
+            "whole lines, the last ones: why is there"
+        );
     }
 
     #[test]
