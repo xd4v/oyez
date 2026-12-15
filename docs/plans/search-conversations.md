@@ -57,10 +57,9 @@ space is found by them too.
 
 ### 4. Search (`core::search`, app)
 
-Kept lines are searched after a pane's screen and history, a line in both shown once. Each is
-named by its pane, as a terminal line is (with pane ids: the id, then in grey what the pane is
-for, `tamo pi`), and says when it showed, on the right (`2h ago`). The footer's sources stay
-`titles · task files · terminals`.
+Kept lines are searched after a pane's screen and history, a line in both shown once. Each is named
+by its pane, as a terminal line is (its id, then what the pane is for, `tamo pi`), and says when it
+showed, on the right (`2h ago`). The footer's sources stay `titles · task files · terminals`.
 
 ↵ on a line no longer in its pane opens the task's space with that pane focused, nothing
 selected: the row already showed the words, and its age says why they are not on screen.
