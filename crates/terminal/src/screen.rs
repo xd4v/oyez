@@ -716,12 +716,9 @@ pub fn tail_text<L: EventListener>(term: &Term<L>, lines: usize) -> String {
     let (top, last) = (grid.topmost_line(), Column(grid.columns() - 1));
     let wraps = |line: Line| grid[line][last].flags.contains(Flags::WRAPLINE);
     let row_text = |line: Line| -> String {
-        let cells = &grid[line];
-        (0..grid.columns())
-            .map(|column| &cells[Column(column)])
-            .filter(|cell| !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER))
-            .flat_map(|cell| std::iter::once(as_text(cell.c)).chain(cell.zerowidth().into_iter().flatten().copied()))
-            .collect()
+        let mut text = String::new();
+        push_row(term, line, &mut text);
+        text
     };
     // From the bottom up, only as far as the lines asked for: a read never walks the whole
     // scrollback. A row the one above wraps into is the end of that row's line.
@@ -744,6 +741,18 @@ pub fn tail_text<L: EventListener>(term: &Term<L>, lines: usize) -> String {
     found.join("\n")
 }
 
+/// A row's text, as it reads: a wide character once, its spacer not, the marks on a character
+/// with it.
+fn push_row<L: EventListener>(term: &Term<L>, line: Line, text: &mut String) {
+    let (grid, cells) = (term.grid(), &term.grid()[line]);
+    text.extend(
+        (0..grid.columns())
+            .map(|column| &cells[Column(column)])
+            .filter(|cell| !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER))
+            .flat_map(|cell| std::iter::once(as_text(cell.c)).chain(cell.zerowidth().into_iter().flatten().copied())),
+    );
+}
+
 /// What the screen shows, read in one pass: each line on it by its hash, and the text of those not
 /// known before, so a row drawn again unchanged is never copied. Its buffers are kept between
 /// looks: on the reader thread, once a batch (`session::Tapped`).
@@ -763,16 +772,8 @@ impl Glance {
         new.clear();
         let grid = term.grid();
         for line in 0..grid.screen_lines() {
-            let cells = &grid[Line(line as i32)];
             row.clear();
-            row.extend(
-                (0..grid.columns())
-                    .map(|column| &cells[Column(column)])
-                    .filter(|cell| !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER))
-                    .flat_map(|cell| {
-                        std::iter::once(as_text(cell.c)).chain(cell.zerowidth().into_iter().flatten().copied())
-                    }),
-            );
+            push_row(term, Line(line as i32), row);
             let text = row.trim_end();
             if text.is_empty() {
                 continue;
