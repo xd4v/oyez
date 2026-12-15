@@ -14,7 +14,7 @@ use crate::form::{self, Cancel};
 use crate::keymap::{self, Command, Scope};
 use crate::theme::{colour, layout, text};
 
-/// `~/Work/whimsical-vault, with git`: what stays on disk.
+/// `~/Work/team-vault, with git`: what stays on disk.
 pub fn stays_words(folder: &Path, home: Option<&Path>, git: bool) -> String {
     let folder = oyez_core::paths::tilde(folder, home);
     if git { format!("{folder}, with git") } else { folder }
@@ -166,10 +166,7 @@ mod tests {
     #[test]
     fn the_sheet_says_what_stays_what_stops_and_what_is_not_pushed() {
         let home = Some(Path::new("/Users/me"));
-        assert_eq!(
-            stays_words(Path::new("/Users/me/Work/whimsical-vault"), home, true),
-            "~/Work/whimsical-vault, with git"
-        );
+        assert_eq!(stays_words(Path::new("/Users/me/Work/team-vault"), home, true), "~/Work/team-vault, with git");
         assert_eq!(stays_words(Path::new("/Users/me/oss"), home, false), "~/oss");
         assert_eq!(agents_words(0, 0), None);
         assert_eq!(agents_words(0, 1).as_deref(), Some("1 waiting on you \u{b7} it will be stopped"));

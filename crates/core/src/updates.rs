@@ -58,6 +58,29 @@ pub struct Release {
     /// The releases before it, newest first, as many as `EARLIER`: what an update brings to a
     /// copy older than the one before (`oyez-update-hover`).
     pub earlier: Vec<Earlier>,
+    /// Its DMG, which a copy without Homebrew installs itself; `None` from a feed before it.
+    pub dmg: Option<Dmg>,
+}
+
+/// A release's DMG, as the signed feed names it: always on `DOWNLOADS`, and its SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dmg {
+    pub url: String,
+    pub sha256: String,
+}
+
+/// Where every DMG the feed names must be: the releases of oyez's own repository on GitHub.
+pub const DOWNLOADS: &str = "https://github.com/xd4v/oyez/releases/download/";
+
+/// A release out and its DMG's SHA-256, as GitHub serves it: what a development build and a test
+/// try an update against, end to end (v0.1.1).
+pub const TRY_WITH: (&str, &str) = ("0.1.1", "b4859a3fe09f1faac56a6c9f8aa77a56362166f141a4a04ad34d6c8b8649feb5");
+
+impl Dmg {
+    /// The DMG of the release `version`, on GitHub, with its `sha256`.
+    pub fn of(version: &str, sha256: &str) -> Dmg {
+        Dmg { url: format!("{DOWNLOADS}v{version}/oyez.dmg"), sha256: sha256.into() }
+    }
 }
 
 /// A release before the latest, as the feed lists it: its notes are its version's page under
@@ -97,29 +120,25 @@ pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Fetches the feed with the system's `curl`, as `oyez/<running>`: HTTPS only, never prompting,
 /// bounded in time and size. Why not, as curl says it.
 pub fn fetch(running: &str) -> Result<String, String> {
-    let fetched = crate::process::curl(&[
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "20",
-        "--max-filesize",
-        &MAX_FEED.to_string(),
-        "--user-agent",
-        &format!("oyez/{running}"),
-        FEED,
-    ])?;
+    let fetched = https(FEED, running, 20, MAX_FEED as u64, &[])?;
     String::from_utf8(fetched).map_err(|_| "the feed is not text".to_string())
 }
 
-/// Runs Homebrew's upgrade of oyez in `login_shell` (`machine::login_shell`), never prompting,
-/// its tap refreshed first so a release just out is seen; `Err` is what the status bar says.
-/// Never quits oyez: the cask has no `uninstall quit:`.
-pub fn upgrade(login_shell: &[String]) -> Result<(), String> {
+/// Asks the system's `curl` for `url` as oyez always does: HTTPS only, redirects too, as
+/// `oyez/<running>`, within `seconds` and `bytes`; `more` are further arguments (`--output`).
+pub(crate) fn https(url: &str, running: &str, seconds: u64, bytes: u64, more: &[&str]) -> Result<Vec<u8>, String> {
+    let (seconds, bytes, agent) = (seconds.to_string(), bytes.to_string(), format!("oyez/{running}"));
+    let asked = ["--proto", "=https", "--proto-redir", "=https", "--max-time", &seconds, "--max-filesize", &bytes];
+    crate::process::curl(&[&asked[..], &["--user-agent", &agent], more, &[url]].concat())
+}
+
+/// Runs Homebrew's `brew` command (`Update::Run`) in `login_shell` (`machine::login_shell`), never
+/// prompting, its tap refreshed first so a release just out is seen; `Err` is what the status bar
+/// says. Never quits oyez: the cask has no `uninstall quit:`.
+pub fn upgrade(login_shell: &[String], brew: &str) -> Result<(), String> {
     let (shell, given) = login_shell.split_first().ok_or("oyez could not update: no shell to run Homebrew in")?;
     let mut command = Command::new(shell);
-    command.args(given).arg(BREW_UPGRADE).env("HOMEBREW_AUTO_UPDATE_SECS", "0").env("HOMEBREW_NO_ENV_HINTS", "1");
+    command.args(given).arg(brew).env("HOMEBREW_AUTO_UPDATE_SECS", "0").env("HOMEBREW_NO_ENV_HINTS", "1");
     match crate::process::output_within_group(command, UPGRADE_TIMEOUT) {
         Ok(Some(ran)) if ran.status.success() => Ok(()),
         Ok(Some(ran)) => {
@@ -193,55 +212,72 @@ impl Checked {
 /// How this copy of oyez came, so how it updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installed {
-    /// `brew install --cask oyez`: its folder under a Homebrew prefix's `Caskroom`.
-    Homebrew,
-    /// The DMG, or anything else: its release page on GitHub, never the site, so a site taken
-    /// over cannot reach what oyez points you at.
-    Download,
+    /// `brew install --cask oyez`: its folder in the `Caskroom` of the Homebrew whose `brew` this is.
+    Homebrew { brew: &'static str },
+    /// The DMG, or anything else. With Homebrew on this Mac (its `brew`), its next update moves it
+    /// to Homebrew; without, oyez updates it itself.
+    Download { brew: Option<&'static str> },
 }
 
 /// What *update* does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
-    /// Runs this, with the login shell's `PATH`, and never quits oyez.
-    Run(&'static str),
-    /// Opens this in the browser.
-    Open(&'static str),
+    /// Runs this, in the login shell, and never quits oyez.
+    Run(String),
+    /// oyez installs the release's DMG itself (`core::install`), or, when it cannot, opens `LATEST`.
+    Itself,
 }
+
+/// The latest release's page: where a copy that cannot update itself sends you, never the site,
+/// so a site taken over cannot reach what oyez points you at.
+pub const LATEST: &str = "https://github.com/xd4v/oyez/releases/latest";
 
 /// How this copy came, from whether a path `exists`.
 pub fn installed(exists: impl Fn(&Path) -> bool) -> Installed {
-    match CASKROOMS.iter().any(|caskroom| exists(Path::new(caskroom))) {
-        true => Installed::Homebrew,
-        false => Installed::Download,
+    if let Some((_, brew)) = HOMEBREWS.iter().find(|(caskroom, _)| exists(Path::new(caskroom))) {
+        return Installed::Homebrew { brew };
     }
+    Installed::Download { brew: HOMEBREWS.iter().map(|(_, brew)| *brew).find(|brew| exists(Path::new(brew))) }
 }
 
-/// What updates a copy Homebrew keeps.
-const BREW_UPGRADE: &str = "brew upgrade --cask oyez";
+/// What updates a copy Homebrew keeps: `brew` and this, as Settings shows it.
+const UPGRADE: &str = "upgrade --cask oyez";
 
-/// Where Homebrew keeps oyez's cask, on Apple silicon and on Intel.
-const CASKROOMS: [&str; 2] = ["/opt/homebrew/Caskroom/oyez", "/usr/local/Caskroom/oyez"];
+/// What moves a download to Homebrew: the same app at the same path (its identifier, so its
+/// settings, permissions and agents' hooks, kept), from then on Homebrew's.
+const BREW_ADOPT: &str = "install --cask --force oyez-sh/tap/oyez";
+
+/// Where Homebrew keeps oyez's cask, and its `brew`, on Apple silicon and on Intel: the prefixes
+/// Homebrew supports, so a `brew` run by its path, whatever the login shell's `PATH` holds.
+const HOMEBREWS: [(&str, &str); 2] =
+    [("/opt/homebrew/Caskroom/oyez", "/opt/homebrew/bin/brew"), ("/usr/local/Caskroom/oyez", "/usr/local/bin/brew")];
 
 impl Installed {
     /// What Settings › General says of how this copy updates, and where in it a command is, to
     /// show as one.
     pub fn how_it_updates(self) -> (String, Option<std::ops::Range<usize>>) {
         const KEEP: &str = "Your agents keep working.";
+        let upgrade = format!("brew {UPGRADE}");
+        let marked = |said: String| {
+            let at = said.find(&upgrade).map(|start| start..start + upgrade.len());
+            (said, at)
+        };
         match self {
-            Installed::Homebrew => {
-                let said = format!("Installed with Homebrew: updates run {BREW_UPGRADE}. {KEEP}");
-                let at = said.find(BREW_UPGRADE).map(|start| start..start + BREW_UPGRADE.len());
-                (said, at)
+            Installed::Homebrew { .. } => marked(format!("Installed with Homebrew: updates run {upgrade}. {KEEP}")),
+            Installed::Download { brew: Some(_) } => {
+                marked(format!("Downloaded: the next update moves it to Homebrew, then updates run {upgrade}. {KEEP}"))
             }
-            Installed::Download => (format!("Downloaded: updates open the latest release on GitHub. {KEEP}"), None),
+            Installed::Download { brew: None } => {
+                (format!("Downloaded: oyez updates itself, from its release on GitHub. {KEEP}"), None)
+            }
         }
     }
 
     pub fn update(self) -> Update {
         match self {
-            Installed::Homebrew => Update::Run(BREW_UPGRADE),
-            Installed::Download => Update::Open("https://github.com/xd4v/oyez/releases/latest"),
+            Installed::Homebrew { brew } => Update::Run(format!("{brew} {UPGRADE}")),
+            Installed::Download { brew: Some(brew) } => Update::Run(format!("{brew} {BREW_ADOPT}")),
+            Installed::Download { brew: None } => Update::Itself,
         }
     }
 }
@@ -315,9 +351,39 @@ pub fn bundle_version(plist: &str) -> Option<Version> {
     Version::parse(value.trim())
 }
 
-/// The status bar once Homebrew put the new oyez in place.
+/// The status bar once Homebrew put the new oyez in place, before its *restart*.
 pub fn installed_said(version: Version) -> String {
-    format!("oyez {} installed, from your next launch", version.said())
+    format!("oyez {} installed", version.said())
+}
+
+/// What restarting would stop, when something works: `2 agents working · 1 hook running`.
+/// Agents only waiting lose nothing (they come back waiting), so are not said.
+pub fn restart_asks_said(counts: crate::live::Counts) -> String {
+    crate::live::Counts { waiting: 0, ..counts }.line()
+}
+
+/// The app bundle the executable at `exe` runs in (`<app>.app/Contents/MacOS/<exe>`); `None`
+/// outside one (`cargo run`).
+pub fn bundle_of(exe: &Path) -> Option<&Path> {
+    let macos = exe.parent().filter(|dir| dir.file_name().is_some_and(|name| name == "MacOS"))?;
+    let contents = macos.parent().filter(|dir| dir.file_name().is_some_and(|name| name == "Contents"))?;
+    contents.parent().filter(|app| app.extension().is_some_and(|extension| extension == "app"))
+}
+
+/// Runs `command` once the pipe to the returned process's stdin closes: when the app holding its
+/// end exits, the system closing it, with nothing polled. A process of its own group, so what ends
+/// the app's (a hangup to it) leaves it be.
+pub fn when_gone(command: &[&str]) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    Command::new("/bin/sh")
+        .args(["-c", "read -r _; exec \"$@\"", "oyez-restart"])
+        .args(command)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
 }
 
 /// The status bar when Homebrew ran but had nothing newer: its tap not yet told of the release.
@@ -346,6 +412,18 @@ pub fn read(feed: &str, verifies: impl Fn(&[u8], &[u8]) -> bool) -> Result<Relea
     if !notes.starts_with(SITE) {
         return Err(Refused::LinksAway);
     }
+    let dmg = match release.get("dmg") {
+        Some(dmg) => {
+            let text = |key: &str| dmg.get(key).and_then(Json::as_str).map(str::trim);
+            if text("url").is_some_and(|url| !url.starts_with(DOWNLOADS)) {
+                return Err(Refused::LinksAway);
+            }
+            // Forgiving: one it cannot read is left out, and the release is updated from its page.
+            let sha256 = text("sha256").filter(|sum| sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()));
+            text("url").zip(sha256).map(|(url, sha256)| Dmg { url: url.into(), sha256: sha256.to_ascii_lowercase() })
+        }
+        None => None,
+    };
     // Forgiving: an earlier release it cannot read is left out, and the latest still read.
     let earlier = release.get("earlier").and_then(Json::as_array).unwrap_or_default();
     let earlier = earlier.iter().filter_map(|listed| {
@@ -357,6 +435,7 @@ pub fn read(feed: &str, verifies: impl Fn(&[u8], &[u8]) -> bool) -> Result<Relea
         headline: headline.to_string(),
         notes: notes.to_string(),
         earlier: earlier.take(EARLIER).collect(),
+        dmg,
     })
 }
 
@@ -411,8 +490,43 @@ mod tests {
                 headline: "Reorder kanban boards".into(),
                 notes: "https://oyez.sh/releases/0.4.0".into(),
                 earlier: vec![],
+                dmg: None,
             })
         );
+    }
+
+    const SUM: &str = "b4859a3fe09f1faac56a6c9f8aa77a56362166f141a4a04ad34d6c8b8649feb5";
+
+    /// `LINE` naming a DMG at `url` with `sha256`.
+    fn with_dmg(url: &str, sha256: &str) -> String {
+        LINE.replace('}', &format!(r#","dmg":{{"url":"{url}","sha256":"{sha256}"}}}}"#))
+    }
+
+    #[test]
+    fn a_release_names_its_dmg_on_github_with_its_sha256() {
+        let url = "https://github.com/xd4v/oyez/releases/download/v0.4.0/oyez.dmg";
+        let release = read(&feed(&with_dmg(url, SUM), "good"), good).unwrap();
+        assert_eq!(release.dmg, Some(Dmg { url: url.into(), sha256: SUM.into() }));
+    }
+
+    #[test]
+    fn a_dmg_anywhere_but_oyezs_releases_on_github_refuses_the_feed() {
+        for url in [
+            "https://github.com/someone/oyez/releases/download/v0.4.0/oyez.dmg",
+            "http://github.com/xd4v/oyez/releases/download/v0.4.0/oyez.dmg",
+            "https://evil.com/?https://github.com/xd4v/oyez/releases/download/",
+        ] {
+            assert_eq!(read(&feed(&with_dmg(url, SUM), "good"), good), Err(Refused::LinksAway), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_dmg_oyez_cannot_read_is_left_out_and_the_release_read() {
+        let url = "https://github.com/xd4v/oyez/releases/download/v0.4.0/oyez.dmg";
+        for sum in ["", "b4859a3f", &SUM.replace('b', "z"), &format!("{SUM}00")] {
+            let release = read(&feed(&with_dmg(url, sum), "good"), good).unwrap();
+            assert_eq!(release.dmg, None, "{sum:?}: updated from its page instead");
+        }
     }
 
     #[test]
@@ -515,6 +629,7 @@ mod tests {
                 .iter()
                 .map(|&at| Earlier { version: version(at), headline: format!("What {at} brings") })
                 .collect(),
+            dmg: None,
         }
     }
 
@@ -624,14 +739,44 @@ mod tests {
         assert_eq!(version("1.0.0").said(), "1.0");
     }
 
+    /// Whether a path is one of `there`.
+    fn there(there: &'static [&'static str]) -> impl Fn(&Path) -> bool {
+        move |path: &Path| there.iter().any(|there| path == Path::new(there))
+    }
+
     #[test]
-    fn a_copy_homebrew_keeps_updates_with_homebrew_and_any_other_from_the_site() {
-        let brew_at = |prefix: &'static str| move |path: &Path| path == Path::new(prefix).join("Caskroom/oyez");
-        assert_eq!(installed(brew_at("/opt/homebrew")), Installed::Homebrew);
-        assert_eq!(installed(brew_at("/usr/local")), Installed::Homebrew, "Intel's prefix");
-        assert_eq!(installed(|_: &Path| false), Installed::Download);
-        assert_eq!(Installed::Homebrew.update(), Update::Run("brew upgrade --cask oyez"));
-        assert_eq!(Installed::Download.update(), Update::Open("https://github.com/xd4v/oyez/releases/latest"));
+    fn a_copy_homebrew_keeps_updates_with_its_homebrew() {
+        let cask = there(&["/opt/homebrew/Caskroom/oyez", "/opt/homebrew/bin/brew"]);
+        assert_eq!(installed(cask), Installed::Homebrew { brew: "/opt/homebrew/bin/brew" });
+        let intel = there(&["/usr/local/Caskroom/oyez", "/usr/local/bin/brew"]);
+        assert_eq!(installed(intel), Installed::Homebrew { brew: "/usr/local/bin/brew" }, "Intel's prefix");
+        let upgrade = Installed::Homebrew { brew: "/opt/homebrew/bin/brew" }.update();
+        assert_eq!(
+            upgrade,
+            Update::Run("/opt/homebrew/bin/brew upgrade --cask oyez".into()),
+            "that brew, whatever PATH"
+        );
+    }
+
+    #[test]
+    fn a_download_on_a_mac_with_homebrew_updates_by_moving_to_homebrew() {
+        let brew = there(&["/opt/homebrew/bin/brew"]);
+        assert_eq!(installed(brew), Installed::Download { brew: Some("/opt/homebrew/bin/brew") });
+        let intel = there(&["/usr/local/bin/brew"]);
+        assert_eq!(installed(intel), Installed::Download { brew: Some("/usr/local/bin/brew") });
+        let update = Installed::Download { brew: Some("/usr/local/bin/brew") }.update();
+        assert_eq!(
+            update,
+            Update::Run("/usr/local/bin/brew install --cask --force oyez-sh/tap/oyez".into()),
+            "the same app at the same path, from then on Homebrew's"
+        );
+    }
+
+    #[test]
+    fn a_download_on_a_mac_without_homebrew_updates_itself() {
+        assert_eq!(installed(|_: &Path| false), Installed::Download { brew: None });
+        assert_eq!(Installed::Download { brew: None }.update(), Update::Itself);
+        assert!(LATEST.starts_with("https://github.com/xd4v/oyez/releases/"), "what it opens when it cannot");
     }
 
     #[test]
@@ -662,18 +807,44 @@ mod tests {
 
     #[test]
     fn after_homebrew_ran_oyez_says_whether_the_new_one_is_there() {
-        assert_eq!(installed_said(version("0.4.0")), "oyez 0.4 installed, from your next launch");
+        assert_eq!(installed_said(version("0.4.0")), "oyez 0.4 installed");
         assert_eq!(not_yet_said(version("0.4.0")), "Homebrew has no oyez 0.4 yet: try again later");
     }
 
     #[test]
     fn settings_say_how_this_copy_updates_its_command_marked() {
-        let (said, command) = Installed::Homebrew.how_it_updates();
+        let (said, command) = Installed::Homebrew { brew: "/opt/homebrew/bin/brew" }.how_it_updates();
         assert_eq!(said, "Installed with Homebrew: updates run brew upgrade --cask oyez. Your agents keep working.");
         assert_eq!(&said[command.unwrap()], "brew upgrade --cask oyez", "shown as a command");
-        let (said, command) = Installed::Download.how_it_updates();
-        assert_eq!(said, "Downloaded: updates open the latest release on GitHub. Your agents keep working.");
+        let (said, command) = Installed::Download { brew: Some("/opt/homebrew/bin/brew") }.how_it_updates();
+        assert_eq!(
+            said,
+            "Downloaded: the next update moves it to Homebrew, then updates run brew upgrade --cask oyez. Your agents \
+             keep working."
+        );
+        assert_eq!(&said[command.unwrap()], "brew upgrade --cask oyez");
+        let (said, command) = Installed::Download { brew: None }.how_it_updates();
+        assert_eq!(said, "Downloaded: oyez updates itself, from its release on GitHub. Your agents keep working.");
         assert_eq!(command, None);
+    }
+
+    #[test]
+    fn restarting_with_something_working_says_what_it_would_stop() {
+        let counts = |working, waiting, hooks| crate::live::Counts { working, waiting, hooks };
+        assert_eq!(restart_asks_said(counts(2, 0, 0)), "2 agents working");
+        assert_eq!(
+            restart_asks_said(counts(1, 3, 1)),
+            "1 agent working \u{b7} 1 hook running",
+            "waiting loses nothing"
+        );
+    }
+
+    #[test]
+    fn the_app_a_copy_runs_from_is_the_bundle_around_its_executable() {
+        let exe = Path::new("/Applications/oyez.app/Contents/MacOS/oyez-app");
+        assert_eq!(bundle_of(exe), Some(Path::new("/Applications/oyez.app")));
+        assert_eq!(bundle_of(Path::new("/Users/d/oyez/target/debug/oyez-app")), None, "cargo run: no bundle");
+        assert_eq!(bundle_of(Path::new("oyez-app")), None);
     }
 
     #[test]

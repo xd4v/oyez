@@ -13,7 +13,7 @@ use oyez_core::socket::{self, ClientError};
 use oyez_core::space::PaneId;
 use oyez_core::task::TaskId;
 
-use crate::tools::{TASK, Tool, arg};
+use crate::tools::{CREATE_TASK, TASK, Tool, arg};
 
 /// The running app, and the agent's pane in it.
 pub struct App {
@@ -47,12 +47,15 @@ pub fn wrote(app: Option<&App>, here: Option<&str>, root: &std::path::Path, path
     let _ = app.call(request, ANSWER_WAIT);
 }
 
+/// Said when a live tool is called from outside an oyez pane: it has no task of its own.
+const NOT_IN_PANE: &str = "the live tools work from an oyez pane: run the agent in a task's pane";
+
 /// How long a request waits for the app beyond what it asks to wait for: its UI answers within 5 s.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
 
 /// The tools that open panes and run in them: not offered when agents do not open panes here
 /// (Settings › Agents).
-pub(crate) const PANES: [&str; 3] = ["run", "open_pane", "wait_for_exit"];
+pub(crate) const PANES: [&str; 4] = ["run", "open_pane", "wait_for_exit", "create_and_start_task"];
 
 /// A pane's name, as the person sees it in its tab (as ⌘R names it).
 const NAME: (&str, &str, &str, bool) = (
@@ -62,7 +65,7 @@ const NAME: (&str, &str, &str, bool) = (
     false,
 );
 
-pub(crate) const TOOLS: [Tool; 7] = [
+pub(crate) const TOOLS: [Tool; 8] = [
     Tool {
         name: "run",
         description: "Runs a shell command in a pane the person can see, next to yours: use it for anything \
@@ -124,6 +127,14 @@ pub(crate) const TOOLS: [Tool; 7] = [
         takes: &[TASK],
     },
     Tool {
+        name: "create_and_start_task",
+        description: "Creates a task as create_task does, then starts an agent like you in it (the same agent, in \
+                      the same profile), in its first pane, behind the window, once its copies are set up: it is \
+                      told `start` and reads its task. Use it only when the person asks for the task to be \
+                      started; else create_task.",
+        takes: CREATE_TASK,
+    },
+    Tool {
         name: "open_file",
         description: "Opens a file in a tab beside your pane, for the person to read or edit: when they ask to \
                       see a file (a plan, a config). Markdown has a preview (Cmd-E). Their keyboard stays where \
@@ -138,16 +149,13 @@ pub(crate) const TOOLS: [Tool; 7] = [
 /// Calls a live tool: what the app said, or why it could not be done.
 pub(crate) fn call(name: &str, arguments: &Json, here: Option<&str>, app: Option<&App>) -> Result<String, String> {
     let task = |named: Option<String>| -> Result<TaskId, String> {
-        let task = named
-            .or_else(|| here.map(String::from))
-            .ok_or_else(|| "the live tools work from an oyez pane: run the agent in a task's pane".to_string())?;
+        let task = named.or_else(|| here.map(String::from)).ok_or_else(|| NOT_IN_PANE.to_string())?;
         TaskId::parse(&task).map_err(|e| format!("`{task}`: {e}"))
     };
     let request = match name {
         "open_space" => Request::OpenSpace { task: task(arg(arguments, "task")?)? },
         _ => {
-            let task = task(None)?;
-            let caller = app.and_then(|app| app.pane);
+            let (task, caller) = from_pane(here, app)?;
             match name {
                 "run" => Request::Run {
                     task,
@@ -194,6 +202,32 @@ pub(crate) fn call(name: &str, arguments: &Json, here: Option<&str>, app: Option
             }
         }
     };
+    ask(app, request, name)
+}
+
+/// Whether the agent in this pane could start one like it in a new task (`create_and_start_task`),
+/// asked before the task is created: refused, in words, if not.
+pub(crate) fn can_start(here: Option<&str>, app: Option<&App>) -> Result<(), String> {
+    let (task, caller) = from_pane(here, app)?;
+    ask(app, Request::CanStart { task, caller }, "create_and_start_task").map(|_| ())
+}
+
+/// Starts an agent like the one in this pane in `new`, the task it just created: who, and where.
+pub(crate) fn start(here: Option<&str>, app: Option<&App>, new: &str) -> Result<String, String> {
+    let (task, caller) = from_pane(here, app)?;
+    let new = TaskId::parse(new).map_err(|e| format!("`{new}`: {e}"))?;
+    ask(app, Request::Start { task, caller, new }, "create_and_start_task")
+}
+
+/// The pane's task and the pane, for a request from it.
+fn from_pane(here: Option<&str>, app: Option<&App>) -> Result<(TaskId, Option<PaneId>), String> {
+    let here = here.ok_or(NOT_IN_PANE)?;
+    let task = TaskId::parse(here).map_err(|e| format!("`{here}`: {e}"))?;
+    Ok((task, app.and_then(|app| app.pane)))
+}
+
+/// Asks the app `request`, for the tool `name`: what it said, or why it could not be done.
+fn ask(app: Option<&App>, request: Request, name: &str) -> Result<String, String> {
     let app = app.ok_or("oyez is not running: the live tools need it open")?;
     let wait = match &request {
         Request::WaitForExit { seconds, .. } => Duration::from_secs(*seconds) + ANSWER_WAIT,

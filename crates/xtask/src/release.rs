@@ -230,9 +230,18 @@ pub fn changelog_earlier(changelog: &str) -> Vec<Earlier> {
     entries.into_iter().skip(1).flatten().take(oyez_core::updates::EARLIER).collect()
 }
 
+/// The SHA-256 GitHub says of the release's DMG, from `gh release view`'s lines (`name\tdigest`,
+/// the digest `sha256:<hex>`): what the feed names is what GitHub serves.
+pub fn served_sha256(said: &str) -> Option<String> {
+    let digest = said.lines().find_map(|line| line.strip_prefix(DMG)?.strip_prefix('\t'))?;
+    let hex = digest.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
+}
+
 /// The feed's first line, what its signature covers: the release as the app reads it.
-pub fn feed_line(version: &str, headline: &str, earlier: &[Earlier]) -> String {
+pub fn feed_line(version: &str, headline: &str, earlier: &[Earlier], sha256: &str) -> String {
     let notes = format!("{NOTES}{version}");
+    let dmg = format!("{}v{version}/{DMG}", oyez_core::updates::DOWNLOADS);
     let earlier = earlier.iter().map(|listed| {
         Json::object([("version", Json::str(listed.version.to_string())), ("headline", Json::str(&listed.headline))])
     });
@@ -241,6 +250,7 @@ pub fn feed_line(version: &str, headline: &str, earlier: &[Earlier]) -> String {
         ("headline", Json::str(headline)),
         ("notes", Json::str(notes)),
         ("earlier", Json::Array(earlier.collect())),
+        ("dmg", Json::object([("url", Json::str(dmg)), ("sha256", Json::str(sha256))])),
     ])
     .to_string()
 }
@@ -453,6 +463,24 @@ pub fn staple(path: &Path) -> Result<(), String> {
 pub fn assess(app: &Path, dmg: &Path) -> Result<(), String> {
     run(Command::new("spctl").args(["--assess", "--type", "execute"]).arg(app))?;
     assess_dmg(dmg)
+}
+
+/// What a copy of oyez without Homebrew does with the DMG at `dmg` (`core::install`), run here
+/// on a copy of `app` in a folder of its own, with a release's trust: checked (its SHA-256, the
+/// Developer ID of oyez's team, Gatekeeper, `version`) and swapped in. So a release its own
+/// updater would refuse is never published.
+pub fn updater_installs(app: &Path, dmg: &Path, version: &str) -> Result<(), String> {
+    use oyez_core::install::{self, APP, Trust};
+    let version = Version::parse(version).ok_or_else(|| format!("{version} is not a version"))?;
+    let dir = dmg.with_file_name("updater");
+    let _ = std::fs::remove_dir_all(&dir);
+    let copy = dir.join(APP);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    run(Command::new("ditto").arg(app).arg(&copy))?;
+    let sum = install::sha256(dmg).map_err(|e| format!("{}: {e}", dmg.display()))?;
+    let installed = install::install_from(dmg, &sum, version, &copy, &Trust::release(), &dir.join("scratch"));
+    let _ = std::fs::remove_dir_all(&dir);
+    installed
 }
 
 /// Gatekeeper's verdict on a DMG alone.
@@ -715,10 +743,35 @@ mod tests {
         assert_eq!(earlier.iter().map(|listed| listed.version.to_string()).collect::<Vec<_>>(), ["0.2.0"]);
     }
 
+    const SUM: &str = "b4859a3fe09f1faac56a6c9f8aa77a56362166f141a4a04ad34d6c8b8649feb5";
+
+    #[test]
+    fn the_app_in_the_dmg_is_the_one_a_copy_updating_itself_looks_for() {
+        assert_eq!(format!("{}.app", crate::bundle::NAME), oyez_core::install::APP);
+        assert_eq!(IDENTIFIER, oyez_core::updates::RELEASE_IDENTIFIER, "the identifier its trust asks");
+    }
+
+    #[test]
+    fn the_feed_line_names_the_dmg_on_github_with_its_sha256_as_the_app_reads_it() {
+        let line = feed_line("0.2.0", "Reorder kanban boards", &[], SUM);
+        let release = oyez_core::updates::read(&format!("{line}\nAAAA\n"), |_, _| true).unwrap();
+        let dmg = release.dmg.expect("named");
+        assert_eq!(dmg.url, "https://github.com/xd4v/oyez/releases/download/v0.2.0/oyez.dmg");
+        assert_eq!(dmg.sha256, SUM);
+    }
+
+    #[test]
+    fn github_says_the_sha256_of_the_dmg_it_serves() {
+        let said = "false\noyez.dmg\tsha256:B4859A3FE09F1FAAC56A6C9F8AA77A56362166F141A4A04AD34D6C8B8649FEB5\nnotes.md\tsha256:00";
+        assert_eq!(served_sha256(said), Some(SUM.to_string()));
+        assert_eq!(served_sha256("false\nnotes.md\tsha256:00"), None, "no DMG");
+        assert_eq!(served_sha256("false\noyez.dmg\t"), None, "no digest yet");
+    }
+
     #[test]
     fn the_feed_line_lists_the_earlier_releases_as_the_app_reads_them() {
         let earlier = changelog_earlier(CHANGELOG);
-        let line = feed_line("0.2.0", "Reorder kanban boards", &earlier);
+        let line = feed_line("0.2.0", "Reorder kanban boards", &earlier, SUM);
         let release = oyez_core::updates::read(&format!("{line}\nAAAA\n"), |_, _| true).unwrap();
         assert_eq!(release.earlier, earlier);
     }
@@ -733,21 +786,21 @@ mod tests {
                 headline: longest.clone(),
             })
             .collect();
-        let line = feed_line("10.11.0", &longest, &earlier);
+        let line = feed_line("10.11.0", &longest, &earlier, SUM);
         let signature = "A".repeat(100);
         assert!(line.len() + signature.len() + 2 <= oyez_core::updates::MAX_FEED, "{} bytes", line.len());
     }
 
     #[test]
     fn the_feed_line_is_what_the_app_reads_and_links_only_to_the_site() {
-        let line = feed_line("0.1.0", "Never leave an agent waiting.", &[]);
+        let line = feed_line("0.1.0", "Never leave an agent waiting.", &[], SUM);
         assert!(!line.contains('\n'), "one line: {line}");
         let release = oyez_core::updates::read(&format!("{line}\nAAAA\n"), |_, _| true).unwrap();
         assert_eq!(release.version.to_string(), "0.1.0");
         assert_eq!(release.headline, "Never leave an agent waiting.");
         assert_eq!(release.notes, "https://oyez.sh/docs/releases/0.1.0");
         assert!(NOTES.starts_with(oyez_core::updates::SITE));
-        let quoted = feed_line("0.1.0", "Say \"done\"", &[]);
+        let quoted = feed_line("0.1.0", "Say \"done\"", &[], SUM);
         assert_eq!(
             oyez_core::updates::read(&format!("{quoted}\nAAAA\n"), |_, _| true).unwrap().headline,
             "Say \"done\""
@@ -873,7 +926,7 @@ mod tests {
 
     #[test]
     fn the_live_feed_names_this_release_once_the_site_has_deployed() {
-        let feed = |version: &str| format!("{}\nAAAA\n", feed_line(version, "Reorder", &[]));
+        let feed = |version: &str| format!("{}\nAAAA\n", feed_line(version, "Reorder", &[], SUM));
         assert_eq!(feed_names(&feed("0.2.0"), "0.2.0"), Ok(()));
         let before = feed_names(&feed("0.1.0"), "0.2.0").unwrap_err();
         assert!(before.contains("0.1.0") && before.contains("0.2.0"), "{before}");

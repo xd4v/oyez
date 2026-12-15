@@ -1,0 +1,54 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status working --harness codex --resume 'codex resume {session}'"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status waiting --harness codex --resume 'codex resume {session}'"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status done --harness codex --resume 'codex resume {session}'"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status running --harness codex --resume 'codex resume {session}'"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Applications/oyez.app/Contents/MacOS/oyez status working --harness codex --resume 'codex resume {session}'"
+          }
+        ]
+      }
+    ]
+  }
+}

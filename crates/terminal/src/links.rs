@@ -487,16 +487,16 @@ mod tests {
     fn a_link_is_found_in_plain_text_and_an_address_opens() {
         let there = |path: &Path| (path == Path::new("/notes/docs/plan.md")).then_some(Kind::File);
         let folder = Some(Path::new("/notes"));
-        let text = "see docs/plan.md or https://whimsical.com/learn";
+        let text = "see docs/plan.md or https://example.com/help";
         let link = find_in_text(text, 6, folder, None, there, no_task).expect("the path");
         assert_eq!(link.opens, Opens::File { path: "/notes/docs/plan.md".into(), line: None, column: None });
         assert_eq!(link.chars, 4..16);
         let url = find_in_text(text, 30, folder, None, there, no_task).expect("the URL");
-        assert_eq!(url.opens, Opens::Url("https://whimsical.com/learn".into()));
+        assert_eq!(url.opens, Opens::Url("https://example.com/help".into()));
         assert_eq!(find_in_text(text, 1, folder, None, there, no_task), None, "a word that is no path");
         assert_eq!(
-            opens_address("https://whimsical.com", folder, None, there),
-            Some(Opens::Url("https://whimsical.com".into()))
+            opens_address("https://example.com", folder, None, there),
+            Some(Opens::Url("https://example.com".into()))
         );
         assert_eq!(
             opens_address("docs/plan.md#spec", folder, None, there),

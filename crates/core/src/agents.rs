@@ -104,6 +104,53 @@ pub fn in_profiles(template: &str, var: impl Fn(&str) -> Option<String>) -> Stri
     line + template
 }
 
+/// What starts a new agent of `harness` on `start` (MCP `create_and_start_task`), in each profile
+/// its caller runs in (`var` reads them): as it is started by hand, its first message `start`.
+pub fn start_line(harness: Harness, var: impl Fn(&str) -> Option<String>) -> String {
+    in_profiles(&format!("{} start", harness.name()), var)
+}
+
+/// The profiles `line` (a resume line, `in_profiles`) sets ahead of its program, as written.
+pub fn profiles(line: &str) -> Vec<(&'static str, String)> {
+    let mut set = Vec::new();
+    let mut rest = line.trim_start();
+    loop {
+        let named = Harness::ALL.map(Harness::profile_var).into_iter().find_map(|name| {
+            let value = rest.strip_prefix(name)?.strip_prefix('=')?;
+            Some((name, crate::quote::first_word(value)))
+        });
+        let Some((name, (value, after))) = named else { return set };
+        set.push((name, value));
+        rest = after;
+    }
+}
+
+/// Said when a new agent is asked for from a pane with none: a plain shell, a hook.
+pub const NOT_AN_AGENT: &str = "create_and_start_task starts the agent you are in; call it from an agent's pane";
+
+/// Said when the pane's agent never said which it is, or is one oyez does not know.
+pub const UNKNOWN_AGENT: &str = "create_and_start_task starts Claude Code, pi or Codex, and the agent you are in has not said it is one: reconnect it in Settings \u{203a} Agents, then start it again";
+
+/// The agent `agent` (a pane's) starts in a new task, and what starts it there: its harness, in
+/// the profiles its hooks said it runs in; refused, in words, for a pane with no agent oyez knows.
+pub fn starting(agent: Option<&Agent>) -> Result<(Harness, String), &'static str> {
+    let agent = agent.ok_or(NOT_AN_AGENT)?;
+    let harness = agent.harness.as_deref().and_then(Harness::parse).ok_or(UNKNOWN_AGENT)?;
+    let set = profiles(agent.resume.as_deref().unwrap_or_default());
+    let var = |name: &str| set.iter().find(|(var, _)| *var == name).map(|(_, value)| value.clone());
+    Ok((harness, start_line(harness, var)))
+}
+
+/// What the agent that asked hears of the one it started in `task`: where, and, when its setup
+/// runs first, that it starts once that ends.
+pub fn started_words(harness: Harness, task: &TaskId, pane: PaneId, after_setup: bool) -> String {
+    let agent = harness.title();
+    match after_setup {
+        true => format!("{agent} starts in {task} \u{b7} pane {} once its copies are set up", pane.0),
+        false => format!("started {agent} in {task} \u{b7} pane {}", pane.0),
+    }
+}
+
 /// What an agent said last (`oyez status working | waiting | done`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Report {
@@ -925,6 +972,72 @@ mod tests {
         );
         let unrelated = env(&[("HOME", "/Users/me"), ("PATH", "/bin")]);
         assert_eq!(in_profiles("claude --resume {session}", unrelated), "claude --resume {session}", "profiles only");
+    }
+
+    #[test]
+    fn a_new_agent_starts_on_start_in_the_profiles_its_caller_runs_in() {
+        let env = |set: &'static [(&'static str, &'static str)]| {
+            move |name: &str| set.iter().find(|(var, _)| *var == name).map(|(_, value)| value.to_string())
+        };
+        let personal = env(&[("CLAUDE_CONFIG_DIR", "/Users/me/.claude-personal")]);
+        assert_eq!(start_line(Harness::Claude, personal), "CLAUDE_CONFIG_DIR=/Users/me/.claude-personal claude start");
+        assert_eq!(start_line(Harness::Pi, env(&[])), "pi start", "the default profile");
+        assert_eq!(
+            start_line(Harness::Codex, env(&[("CODEX_HOME", "/Users/me/my codex")])),
+            "CODEX_HOME='/Users/me/my codex' codex start"
+        );
+    }
+
+    #[test]
+    fn the_profiles_a_resume_line_sets_read_back_as_written() {
+        let line = "CLAUDE_CONFIG_DIR=/Users/me/.claude-personal PI_CODING_AGENT_DIR='/Users/me/.pi/agent-my work' pi --session {session}";
+        assert_eq!(
+            profiles(line),
+            [
+                ("CLAUDE_CONFIG_DIR", "/Users/me/.claude-personal".to_string()),
+                ("PI_CODING_AGENT_DIR", "/Users/me/.pi/agent-my work".to_string())
+            ]
+        );
+        assert_eq!(profiles("claude --resume {session}"), [], "the default");
+        assert_eq!(profiles("HOME=/tmp CODEX_HOME=/x codex resume {session}"), [], "only those ahead of the rest");
+        assert_eq!(profiles("mytool CODEX_HOME=/x"), [], "an argument is not a profile");
+    }
+
+    #[test]
+    fn a_started_agent_is_said_where_and_when() {
+        let t = task("fix-auth");
+        assert_eq!(
+            started_words(Harness::Claude, &t, PaneId(0), false),
+            "started Claude Code in fix-auth \u{b7} pane 0"
+        );
+        assert_eq!(
+            started_words(Harness::Pi, &t, PaneId(2), true),
+            "pi starts in fix-auth \u{b7} pane 2 once its copies are set up",
+            "not started yet: its setup runs first"
+        );
+    }
+
+    #[test]
+    fn only_an_agent_that_said_which_it_is_starts_another() {
+        let mut agents = Agents::default();
+        let (t, pane) = (task("fix-auth"), PaneId(0));
+        assert_eq!(starting(agents.of_pane(&t, pane)), Err(NOT_AN_AGENT), "a plain shell");
+        let who = Detail {
+            harness: Some("claude".into()),
+            resume: Some("CLAUDE_CONFIG_DIR='/Users/me/my claude' claude --resume {session}".into()),
+            ..Detail::default()
+        };
+        agents.report_with(&t, pane, Report::Working, who, at(1));
+        assert_eq!(
+            starting(agents.of_pane(&t, pane)),
+            Ok((Harness::Claude, "CLAUDE_CONFIG_DIR='/Users/me/my claude' claude start".to_string()))
+        );
+        let other = PaneId(1);
+        agents.report_with(&t, other, Report::Working, Detail::default(), at(1));
+        assert_eq!(starting(agents.of_pane(&t, other)), Err(UNKNOWN_AGENT), "its hooks never said which");
+        let aider = Detail { harness: Some("aider".into()), ..Detail::default() };
+        agents.report_with(&t, other, Report::Working, aider, at(2));
+        assert_eq!(starting(agents.of_pane(&t, other)), Err(UNKNOWN_AGENT), "one oyez does not know");
     }
 
     #[test]

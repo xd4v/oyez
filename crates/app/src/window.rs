@@ -826,11 +826,11 @@ mod tests {
             cx.text_system().add_fonts(crate::assets::FONTS.map(std::borrow::Cow::Borrowed).to_vec()).unwrap();
         });
         let vault = TempDir::vault(&[
-            ("boards/monom-core/shortcuts.md", "---\nstatus: todo\n---\n# Keyboard shortcuts for moving tasks\n"),
-            ("boards/monom-core/empty-board.md", "---\nstatus: todo\n---\n# Empty state for a new board\n"),
-            ("boards/monom-core/drag-cards.md", "---\nstatus: ongoing\n---\n# Drag tasks between columns\n"),
-            ("boards/monom-core/pane-layout.md", "---\nstatus: review\n---\n# Persist pane layout per task\n"),
-            ("boards/monom-core/pty-resize.md", "---\nstatus: done\n---\n# Resize the PTY on pane split\n"),
+            ("boards/native-app/shortcuts.md", "---\nstatus: todo\n---\n# Keyboard shortcuts for moving tasks\n"),
+            ("boards/native-app/empty-board.md", "---\nstatus: todo\n---\n# Empty state for a new board\n"),
+            ("boards/native-app/drag-cards.md", "---\nstatus: ongoing\n---\n# Drag tasks between columns\n"),
+            ("boards/native-app/pane-layout.md", "---\nstatus: review\n---\n# Persist pane layout per task\n"),
+            ("boards/native-app/pty-resize.md", "---\nstatus: done\n---\n# Resize the PTY on pane split\n"),
             ("boards/website/hero.md", "---\nstatus: todo\n---\n# Hero\n"),
         ]);
         // A vault is a git repository: without one, the status bar says so.
@@ -2312,6 +2312,7 @@ mod tests {
             headline: "Reorder kanban boards".into(),
             notes: "https://oyez.sh/releases/0.4.0".into(),
             earlier: vec![],
+            dmg: None,
         };
         cx.update(|_, cx| say(Line::Out(release), cx));
         redraw(cx);
@@ -2328,6 +2329,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_newer_oyez_installed_offers_restart_and_asking_first_says_what_it_would_stop(cx: &mut TestAppContext) {
+        use crate::updates::{Line, say};
+        let vault = TempDir::vault(FILES);
+        let cx = open(cx, &vault);
+        let to = oyez_core::updates::Version::parse("0.4.0").unwrap();
+        cx.update(|_, cx| say(Line::Installed(to), cx));
+        redraw(cx);
+        let said = bounds(cx, "update-said").expect("said");
+        let restart = bounds(cx, "update-restart").expect("its restart, to click");
+        assert!(said.right() <= restart.left(), "the words, then restart");
+        cx.update(|_, cx| say(Line::RestartAsks { to, said: "2 agents working".into() }, cx));
+        redraw(cx);
+        let anyway = bounds(cx, "update-restart-anyway").expect("restart anyway, to click");
+        assert!(bounds(cx, "update-said").unwrap().right() <= anyway.left());
+        assert!(bounds(cx, "update-restart").is_none());
+    }
+
+    #[gpui::test]
+    fn an_update_that_failed_says_why_at_the_left_with_its_download(cx: &mut TestAppContext) {
+        use crate::updates::{Line, say};
+        let vault = TempDir::vault(FILES);
+        let cx = open(cx, &vault);
+        cx.update(|_, cx| say(Line::NotUpdated("oyez could not update: it is not in Applications".into()), cx));
+        redraw(cx);
+        let failed = bounds(cx, "update-failed").expect("why, in coral");
+        let download = bounds(cx, "update-download").expect("the release's page, to do it by hand");
+        let window = cx.update(|window, _| window.bounds().size.width);
+        assert!(failed.left() < window / 2., "at the left, with what failed");
+        assert!(failed.right() <= download.left(), "why, then download");
+    }
+
+    #[gpui::test]
     fn hovering_a_newer_oyez_shows_what_it_brings_and_it_stays_while_the_pointer_goes_onto_it(cx: &mut TestAppContext) {
         use crate::updates::{Line, say};
         use oyez_core::updates::{Earlier, Release, Version};
@@ -2341,6 +2374,7 @@ mod tests {
                 version: Version::parse("8.0.0").unwrap(),
                 headline: "Reorder your boards".into(),
             }],
+            dmg: None,
         };
         cx.update(|_, cx| say(Line::Out(release), cx));
         redraw(cx);

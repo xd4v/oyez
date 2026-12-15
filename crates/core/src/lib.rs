@@ -32,6 +32,7 @@ pub mod history;
 pub mod hook_trust;
 pub mod hooks;
 pub mod ink;
+pub mod install;
 pub mod json;
 pub mod kept;
 pub mod lighten;

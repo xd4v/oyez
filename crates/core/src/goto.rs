@@ -37,7 +37,7 @@ pub struct OtherVault {
     pub waiting: usize,
 }
 
-/// A row: where it goes, its name, its detail at the right (`monom-core · review`, `9 tasks`), and
+/// A row: where it goes, its name, its detail at the right (`native-app · review`, `9 tasks`), and
 /// a task's dot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -196,10 +196,10 @@ mod tests {
 
     fn vault() -> Vault {
         let mut vault = Vault::from_raw([
-            ("boards/monom-core/board.yml", "columns: [todo, in-progress, review, done]\n"),
-            ("boards/monom-core/drag-cards.md", "---\nstatus: in-progress\n---\n# Drag tasks between columns\n"),
-            ("boards/monom-core/pane-layout.md", "---\nstatus: review\n---\n# Persist pane layout per task\n"),
-            ("boards/monom-core/pty-resize.md", "---\nstatus: done\n---\n# Resize the PTY on pane split\n"),
+            ("boards/native-app/board.yml", "columns: [todo, in-progress, review, done]\n"),
+            ("boards/native-app/drag-cards.md", "---\nstatus: in-progress\n---\n# Drag tasks between columns\n"),
+            ("boards/native-app/pane-layout.md", "---\nstatus: review\n---\n# Persist pane layout per task\n"),
+            ("boards/native-app/pty-resize.md", "---\nstatus: done\n---\n# Resize the PTY on pane split\n"),
             ("boards/infra/board.yml", "columns: [todo, review, done]\n"),
             ("boards/infra/rotate-secrets.md", "---\nstatus: review\n---\n# Rotate staging secrets\n"),
             ("boards/infra/untitled.md", "---\nstatus: todo\n---\n"),
@@ -242,11 +242,11 @@ mod tests {
         assert_eq!(
             rows(&shown[0]),
             [
-                ("Drag tasks between columns", "monom-core \u{b7} in-progress"),
+                ("Drag tasks between columns", "native-app \u{b7} in-progress"),
                 ("Rotate staging secrets", "infra \u{b7} review"),
-                ("Resize the PTY on pane split", "monom-core \u{b7} done"),
+                ("Resize the PTY on pane split", "native-app \u{b7} done"),
                 ("untitled", "infra \u{b7} todo"),
-                ("Persist pane layout per task", "monom-core \u{b7} review"),
+                ("Persist pane layout per task", "native-app \u{b7} review"),
             ],
             "what you opened, a task gone skipped, filled with the latest changed"
         );
@@ -263,7 +263,7 @@ mod tests {
         let running = sections(&vault(), &agents, &rotate(hook), &[], &[id("rotate-secrets")], "");
         assert_eq!(running[0].rows[0].dot, Some(RowState::Automating), "a hook running: violet, as on its card");
         assert_eq!(shown[0].rows[0].place, Place::Task(id("drag-cards")));
-        assert_eq!(rows(&shown[1]), [("infra", "2 tasks"), ("monom-core", "3 tasks")]);
+        assert_eq!(rows(&shown[1]), [("infra", "2 tasks"), ("native-app", "3 tasks")]);
         assert_eq!((shown[1].rows[0].place.clone(), shown[1].rows[0].dot), (Place::Board("infra".into()), None));
     }
 

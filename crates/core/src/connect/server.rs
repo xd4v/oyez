@@ -32,8 +32,8 @@ pub const TRUSTED: [&str; 9] = [
 ];
 
 /// oyez's tools an agent asks you for first, as for a shell command of its own: they run
-/// commands, open and close panes, start a space (its agents resume).
-pub const ASKS: [&str; 4] = ["run", "open_pane", "close_pane", "open_space"];
+/// commands, open and close panes, start a space (its agents resume), start an agent.
+pub const ASKS: [&str; 5] = ["run", "open_pane", "close_pane", "open_space", "create_and_start_task"];
 
 /// Said when an `oyez` server is not ours.
 pub const NOT_OURS: &str = "a server named `oyez` that is not oyez's is there: oyez left it as it is";

@@ -21,6 +21,23 @@ pub(crate) struct Tool {
 pub(crate) const TASK: (&str, &str, &str, bool) =
     ("task", "string", "The task's id (`fix-auth`) or board/id; defaults to this oyez pane's task.", false);
 
+/// What `create_task` takes, and `create_and_start_task` with it.
+pub(crate) const CREATE_TASK: &[(&str, &str, &str, bool)] = &[
+    ("board", "string", "Its board.", true),
+    ("title", "string", "What it is, concise but precise: 40 characters at most, or it is cut where it shows.", true),
+    ("spec", "string", "What it asks, in markdown.", false),
+    (
+        "repos",
+        "array",
+        "The repos it works in, by address (github.com/owner/name); those of the task you work in if \
+             omitted.",
+        // The vault's repos are added to this when listed (`list`).
+        false,
+    ),
+    ("status", "string", "Its column; the board's first if omitted.", false),
+    ("id", "string", "Its id, a slug; made from the title if omitted.", false),
+];
+
 const TOOLS: [Tool; 6] = [
     Tool { name: "list_boards", description: "The boards, their columns and how many tasks each holds.", takes: &[] },
     Tool {
@@ -46,26 +63,7 @@ const TOOLS: [Tool; 6] = [
         description: "Creates a task on a board. Set its repos to those the work happens in: opening it makes their \
                       copies, on its branch task/<id>, so give it an id that names the work (made from the title \
                       if omitted).",
-        takes: &[
-            ("board", "string", "Its board.", true),
-            (
-                "title",
-                "string",
-                "What it is, concise but precise: 40 characters at most, or it is cut where it shows.",
-                true,
-            ),
-            ("spec", "string", "What it asks, in markdown.", false),
-            (
-                "repos",
-                "array",
-                "The repos it works in, by address (github.com/owner/name); those of the task you work in if \
-                 omitted.",
-                // The vault's repos are added to this when listed (`list`).
-                false,
-            ),
-            ("status", "string", "Its column; the board's first if omitted.", false),
-            ("id", "string", "Its id, a slug; made from the title if omitted.", false),
-        ],
+        takes: CREATE_TASK,
     },
     Tool {
         name: "update_task",
@@ -98,7 +96,9 @@ pub(crate) fn list(known: &[String], panes: bool) -> Json {
     let tools = offered.map(|tool| {
         let properties = tool.takes.iter().map(|(name, kind, description, _)| {
             let description = match (tool.name, *name, known) {
-                ("create_task", "repos", [_, ..]) => format!("{description} This vault's: {}.", known.join(", ")),
+                ("create_task" | "create_and_start_task", "repos", [_, ..]) => {
+                    format!("{description} This vault's: {}.", known.join(", "))
+                }
                 _ => description.to_string(),
             };
             let mut schema = vec![("type", Json::str(*kind)), ("description", Json::str(description))];
@@ -143,16 +143,26 @@ pub(crate) fn call(
     };
     let empty = Json::Object(Vec::new());
     let arguments = params.and_then(|params| params.get("arguments")).unwrap_or(&empty);
-    let done = taken(tool, arguments).and_then(|()| match live::TOOLS.iter().any(|live| live.name == name) {
-        true => live::call(name, arguments, here, app).map(|said| (said, None)),
-        false => {
-            action(name, arguments, here).and_then(|action| actions::perform(root, action, true, today)).map(|done| {
-                if let Some(wrote) = &done.wrote {
-                    crate::live::wrote(app, here, root, wrote);
-                }
-                (done.out, done.problems)
-            })
+    let perform = |name: &str| {
+        action(name, arguments, here).and_then(|action| actions::perform(root, action, true, today)).inspect(|done| {
+            if let Some(wrote) = &done.wrote {
+                crate::live::wrote(app, here, root, wrote);
+            }
+        })
+    };
+    let done = taken(tool, arguments).and_then(|()| match name {
+        // Asked first, so a pane with no agent to start creates nothing; started once created.
+        "create_and_start_task" => live::can_start(here, app).and_then(|()| {
+            let done = perform("create_task")?;
+            let id = Json::parse(&done.out).ok().and_then(|out| out.get("id").and_then(Json::as_str).map(String::from));
+            let id = id.ok_or("created, and not started: oyez could not read the new task's id")?;
+            let started = live::start(here, app, &id).unwrap_or_else(|why| format!("created, and not started: {why}"));
+            Ok((format!("{}\n{started}", done.out.trim_end()), done.problems))
+        }),
+        name if live::TOOLS.iter().any(|live| live.name == name) => {
+            live::call(name, arguments, here, app).map(|said| (said, None))
         }
+        name => perform(name).map(|done| (done.out, done.problems)),
     });
     Ok(match done {
         Ok((out, problems)) => {

@@ -138,6 +138,7 @@ fn it_lists_the_file_tools_each_with_what_it_takes() {
             "open_pane",
             "close_pane",
             "open_space",
+            "create_and_start_task",
             "open_file"
         ]
     );
@@ -492,7 +493,7 @@ fn with_agents_panes_off_an_agent_has_no_tool_to_open_one() {
     let answer = ask(&mut server, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
     let tools = answer.get("result").and_then(|r| r.get("tools")).and_then(Json::as_array).unwrap().to_vec();
     let names: Vec<&str> = tools.iter().filter_map(|t| t.get("name").and_then(Json::as_str)).collect();
-    for gone in ["run", "open_pane", "wait_for_exit"] {
+    for gone in ["run", "open_pane", "wait_for_exit", "create_and_start_task"] {
         assert!(!names.contains(&gone), "{gone}: {names:?}");
     }
     assert!(names.contains(&"read_pane") && names.contains(&"open_file"), "the rest stay: {names:?}");
@@ -509,6 +510,9 @@ fn with_agents_panes_off_an_agent_has_no_tool_to_open_one() {
     let call = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run","arguments":{"command":"ls"}}}"#;
     let said = ask(&mut server, call).to_string();
     assert!(said.contains("Settings") && said.contains("own shell"), "{said}");
+    let (_, said) = call_all(&mut server, "create_and_start_task", r#"{"board":"core","title":"Say hello"}"#);
+    assert!(said.contains("own shell"), "{said}");
+    assert!(!vault.0.join("boards/core/say-hello.md").exists(), "nothing created");
 }
 
 #[test]
@@ -616,4 +620,101 @@ fn an_agent_opens_a_file_beside_its_pane() {
     let opened =
         Request::OpenFile { task, caller: Some(PaneId(0)), path: file.to_string_lossy().into_owned(), line: Some(4) };
     assert_eq!(heard.join().unwrap(), [opened]);
+}
+
+/// As `call`, every text it said, a line each.
+fn call_all(server: &mut Server, tool: &str, arguments: &str) -> (bool, String) {
+    let message = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+    );
+    let answer = ask(server, &message);
+    if let Some(error) = answer.get("error") {
+        return (true, error.to_string());
+    }
+    let result = answer.get("result").unwrap_or_else(|| panic!("a result: {}", answer));
+    let failed = result.get("isError") == Some(&Json::Bool(true));
+    let content = result.get("content").and_then(Json::as_array).unwrap_or_default();
+    let texts: Vec<String> =
+        content.iter().filter_map(|text| text.get("text").and_then(Json::as_str)).map(String::from).collect();
+    (failed, texts.join("\n"))
+}
+
+#[test]
+fn an_agent_creates_a_task_and_starts_an_agent_like_itself_in_it() {
+    use oyez_core::protocol::{Reply, Request};
+    use oyez_core::space::PaneId;
+    use oyez_core::task::TaskId;
+    let vault = Vault::new();
+    let started = "started Claude Code in say-hello \u{b7} pane 0";
+    let (path, heard) = fake_app(
+        "start",
+        vec![
+            Ok(Reply::Said { text: "Claude Code".into() }),
+            Ok(Reply::Noted),
+            Ok(Reply::Said { text: started.into() }),
+        ],
+    );
+    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(2)), None);
+    let (failed, said) =
+        call_all(&mut server, "create_and_start_task", r#"{"board":"core","title":"Say hello","spec":"Hi."}"#);
+    assert!(!failed, "{said}");
+    assert!(
+        said.contains("\"id\":\"say-hello\"") && said.contains(started),
+        "what create_task says, then who started: {said}"
+    );
+    assert!(vault.read("boards/core/say-hello.md").contains("Hi."), "created as create_task creates it");
+    done(&path);
+    let (task, new) = (TaskId::parse("fix-auth").unwrap(), TaskId::parse("say-hello").unwrap());
+    assert_eq!(
+        heard.join().unwrap(),
+        [
+            Request::CanStart { task: task.clone(), caller: Some(PaneId(2)) },
+            Request::Wrote { task: task.clone(), pane: PaneId(2), path: "boards/core/say-hello.md".into() },
+            Request::Start { task, caller: Some(PaneId(2)), new },
+        ],
+        "asked before it creates, started once created"
+    );
+}
+
+#[test]
+fn a_task_is_not_created_to_start_from_a_pane_with_no_agent() {
+    use oyez_core::protocol::Refusal;
+    use oyez_core::space::PaneId;
+    let vault = Vault::new();
+    let (path, heard) = fake_app("no-agent", vec![Err(Refusal::failed(oyez_core::agents::NOT_AN_AGENT))]);
+    let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(2)), None);
+    let (failed, said) = call_all(&mut server, "create_and_start_task", r#"{"board":"core","title":"Say hello"}"#);
+    assert!(failed && said == oyez_core::agents::NOT_AN_AGENT, "{said}");
+    assert!(!vault.0.join("boards/core/say-hello.md").exists(), "nothing created");
+    done(&path);
+    assert_eq!(heard.join().unwrap().len(), 1, "asked, and nothing more");
+    // Outside an oyez pane, nothing to ask.
+    let mut outside = vault.server(None);
+    let (failed, said) = call_all(&mut outside, "create_and_start_task", r#"{"board":"core","title":"Say hello"}"#);
+    assert!(failed && said.contains("oyez pane"), "{said}");
+    assert!(!vault.0.join("boards/core/say-hello.md").exists(), "nothing created");
+}
+
+#[test]
+fn creating_to_start_takes_what_create_task_takes_and_no_task_to_point_it_at() {
+    let vault = Vault::new();
+    let mut server = vault.server(Some("fix-auth"));
+    let answer = ask(&mut server, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    let tools = answer.get("result").and_then(|r| r.get("tools")).and_then(Json::as_array).unwrap().to_vec();
+    let schema = |name: &str| {
+        let tool = tools.iter().find(|tool| tool.get("name").and_then(Json::as_str) == Some(name)).unwrap();
+        tool.get("inputSchema").cloned().unwrap()
+    };
+    assert_eq!(schema("create_and_start_task"), schema("create_task"));
+    let (failed, said) =
+        call_all(&mut server, "create_and_start_task", r#"{"board":"core","title":"Again","task":"fix-auth"}"#);
+    assert!(failed && said.contains("`task` is not something create_and_start_task takes"), "{said}");
+    let description = tools
+        .iter()
+        .find(|tool| tool.get("name").and_then(Json::as_str) == Some("create_and_start_task"))
+        .and_then(|tool| tool.get("description"))
+        .and_then(Json::as_str)
+        .unwrap()
+        .to_string();
+    assert!(description.contains("only when the person asks"), "{description}");
 }

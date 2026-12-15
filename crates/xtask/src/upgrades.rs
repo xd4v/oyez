@@ -9,6 +9,22 @@ use oyez_core::updates::Version;
 
 /// The releases out, from `gh release list --json tagName,isDraft`: drafts and what is not a
 /// version left out, newest first.
+/// How a past release's `oyez install-release` answered, from its exit code and what it said:
+/// `true`, the new DMG in place; `false`, a release older than the command (exit 2, its usage), so
+/// not asked; `Err`, why it refused, which no copy of it out there could then install.
+pub fn updater_answered(code: i32, said: &str) -> Result<bool, String> {
+    match code {
+        0 => Ok(true),
+        2 if said.contains("unknown command") => Ok(false),
+        _ => Err(said
+            .lines()
+            .map(str::trim)
+            .rfind(|line| !line.is_empty())
+            .unwrap_or("it failed, saying nothing")
+            .into()),
+    }
+}
+
 pub fn released(listed: &str) -> Result<Vec<Version>, String> {
     let listed = Json::parse(listed).map_err(|e| format!("gh release list: {e}"))?;
     let entries = listed.as_array().ok_or("gh release list: not a list")?;
@@ -86,5 +102,18 @@ mod tests {
         assert!(only_its_status(before, unmoved, "ongoing").unwrap_err().contains("status"));
         let rewritten = "---\nstatus: ongoing\nrepos: [ a ]\nnew_key: kept\n---\n\n# Drag\n";
         assert!(only_its_status(before, rewritten, "ongoing").unwrap_err().contains("repos: [ a ]"));
+    }
+
+    #[test]
+    fn a_past_updater_installs_the_dmg_or_is_older_than_the_check_or_refuses_it() {
+        assert_eq!(updater_answered(0, ""), Ok(true));
+        let older = "oyez: unknown command `install-release` (see `oyez help`)\n";
+        assert_eq!(updater_answered(2, older), Ok(false), "a release before its updater could be asked");
+        let refused = "oyez could not update: the new oyez is not signed by its developer\n";
+        assert_eq!(
+            updater_answered(1, refused),
+            Err("oyez could not update: the new oyez is not signed by its developer".to_string())
+        );
+        assert_eq!(updater_answered(1, ""), Err("it failed, saying nothing".to_string()));
     }
 }

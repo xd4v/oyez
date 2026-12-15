@@ -59,6 +59,13 @@ pub enum Request {
     /// Types `text` into the pane of the task's agent that last said something, and sends it, as
     /// ⌘L does (`oyez send`, from you or a column's hook). Answered `Said`: who got it.
     Send { task: TaskId, text: String },
+    /// Whether the agent in `caller`, a pane of `task`, could start one like it in a new task (MCP
+    /// `create_and_start_task`, asked before the task is made). Answered `Said`: the agent's name.
+    CanStart { task: TaskId, caller: Option<PaneId> },
+    /// Starts an agent like the one in `caller`, a pane of `task`, in `new`, the task it just made:
+    /// its space opened behind, its first pane running its setup, then the agent on `start` (MCP
+    /// `create_and_start_task`). Answered `Said`: which agent, where.
+    Start { task: TaskId, caller: Option<PaneId>, new: TaskId },
     /// An agent wrote `path` of the vault (relative to it) through its MCP tools, from `pane` of
     /// `task`: its edit, to be committed under its name (decisions.md §12). Answered `Noted`.
     Wrote { task: TaskId, pane: PaneId, path: String },
@@ -273,6 +280,15 @@ impl Request {
                 fields.extend([("kind", Json::str("send")), ("task", Json::str(task.as_str()))]);
                 fields.push(("text", Json::str(text)));
             }
+            Request::CanStart { task, caller } => {
+                fields.extend([("kind", Json::str("can_start")), ("task", Json::str(task.as_str()))]);
+                fields.extend(caller.map(|caller| ("caller", pane_json(caller))));
+            }
+            Request::Start { task, caller, new } => {
+                fields.extend([("kind", Json::str("start")), ("task", Json::str(task.as_str()))]);
+                fields.extend(caller.map(|caller| ("caller", pane_json(caller))));
+                fields.push(("new", Json::str(new.as_str())));
+            }
         }
         fields
     }
@@ -343,6 +359,12 @@ impl Request {
                 line: number("line"),
             }),
             "send" => Ok(Request::Send { task: task()?, text: text("text")?.to_string() }),
+            "can_start" => Ok(Request::CanStart { task: task()?, caller: pane("caller").ok() }),
+            "start" => Ok(Request::Start {
+                task: task()?,
+                caller: pane("caller").ok(),
+                new: TaskId::parse(text("new")?).map_err(|e| malformed(&e.to_string()))?,
+            }),
             "wrote" => Ok(Request::Wrote { task: task()?, pane: pane("pane")?, path: text("path")?.to_string() }),
             "status" => {
                 let task = TaskId::parse(text("task")?).map_err(|e| malformed(&e.to_string()))?;
@@ -581,6 +603,9 @@ mod tests {
             },
             Request::OpenFile { task: task(), caller: None, path: "/w/a b.yml".into(), line: None },
             Request::Send { task: task(), text: "/quality-check and \"x\"\nthen more".into() },
+            Request::CanStart { task: task(), caller: Some(PaneId(0)) },
+            Request::CanStart { task: task(), caller: None },
+            Request::Start { task: task(), caller: Some(PaneId(2)), new: TaskId::parse("say-hello").unwrap() },
         ];
         for request in requests {
             let line = request.to_line();
