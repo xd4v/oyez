@@ -3,14 +3,12 @@
 //! when another waits on you; open, this Mac's vaults with their agents, the keys that switch.
 //! A vault row drags among the others to reorder them, its key following its place.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
     Bounds, Context, Entity, FocusHandle, Hsla, MouseButton, Pixels, Point, SharedString, Subscription, WeakEntity,
-    Window, canvas, deferred, div, px, relative, svg,
+    Window, deferred, div, px, relative, svg,
 };
 use gpui_base::input::{Input, InputEvent, InputState};
 
@@ -40,12 +38,8 @@ pub struct Switcher {
     row_menu: Option<(usize, Point<Pixels>)>,
     /// A vault being renamed in its row: its folder, its field.
     renaming: Option<(PathBuf, Entity<InputState>, Subscription)>,
-    /// The vault row being dragged, while it is.
-    dragging: Option<usize>,
-    /// Where it lands if let go now: the gap before the row there (the count, after the last).
-    landing: Option<usize>,
-    /// Each vault row's place as last painted: where a drag lands, how wide its copy is.
-    rows: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// The vault rows, as a drag among them needs them.
+    rows: crate::reorder::Rows,
     /// Every open vault's agents, followed: the dot is about the vaults not shown.
     _agents: Vec<Subscription>,
     _vaults: Subscription,
@@ -64,9 +58,7 @@ impl Switcher {
             keyboard: None,
             row_menu: None,
             renaming: None,
-            dragging: None,
-            landing: None,
-            rows: Rc::default(),
+            rows: crate::reorder::Rows::default(),
             _agents: Vec::new(),
             _vaults: vaults,
         };
@@ -143,17 +135,14 @@ impl Switcher {
     /// Where the vault row dragged from `from` would land, the pointer at `pointer`: among the
     /// vault rows while it is over the menu, nowhere outside it.
     fn drag_over(&mut self, from: usize, pointer: Point<Pixels>, menu: Bounds<Pixels>, cx: &mut Context<Self>) {
-        let middles: Vec<f32> = self.rows.borrow().iter().map(|row| f32::from(row.center().y)).collect();
-        let landing = menu.contains(&pointer).then(|| landing(from, f32::from(pointer.y), &middles)).flatten();
-        if landing != self.landing {
-            self.landing = landing;
+        if self.rows.over(from, pointer, menu) {
             cx.notify();
         }
     }
 
     /// A dragged vault let go over the menu: it goes where the hairline showed; the menu stays.
     fn drop_vault(&mut self, from: usize, cx: &mut Context<Self>) {
-        if let Some(slot) = self.landing.take() {
+        if let Some(slot) = self.rows.drop() {
             vaults::reorder(from, slot, cx);
         }
         cx.notify();
@@ -225,31 +214,23 @@ fn start_drag(
 ) -> Entity<VaultPreview> {
     let width = switcher
         .upgrade()
-        .and_then(|switcher| switcher.read(cx).rows.borrow().get(at).map(|bounds| bounds.size.width))
+        .and_then(|switcher| switcher.read(cx).rows.width(at))
         .unwrap_or(px(layout::VAULT_MENU_WIDTH));
     let copy = cx.new(|_| VaultPreview { row, width });
     let switcher = switcher.clone();
     let _ = switcher.update(cx, |switcher, cx| {
-        switcher.dragging = Some(at);
+        switcher.rows.start(at);
         cx.notify();
     });
     // However the drag ends (a drop, Escape, a release anywhere), its copy goes.
     cx.observe_release(&copy, move |_, cx| {
         let _ = switcher.update(cx, |switcher, cx| {
-            (switcher.dragging, switcher.landing) = (None, None);
+            switcher.rows.end();
             cx.notify();
         });
     })
     .detach();
     copy
-}
-
-/// Where the vault row dragged from `from` lands with the pointer at height `y`, the vault rows'
-/// middles at `middles`: the gap before the first row whose middle is below the pointer, else after
-/// the last; `None` where letting go would leave it where it is.
-fn landing(from: usize, y: f32, middles: &[f32]) -> Option<usize> {
-    let slot = middles.iter().position(|middle| y < *middle).unwrap_or(middles.len());
-    oyez_core::settings::moved_to(from, slot, middles.len()).map(|_| slot)
 }
 
 /// What each open vault's agents and sync say, by its folder; and which vault is shown.
@@ -322,7 +303,7 @@ impl Render for Switcher {
         let menu = self.open.then(|| {
             let rows = all_rows.clone();
             let count = rows.len();
-            self.rows.borrow_mut().resize(count, Bounds::default());
+            self.rows.count(count);
             let rows = rows.into_iter().enumerate().map(|(at, row)| {
                 let selector = format!("vault-row-{at}");
                 let (item_y, item_x) = layout::MENU_ITEM_PAD;
@@ -350,14 +331,10 @@ impl Render for Switcher {
                 };
                 // Being renamed, a press in its row selects in the field, never drags.
                 let draggable = self.renaming.is_none();
-                let (switcher, copied, measured) = (cx.entity().downgrade(), row.clone(), self.rows.clone());
+                let (switcher, copied) = (cx.entity().downgrade(), row.clone());
                 let ground = if row.current { colour::HOVER } else { colour::SHEET };
                 // The blue hairline where it lands: over this row, or under the last.
-                let line = match self.landing {
-                    Some(slot) if slot == at => Some(true),
-                    Some(slot) if slot == count && at + 1 == count => Some(false),
-                    _ => None,
-                };
+                let line = self.rows.line(at, count);
                 div()
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector)
@@ -388,41 +365,13 @@ impl Render for Switcher {
                     .when(draggable, |item| {
                         item.on_drag(DraggedVault(at), move |_, _, _, cx| start_drag(&switcher, copied.clone(), at, cx))
                     })
-                    .child(
-                        canvas(
-                            move |bounds, _, _| {
-                                if let Some(row) = measured.borrow_mut().get_mut(at) {
-                                    *row = bounds;
-                                }
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    )
+                    .child(self.rows.measure(at))
                     .child(div().flex_1().min_w_0().child(name))
                     .child(row_end(&row, &format!("vault-dot-{at}"), Some(at), reduce_motion))
-                    .when(self.dragging == Some(at), |item| {
-                        // A veil of the row's own ground over it, as the board veils a dragged row.
-                        let veil = Hsla::from(ground).opacity(1.0 - colour::DRAGGED_ROW_STRENGTH);
-                        item.child(
-                            div()
-                                .debug_selector(|| "vault-veil".into())
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .rounded(px(layout::RADIUS))
-                                .bg(veil),
-                        )
+                    .when(self.rows.dragging() == Some(at), |item| {
+                        item.child(crate::reorder::veil(Hsla::from(ground), "vault-veil"))
                     })
-                    .children(line.map(|over| {
-                        let line = div().debug_selector(|| "vault-landing".into()).absolute().left_0().right_0();
-                        let line = if over { line.top_0() } else { line.bottom_0() };
-                        line.h(px(layout::HAIRLINE)).bg(colour::YOU)
-                    }))
+                    .children(line.map(|over| crate::reorder::line(over, "vault-landing")))
             });
             let open = menu::item("vault-open-folder".into(), "Open a folder\u{2026}", "", true, false).on_click(
                 cx.listener(|switcher, _, _, cx| {
@@ -576,22 +525,4 @@ fn reveal_in_finder(folder: PathBuf, cx: &mut Context<Switcher>) {
         }
     })
     .detach();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_dragged_vault_lands_in_the_gap_the_pointer_is_nearest() {
-        // Three rows, 30 px each: their middles.
-        let middles = [15.0, 45.0, 75.0];
-        assert_eq!(landing(2, 10.0, &middles), Some(0), "over the first row's top half: above it");
-        assert_eq!(landing(2, 40.0, &middles), Some(1), "between the first and the second");
-        assert_eq!(landing(0, 80.0, &middles), Some(3), "past the last row's middle: after it");
-        assert_eq!(landing(0, 400.0, &middles), Some(3), "below the rows, over Open a folder: after the last");
-        assert_eq!(landing(1, 20.0, &middles), None, "the gap over itself: nothing moves");
-        assert_eq!(landing(1, 50.0, &middles), None, "the gap under itself: nothing moves");
-        assert_eq!(landing(0, -20.0, &middles), None);
-    }
 }

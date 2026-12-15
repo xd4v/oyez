@@ -41,6 +41,7 @@ mod quit_sheet;
 mod quitting;
 mod reader;
 mod remove_vault;
+mod reorder;
 mod settings_view;
 mod shell;
 mod socket_server;
