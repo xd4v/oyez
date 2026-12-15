@@ -4,6 +4,19 @@ Each version's entry opens with its headline, what a user would feel, at most 14
 the what's-new banner and the update card say it, and the release's notes start with it. `cargo xtask release` refuses a
 version whose entry is missing or has none.
 
+## 0.3.0 · 2026-12-16
+Every pane has a name you can say, search finds what agents drew over, and your board's hooks run where you can watch.
+
+- Every terminal has a handle, four made-up letters beside what runs in it: `tamo claude`, `rizu nodemon`. Say it to your agent and it reads that pane by it.
+- ⌘L copies the focused pane's address (`fix-auth/tamo`), or a file's path. ⌘-click a handle in a terminal to go to its pane.
+- ⇧⌘F finds what a terminal showed earlier, even lines an agent has since drawn over, and says when (`2h ago`). They are kept across quitting, on this Mac only. ⌘K forgets them.
+- When a task lands in a column with hooks, they run in a pane of its task: each step, its output as it comes, its time. One that fails turns the pane coral, with `send to claude ⌘L`, `copy` and `retry ⌘↵`.
+- A run of hooks that failed, or that quitting cut short, comes back with oyez, ready to retry from where it stopped.
+- Messages say what happened, then what to do, with `try again`, `open` or `copy output` where they help.
+- What oyez can fix, it fixes and says nothing: an empty folder where a task's copy goes, a copy whose clone moved, a stale git lock.
+- About oyez, in the app menu and ⇧⌘P, lists the licences of everything oyez is built from.
+- oyez no longer reads trusted hooks or a saved layout from a `.oyez/` your vault's git holds, where a pull could change them, and says how to take it out.
+
 ## 0.2.0 · 2026-12-14
 Update oyez in one click, nothing to download or drag. And ask an agent to start a task.
 

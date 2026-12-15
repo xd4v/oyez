@@ -1,0 +1,16 @@
+# The board's columns, its hooks and its layouts.
+columns: [todo, ongoing, review, done]
+hooks:
+  on_status:
+    review:
+    - name: quality check
+      cmd: oyez send "Run the quality check."
+    done:
+    - cargo test
+    - name: push
+      cmd: |
+        git push
+        echo pushed
+layouts:
+  review: review
+  ongoing: agent-task
