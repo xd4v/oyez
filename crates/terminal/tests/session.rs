@@ -621,32 +621,32 @@ fn a_session_with_no_program_shows_what_it_is_fed_from_any_thread_and_takes_no_i
     assert_eq!(session.exit_code(), None, "it never ends on its own");
 }
 
-#[test]
-fn the_reader_glances_at_the_screen_before_a_batch_draws_over_it() {
-    // On the alternate screen, as a full-screen agent draws: `first` is drawn over by `second`, in
-    // a later batch, and never reaches the history.
-    let script = r"printf '\033[?1049hfirst'; sleep 0.2; printf '\r\033[Ksecond'; sleep 0.2; printf '!'; sleep 0.2";
-    let session = Session::spawn(options("/bin/sh", &["-c", script])).unwrap();
+/// Waits for the program to end, for up to five seconds.
+fn ended(session: &Session) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while session.exit_code().is_none() && Instant::now() < deadline {
         sleep(Duration::from_millis(10));
     }
-    let glanced = session.glanced();
-    assert!(glanced.iter().any(|line| line == "first"), "{glanced:?}");
-    assert!(glanced.iter().any(|line| line == "second"), "{glanced:?}");
-    assert_eq!(glanced.iter().filter(|line| *line == "first").count(), 1, "a line still shown is not copied again");
+}
+
+#[test]
+fn a_line_drawn_over_after_half_a_second_is_kept_and_one_drawn_over_sooner_is_not() {
+    // On the alternate screen, as a full-screen agent draws: nothing reaches the history.
+    let script =
+        r"printf '\033[?1049hfirst'; sleep 0.7; printf '\r\033[Ksecond'; sleep 0.2; printf '\r\033[Kthird'; sleep 0.2";
+    let session = Session::spawn(options("/bin/sh", &["-c", script])).unwrap();
+    ended(&session);
+    let kept: Vec<String> = session.reader().earlier().into_iter().map(|line| line.text).collect();
+    assert_eq!(kept, ["first"]);
 }
 
 #[test]
 fn the_reader_looks_at_most_every_100_ms_however_often_the_screen_is_drawn() {
-    // A line a millisecond, each drawn over the last, for about 300 ms: a look at every batch would
-    // see hundreds; a look every 100 ms, a handful.
+    // A line a millisecond, each drawn over the last, for about 300 ms: a look at every batch
+    // would be hundreds; a look every 100 ms, a handful.
     let script = r#"$|=1; print "\e[?1049h"; for my $f (1..300) { print "\r\e[Kframe $f"; select(undef,undef,undef,0.001) } sleep 1"#;
     let session = Session::spawn(options("/usr/bin/perl", &["-e", script])).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while session.exit_code().is_none() && Instant::now() < deadline {
-        sleep(Duration::from_millis(10));
-    }
-    let glanced = session.glanced();
-    assert!((1..=10).contains(&glanced.len()), "{} looks found new lines: {glanced:?}", glanced.len());
+    ended(&session);
+    let looks = session.reader().looks();
+    assert!((1..=10).contains(&looks), "{looks} looks");
 }

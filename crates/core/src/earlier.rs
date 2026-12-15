@@ -43,6 +43,7 @@ pub struct Earlier {
     /// The bytes of text kept, and the most there may be: past it the oldest lines are dropped.
     bytes: usize,
     limit: usize,
+    looks: u64,
 }
 
 impl Default for Earlier {
@@ -53,7 +54,7 @@ impl Default for Earlier {
 
 impl Earlier {
     pub fn within(limit: usize) -> Earlier {
-        Earlier { shown: HashMap::new(), kept: VecDeque::new(), known: HashSet::new(), bytes: 0, limit }
+        Earlier { shown: HashMap::new(), kept: VecDeque::new(), known: HashSet::new(), bytes: 0, limit, looks: 0 }
     }
 
     /// Whether the line with this hash was on screen at the last look: its text is not needed again.
@@ -71,6 +72,7 @@ impl Earlier {
         rows: &[u64],
         new: impl IntoIterator<Item = (u64, String)>,
     ) {
+        self.looks += 1;
         let since = at.checked_sub(still_for).unwrap_or(at);
         for (hash, text) in new {
             self.shown.insert(hash, Shown { hash, text, since, last: at, row: 0 });
@@ -125,6 +127,11 @@ impl Earlier {
         self.known.remove(&line.hash);
     }
 
+    /// How many looks it has been given: what keeping costs a pane's reader.
+    pub fn looks(&self) -> u64 {
+        self.looks
+    }
+
     /// The lines kept, oldest first.
     pub fn kept(&self) -> impl Iterator<Item = &Kept> {
         self.kept.iter()
@@ -164,6 +171,7 @@ mod tests {
         look(&mut earlier, 600, 10, &["first", "footer"]);
         look(&mut earlier, 700, 10, &["second", "footer"]);
         assert_eq!(kept(&earlier), [("first", at(600))], "last seen at 600: it left after");
+        assert_eq!(earlier.looks(), 3);
     }
 
     #[test]

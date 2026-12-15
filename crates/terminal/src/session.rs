@@ -3,13 +3,13 @@
 //! takes a `Frame`. Input and resizes go to the thread's queue, so neither ever blocks the UI.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
@@ -19,6 +19,7 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite};
 use alacritty_terminal::vte::ansi::Rgb;
+use oyez_core::earlier::{Earlier, Kept};
 use polling::{Event as PollEvent, PollMode, Poller};
 
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
@@ -74,8 +75,8 @@ pub struct Session {
     redraw_all: AtomicBool,
     /// The images its program placed, shared with the reader thread.
     images: Arc<Mutex<graphics::Store>>,
-    /// The lines the reader saw on screen, each once, the oldest dropped past `MAX_GLANCED`.
-    glanced: Arc<Mutex<VecDeque<String>>>,
+    /// What its screen showed earlier and drew over, kept by the reader (`core::earlier`).
+    earlier: Arc<Mutex<Earlier>>,
 }
 
 /// What the reader thread reports, read by the view between frames.
@@ -115,9 +116,6 @@ const MAX_TAKEN: usize = 64 * 1024;
 /// Commands kept for a reader that has not come for them.
 const MAX_COMMANDS: usize = 256;
 
-/// Lines seen on screen, kept for a reader that has not come for them.
-const MAX_GLANCED: usize = 20_000;
-
 /// The least time between two looks at the screen. What is kept is what showed for about half a
 /// second, which several looks this far apart still see; a flood or a redraw every millisecond
 /// costs ten looks a second, not one a batch. The first batch after a pause is always looked
@@ -150,12 +148,12 @@ struct Tapped {
     /// Set by the listener as a batch ends: the next read starts the next batch.
     batch_ended: Arc<AtomicBool>,
     glances: bool,
-    /// When the screen was last looked at.
+    /// When the screen was last looked at, and when the batch before this one started: the screen
+    /// has been still since.
     looked: Option<Instant>,
+    batch_started: Option<Instant>,
     glance: Glance,
-    /// The hashes of the lines on screen at the last look.
-    shown: HashSet<u64>,
-    glanced: Arc<Mutex<VecDeque<String>>>,
+    earlier: Arc<Mutex<Earlier>>,
 }
 
 /// How long the PTY's processes are given to end once hung up, before they are killed; and how
@@ -297,9 +295,10 @@ impl io::Read for Tapped {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.glances && self.batch_ended.swap(false, Ordering::Relaxed) {
             let now = Instant::now();
+            let still_for = self.batch_started.replace(now).map_or(Duration::ZERO, |started| now - started);
             if self.looked.is_none_or(|looked| now - looked >= LOOK_EVERY) {
                 self.looked = Some(now);
-                self.glance_at_screen();
+                self.glance_at_screen(still_for);
             }
         }
         // A read that was all image comes to nothing: the PTY is read again, until it has
@@ -327,28 +326,18 @@ impl io::Read for Tapped {
 }
 
 impl Tapped {
-    /// What the screen shows before the next batch draws over it, copied only where it changed.
-    /// alacritty's reader takes the emulator's lease before its first read of a batch and locks
-    /// the emulator only after it, so the emulator is free here and every other locker waits on
-    /// the lease: a look never makes a frame wait. Were it ever locked, one look is skipped, never
-    /// a deadlock.
-    fn glance_at_screen(&mut self) {
-        let Tapped { term, glance, shown, glanced, .. } = self;
+    /// What the screen shows before the next batch draws over it, handed to what keeps it,
+    /// copied only where it changed. alacritty's reader takes the emulator's lease before its
+    /// first read of a batch and locks the emulator only after it, so the emulator is free here
+    /// and every other locker waits on the lease: a look never makes a frame wait. Were it ever
+    /// locked, one look is skipped, never a deadlock.
+    fn glance_at_screen(&mut self, still_for: Duration) {
+        let Tapped { term, glance, earlier, .. } = self;
         let Some(term) = term.try_lock_unfair() else { return };
-        glance.look(&term, |hash| shown.contains(&hash));
+        let mut earlier = lock(earlier);
+        glance.look(&term, |hash| earlier.shows(hash));
         drop(term);
-        shown.clear();
-        shown.extend(&glance.rows);
-        if glance.new.is_empty() {
-            return;
-        }
-        let mut glanced = lock(glanced);
-        for (_, text) in glance.new.drain(..) {
-            if glanced.len() == MAX_GLANCED {
-                glanced.pop_front();
-            }
-            glanced.push_back(text);
-        }
+        earlier.look(SystemTime::now(), still_for, &glance.rows, glance.new.drain(..));
     }
 
     /// `bytes` on their way to the emulator, its images taken out and placed, what they ask
@@ -638,7 +627,8 @@ impl Session {
             last_output: Instant::now(),
         }));
         let clearing = Arc::new(Clearing::default());
-        let batch_ended = Arc::new(AtomicBool::new(false));
+        // Set: the program's first output starts a batch like any after it.
+        let batch_ended = Arc::new(AtomicBool::new(true));
         let listener = Listener {
             wakeup: wakeup.clone(),
             state: state.clone(),
@@ -652,7 +642,7 @@ impl Session {
         }
         let term = Arc::new(FairMutex::new(term));
         let images = Arc::new(Mutex::new(graphics::Store::default()));
-        let glanced = Arc::new(Mutex::new(VecDeque::new()));
+        let earlier = Arc::new(Mutex::new(Earlier::default()));
         let pty = Tapped {
             pty,
             scanner: Scanner::default(),
@@ -670,9 +660,9 @@ impl Session {
             batch_ended,
             glances: options.glances,
             looked: None,
+            batch_started: None,
             glance: Glance::default(),
-            shown: HashSet::new(),
-            glanced: glanced.clone(),
+            earlier: earlier.clone(),
         };
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
         let sender = event_loop.channel();
@@ -691,7 +681,7 @@ impl Session {
             clearing,
             redraw_all: AtomicBool::new(false),
             images,
-            glanced,
+            earlier,
         })
     }
 
@@ -741,18 +731,13 @@ impl Session {
             clearing,
             redraw_all: AtomicBool::new(false),
             images: Arc::new(Mutex::new(graphics::Store::default())),
-            glanced: Arc::default(),
+            earlier: Arc::default(),
         }
     }
 
     /// What writes into it, when it has no program (`fed`).
     pub fn feeder(&self) -> Option<Feeder> {
         self.feeder.clone()
-    }
-
-    /// The lines seen on screen since the last call, each once, oldest first.
-    pub fn glanced(&self) -> Vec<String> {
-        lock(&self.glanced).drain(..).collect()
     }
 
     /// The program's process, while it runs: its folder can be asked of it ([`working_directory`]).
@@ -967,7 +952,7 @@ impl Session {
     /// What reads this pane's screen and history on any thread: a search of a long history, or
     /// all of it to keep, is not the UI thread's to wait for.
     pub fn reader(&self) -> Reader {
-        Reader(self.term.clone())
+        Reader { term: self.term.clone(), earlier: self.earlier.clone() }
     }
 
     /// Selects a place found and brings it into view when it is out of it.
@@ -1011,8 +996,11 @@ impl Feeder {
     }
 }
 
-/// Reads a pane's screen and history from any thread.
-pub struct Reader(Arc<FairMutex<Term<Listener>>>);
+/// Reads a pane's screen and history, and what it showed earlier, from any thread.
+pub struct Reader {
+    term: Arc<FairMutex<Term<Listener>>>,
+    earlier: Arc<Mutex<Earlier>>,
+}
 
 impl Reader {
     /// Where a phrase is (`screen::find`), read a slice at a time (`screen::FIND_SLICE`): the
@@ -1022,9 +1010,9 @@ impl Reader {
     pub fn find(&self, phrase: &str) -> Vec<screen::Found> {
         use alacritty_terminal::grid::Dimensions;
         let mut found = Vec::new();
-        let mut from = self.0.lock().grid().topmost_line();
+        let mut from = self.term.lock().grid().topmost_line();
         loop {
-            let next = screen::find_from(&self.0.lock(), phrase, from, screen::FIND_SLICE, &mut found);
+            let next = screen::find_from(&self.term.lock(), phrase, from, screen::FIND_SLICE, &mut found);
             match next {
                 Some(next) => from = next,
                 None => return found,
@@ -1034,13 +1022,23 @@ impl Reader {
 
     /// All of it as lines of text, oldest first, a wrapped line as one: what search reads.
     pub fn lines(&self) -> Vec<String> {
-        let text = screen::tail_text(&self.0.lock(), usize::MAX);
+        let text = screen::tail_text(&self.term.lock(), usize::MAX);
         text.split('\n').map(String::from).collect()
     }
 
     /// All of it as bytes to read back (`screen::history`).
     pub fn history(&self) -> Vec<u8> {
-        screen::history(&self.0.lock())
+        screen::history(&self.term.lock())
+    }
+
+    /// The lines its screen showed earlier and drew over, oldest first (`core::earlier`).
+    pub fn earlier(&self) -> Vec<Kept> {
+        lock(&self.earlier).kept().cloned().collect()
+    }
+
+    /// How many times the reader has looked at its screen.
+    pub fn looks(&self) -> u64 {
+        lock(&self.earlier).looks()
     }
 }
 
