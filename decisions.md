@@ -619,8 +619,8 @@ An error is UI, and it costs trust: oyez says one only when you have something t
 
 1. **Only what needs you is an error.** A state that is fine, or that oyez handles itself, is said quietly or not at all; coral means you have something to do. What oyez can fix for you, it fixes, and says nothing.
 2. **Say what happened, in your words**, about what you know (the task, the pane, the skills folder), never the mechanism (worktree, rev-parse, common dir, socket).
-3. **Say what to do next**, as a sentence or a link (`try again`, `show output`); a message with no next step says why there is none.
-4. **Short:** a sentence, two at most, written as sentences (a state stays a word or two, lowercase). A folder by its name, ⌘-click away; a repo as `owner/name`; your home as `~`; what a tool printed goes behind `show output`, never in the line.
+3. **Say what to do next**, as a sentence or a link (`try again`, `open`, `copy output`); a message with no next step says why there is none.
+4. **Short:** a sentence, two at most, written as sentences (a state stays a word or two, lowercase). A folder by its name, ⌘-click away; a repo as `owner/name`; your home as `~`; what a tool printed goes behind `copy output` (copied, to read or to hand an agent), never in the line.
 5. **Plain, calm, specific:** no "error", "failed to", "invalid", "unexpected"; no blame; one word for one thing everywhere (a task's copy, never its worktree).
 6. **Where it shows sets its length:** the status bar is one line; a sheet a short paragraph; `oyez` on stderr and an MCP tool's answer say the same sentences, then what the tool printed.
 
@@ -639,6 +639,7 @@ An error is UI, and it costs trust: oyez says one only when you have something t
 - The word `oyez`, lowercase, JetBrains Mono. No mark in the UI: the app is silent (§2 Volume); the brand's wordmark and the app icon are in §2.
 
 ### Open
+- [ ] **`show output`**: what a tool printed, shown in place rather than copied (a card above the status bar, as `oyez-update-hover`'s), to draw before it is built (`error-messages`, 15 December 2026). Built meanwhile: `copy output`.
 - [ ] ~~The light theme's palette~~: not for now (David, 6 December 2026: dark only). Kept for when it comes: A candidate: paper `#F2F1EC`, ink `#1D1D1B`, grey `#8C8B86`, rule `#DDDBD4`, agent `#7FA800`, you `#3A5BD9` (from `~/mockups/atelier-brand/quiet.html`).
 
 ---
