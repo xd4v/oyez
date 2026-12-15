@@ -43,9 +43,11 @@ pub fn ended(title: &str, ran: &Ran) -> String {
         None => words,
     };
     match &ran.outcome {
-        Outcome::Ok | Outcome::NotRun => {
+        Outcome::Ok => {
             violet(&format!("\u{2713} {} \u{b7} {}", in_repo(title.to_string()), crate::date::clock(ran.duration)))
         }
+        // Never run: it has no end to say.
+        Outcome::NotRun => String::new(),
         Outcome::Failed(_) => {
             let failed = crate::moving::failed_words(title, ran);
             coral(&format!("\u{d7} {failed} \u{b7} {}", crate::moving::ended_words(ran)))
@@ -67,6 +69,18 @@ pub fn not_run(titles: &[String]) -> String {
 /// A failed step run again, under its failure: `▍ retry from check`, after a line's gap.
 pub fn retry(title: &str) -> String {
     format!("\r\n{}", violet(&format!("retry from {title}")))
+}
+
+/// What a failed hook's agent is sent (`send to <agent> ⌘L`): the hook, how it ended (`failed
+/// (exit 1 · 2.0s)`), where the task went, then its output.
+pub fn message(cmd: &str, how: &str, to: &str, back: Option<&str>, output: &str) -> String {
+    let back = back.map(|back| format!(", so it went back to {back}")).unwrap_or_default();
+    format!("The hook `{cmd}` {how} when this task moved to {to}{back}. Its output ends:\n\n{output}")
+}
+
+/// What `copy` gives of a failed hook: what failed, its command, its output, as one block.
+pub fn copied(failed: &str, cmd: &str, output: &str) -> String {
+    format!("{failed}\n$ {cmd}\n\n{output}")
 }
 
 /// Between one step's end and the next step's heading.
@@ -204,21 +218,32 @@ pub fn keep(dir: &std::path::Path, kept: &Kept) -> std::io::Result<()> {
 }
 
 /// Every run the vault at `vault` kept, by task, each read once: taken, it is no longer kept
-/// (kept again if it is still there when oyez next quits). One that cannot be read is let go.
-pub fn take_all(support: &std::path::Path, vault: &std::path::Path) -> Vec<(crate::task::TaskId, Kept)> {
-    let mut taken = Vec::new();
-    let Ok(tasks) = std::fs::read_dir(crate::histories::vault_dir(support, vault)) else { return taken };
+/// (kept again if it is still there when oyez next quits). One that cannot be read or let go is
+/// said, by its task, and let go.
+pub fn take_all(support: &std::path::Path, vault: &std::path::Path) -> (Vec<(crate::task::TaskId, Kept)>, Vec<String>) {
+    let (mut taken, mut trouble) = (Vec::new(), Vec::new());
+    let Ok(tasks) = std::fs::read_dir(crate::histories::vault_dir(support, vault)) else { return (taken, trouble) };
     for entry in tasks.flatten() {
         let path = entry.path().join(KEPT_NAME);
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let _ = std::fs::remove_file(&path);
-        let task = entry.file_name().to_str().and_then(|name| crate::task::TaskId::parse(name).ok());
-        let kept = crate::json::Json::parse(&text).ok().and_then(|json| Kept::from_json(&json));
-        if let (Some(task), Some(kept)) = (task, kept) {
-            taken.push((task, kept));
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                trouble.push(format!("{name}'s run of hooks not brought back: {e}"));
+                continue;
+            }
+        };
+        if let Err(e) = std::fs::remove_file(&path) {
+            trouble.push(format!("{name}'s run of hooks kept, not let go: {e}"));
+        }
+        let task = crate::task::TaskId::parse(&name).ok();
+        match (task, crate::json::Json::parse(&text).ok().and_then(|json| Kept::from_json(&json))) {
+            (Some(task), Some(kept)) => taken.push((task, kept)),
+            _ => trouble.push(format!("{name}'s run of hooks not brought back: it cannot be read")),
         }
     }
-    taken
+    (taken, trouble)
 }
 
 fn violet(words: &str) -> String {
@@ -293,6 +318,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_is_sent_and_copied_with_its_command_and_its_output() {
+        let sent = message("cargo test", "failed (exit 1 \u{b7} 2.0s)", "done", Some("review"), "1 failed");
+        assert_eq!(
+            sent,
+            "The hook `cargo test` failed (exit 1 \u{b7} 2.0s) when this task moved to done, so it went back to review. Its output ends:\n\n1 failed"
+        );
+        assert!(message("push", "was stopped as oyez quit", "done", None, "").contains("moved to done. Its"));
+        assert_eq!(copied("check failed", "cargo test", "out"), "check failed\n$ cargo test\n\nout");
+        assert_eq!(ended("check", &ran(Outcome::NotRun, None, 0)), "", "never run: no end");
+    }
+
+    #[test]
     fn what_a_failure_left_is_said_then_a_retry_goes_on_under_it() {
         let left = ["push".to_string(), "install".to_string()];
         assert_eq!(shown(&not_run(&left)), "\u{258d} not run: push, install\n");
@@ -345,10 +382,15 @@ mod tests {
         let kept = Kept { to: "done".into(), output: b"out".to_vec(), ..Kept::default() };
         keep(&dir, &kept).unwrap();
         crate::histories::keep(&dir, &[(0, b"a pane".to_vec())]).unwrap();
-        assert_eq!(take_all(&support, vault), [(task.clone(), kept)], "its panes' histories kept beside it");
-        assert!(take_all(&support, vault).is_empty(), "taken once");
+        assert_eq!(take_all(&support, vault), (vec![(task.clone(), kept)], vec![]), "its panes' histories beside it");
+        assert_eq!(take_all(&support, vault), (vec![], vec![]), "taken once");
         assert_eq!(crate::histories::load(&dir).len(), 1, "the panes' left");
-        assert!(take_all(&support, std::path::Path::new("/elsewhere")).is_empty());
+        assert_eq!(take_all(&support, std::path::Path::new("/elsewhere")), (vec![], vec![]));
+        std::fs::write(dir.join(KEPT_NAME), "{broken").unwrap();
+        let (taken, trouble) = take_all(&support, vault);
+        assert!(taken.is_empty());
+        assert_eq!(trouble, ["fix-auth's run of hooks not brought back: it cannot be read"], "said, and let go");
+        assert!(!dir.join(KEPT_NAME).exists());
         let _ = std::fs::remove_dir_all(&support);
     }
 

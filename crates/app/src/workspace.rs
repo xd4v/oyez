@@ -961,11 +961,9 @@ impl Workspace {
         let ended = oyez_core::moving::ended_words(ran);
         let output = ran.tail.clone();
         let failed = stopped.failed.clone();
-        let back = stopped.back.as_ref().map(|back| format!(", so it went back to {back}")).unwrap_or_default();
-        let message = format!(
-            "The hook `{cmd}` failed ({ended}) when this task moved to {column}{back}. Its output ends:\n\n{output}"
-        );
-        let copy = format!("{failed} ({ended})\n$ {cmd}\n\n{output}");
+        let how = format!("failed ({ended})");
+        let message = oyez_core::hook_run::message(&cmd, &how, &column, stopped.back.as_deref(), &output);
+        let copy = oyez_core::hook_run::copied(&format!("{failed} ({ended})"), &cmd, &output);
         let foot = oyez_core::hook_run::failed_foot(&column, stopped.back.as_deref());
         let prepared = stopped.moving.prepared.clone();
         let rest: Vec<String> = prepared
@@ -1029,11 +1027,8 @@ impl Workspace {
                         to: moving.to.clone(),
                         at: moving.at,
                         back: None,
-                        message: format!(
-                            "The hook `{cmd}` was stopped when oyez quit, as this task moved to {}. Its output ends:\n\n{tail}",
-                            moving.to
-                        ),
-                        copy: format!("{failed}\n$ {cmd}\n\n{tail}"),
+                        message: hook_run::message(&cmd, "was stopped as oyez quit", &moving.to, None, &tail),
+                        copy: hook_run::copied(&failed, &cmd, &tail),
                         foot: hook_run::quit_foot(&moving.to),
                         hook,
                         failed,
@@ -1054,8 +1049,11 @@ impl Workspace {
         let root = self.model.read(cx).root().to_path_buf();
         let taking = cx.background_executor().spawn(async move { oyez_core::hook_run::take_all(&support, &root) });
         cx.spawn_in(window, async move |this, cx| {
-            let kept = taking.await;
+            let (kept, trouble) = taking.await;
             let _ = this.update_in(cx, |workspace, window, cx| {
+                if !trouble.is_empty() {
+                    workspace.trouble = Some(trouble.join("; ").into());
+                }
                 for (task, kept) in kept {
                     workspace.restore_run(task, kept, window, cx);
                 }
@@ -5198,8 +5196,9 @@ mod tests {
                 "{mover}: how it ended, and what it left: {output}"
             );
             assert_eq!(run_foot(&workspace, cx), Some(("back in doing".into(), None)), "{mover}: where it is");
-            for action in ["hooks-send", "hooks-copy", "hooks-retry"] {
-                assert!(cx.debug_bounds(action).is_some() || action == "hooks-send", "{mover}: {action} at its foot");
+            // Its send is the agent's, said below; with none in the space, copy and retry.
+            for action in ["hooks-copy", "hooks-retry"] {
+                assert!(cx.debug_bounds(action).is_some(), "{mover}: {action} at its foot");
             }
             // Fixed, then ⌘↵, retry: moved to done again, on from the hook that failed.
             crate::test_support::write(vault.0.join("fixed"), "");
