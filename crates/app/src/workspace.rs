@@ -239,6 +239,16 @@ impl Workspace {
             cx.subscribe(&model, |workspace, _, moved: &BoardMoved, cx| workspace.board_moved(moved, cx)),
             // Another app in front, you are not looking; back, you are.
             cx.observe_window_activation(window, |workspace, window, cx| workspace.look(window, cx)),
+            // Its runs of hooks failed or cut short, kept to come back with their tasks.
+            cx.on_app_quit(|workspace, cx| {
+                let kept = workspace.kept_runs(cx);
+                cx.background_executor().spawn(async move {
+                    for (dir, kept) in kept {
+                        // Quitting, nowhere is left to say a failure.
+                        let _ = oyez_core::hook_run::keep(&dir, &kept);
+                    }
+                })
+            }),
         ];
         let workspace = Workspace {
             ever_shown: false,
@@ -287,6 +297,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
+        workspace.take_kept_runs(window, cx);
         // What you opened before, read off the UI thread; what you open meanwhile stays first.
         let root = workspace.model.read(cx).root().to_path_buf();
         let reading = cx.background_executor().spawn(async move { goto::load_recent(&root) });
@@ -817,7 +828,7 @@ impl Workspace {
             checks.landed();
             self.model.update(cx, |model, cx| model.set_checks(&entered.task, checks, cx));
         }
-        self.start_move(&entered.task, &entered.from, &entered.status, entered.here, window, cx);
+        self.start_move(&entered.task, &entered.from, &entered.status, entered.here, 0, window, cx);
     }
 
     /// ⌘↵: the hook that failed for the task on screen is retried.
@@ -832,15 +843,24 @@ impl Workspace {
     /// failed (those before it ran: a push does not run twice), unasked for it, as you asked
     /// already.
     pub fn retry_move(&mut self, task: &TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Stopped { moving, back, .. }) = self.clear_stopped(task, window, cx) else { return };
+        let Some(Stopped { moving, back, hook, .. }) = self.clear_stopped(task, window, cx) else { return };
         let (column, at) = (moving.to.clone(), moving.at);
         // It goes on in the same pane, under its failure; one closed since, in a new one.
-        let title = moving.hook().map(|hook| hook.title().to_string()).unwrap_or_default();
         let run = match self.runs.get(task) {
             Some((run, _)) => run.clone(),
             None => self.new_run(task, &column, window, cx),
         };
-        run.update(cx, |run, cx| run.write(&oyez_core::hook_run::retry(&title), cx));
+        run.update(cx, |run, cx| run.write(&oyez_core::hook_run::retry(&hook), cx));
+        // Kept when oyez quit: its hooks prepared again, on from the one that failed.
+        if moving.prepared.is_none() {
+            if back.is_some() {
+                self.model.update(cx, |model, cx| model.move_task_quietly(task, &column, cx));
+            }
+            self.change_checks(task, &column, |checks| checks.retrying(at), cx);
+            self.start_move(task, &moving.from, &column, true, at, window, cx);
+            cx.notify();
+            return;
+        }
         if back.is_some() {
             self.model.update(cx, |model, cx| model.move_task_quietly(task, &column, cx));
         }
@@ -929,14 +949,13 @@ impl Workspace {
 
     /// A hook failed: its run's pane is the failure's, what it left said there, its actions at its
     /// foot (send to the agent, copy, retry); where it is, told to its agents' next turns.
-    fn run_failed(&mut self, task: &TaskId, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_failed(&mut self, task: &TaskId, ran: &hooks::Ran, window: &mut Window, cx: &mut Context<Self>) {
         let Some(stopped) = self.stopped.get(task) else { return };
         let column = stopped.moving.to.clone();
-        let hook = stopped.moving.hook().cloned();
-        let (title, cmd) = hook.map(|hook| (hook.title().to_string(), hook.cmd)).unwrap_or_default();
-        let ended = oyez_core::moving::ended_words(&stopped.ran);
-        let output = stopped.ran.tail.clone();
-        let failed = oyez_core::moving::failed_words(&title, &stopped.ran);
+        let cmd = stopped.moving.hook().map(|hook| hook.cmd.clone()).unwrap_or_default();
+        let ended = oyez_core::moving::ended_words(ran);
+        let output = ran.tail.clone();
+        let failed = stopped.failed.clone();
         let back = stopped.back.as_ref().map(|back| format!(", so it went back to {back}")).unwrap_or_default();
         let message = format!(
             "The hook `{cmd}` failed ({ended}) when this task moved to {column}{back}. Its output ends:\n\n{output}"
@@ -962,6 +981,128 @@ impl Workspace {
             let place = format!("pane {} of your space, read_pane reads it", tab.0);
             self.tell_news(cx, |news| news.output(task, &column, &place));
         }
+    }
+
+    /// Each run of hooks to keep as oyez quits, where to keep it: one that failed, to retry; one
+    /// still running, cut short by quitting, to retry from the hook it was at. None where nothing
+    /// sets where they are kept (tests).
+    fn kept_runs(&self, cx: &App) -> Vec<(PathBuf, oyez_core::hook_run::Kept)> {
+        use oyez_core::hook_run::{self, Kept};
+        let Some(support) = cx.try_global::<crate::space_view::Histories>().map(|kept| kept.0.clone()) else {
+            return Vec::new();
+        };
+        let root = self.model.read(cx).root();
+        let kept = self.runs.iter().filter_map(|(task, (run, _))| {
+            let run = run.read(cx);
+            let kept = match (run.failure(), self.stopped.get(task), self.moves.get(task)) {
+                (Some((foot, copy, message)), Some(stopped), _) => Kept {
+                    board: stopped.moving.board.clone(),
+                    title: stopped.moving.title.clone(),
+                    from: stopped.moving.from.clone(),
+                    to: stopped.moving.to.clone(),
+                    at: stopped.moving.at,
+                    back: stopped.back.clone(),
+                    hook: stopped.hook.clone(),
+                    failed: stopped.failed.clone(),
+                    foot: foot.to_string(),
+                    copy: copy.to_string(),
+                    message: message.to_string(),
+                    output: hook_run::bounded(&run.history(cx)),
+                },
+                (None, _, Some(moving)) if run.is_running() => {
+                    let (hook, cmd) =
+                        moving.hook().map(|hook| (hook.title().to_string(), hook.cmd.clone())).unwrap_or_default();
+                    let failed = hook_run::quit_words(&hook);
+                    let tail = run.tail_text(hooks::TAIL_LINES, cx);
+                    let mut output = run.history(cx);
+                    output.extend_from_slice(b"\r\n");
+                    output.extend_from_slice(hook_run::quit(&hook).as_bytes());
+                    Kept {
+                        board: moving.board.clone(),
+                        title: moving.title.clone(),
+                        from: moving.from.clone(),
+                        to: moving.to.clone(),
+                        at: moving.at,
+                        back: None,
+                        message: format!(
+                            "The hook `{cmd}` was stopped when oyez quit, as this task moved to {}. Its output ends:\n\n{tail}",
+                            moving.to
+                        ),
+                        copy: format!("{failed}\n$ {cmd}\n\n{tail}"),
+                        foot: hook_run::quit_foot(&moving.to),
+                        hook,
+                        failed,
+                        output: hook_run::bounded(&output),
+                    }
+                }
+                _ => return None,
+            };
+            Some((oyez_core::histories::dir(&support, root, task), kept))
+        });
+        kept.collect()
+    }
+
+    /// The runs of hooks kept when oyez last quit, read off the UI thread: each back as it was,
+    /// in its pane, its retry with it.
+    fn take_kept_runs(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(support) = cx.try_global::<crate::space_view::Histories>().map(|kept| kept.0.clone()) else { return };
+        let root = self.model.read(cx).root().to_path_buf();
+        let taking = cx.background_executor().spawn(async move { oyez_core::hook_run::take_all(&support, &root) });
+        cx.spawn_in(window, async move |this, cx| {
+            let kept = taking.await;
+            let _ = this.update_in(cx, |workspace, window, cx| {
+                for (task, kept) in kept {
+                    workspace.restore_run(task, kept, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A run of hooks kept when oyez quit, back in its pane, failed, to retry from its hook: its
+    /// task still there, and not moved on meanwhile.
+    fn restore_run(
+        &mut self,
+        task: TaskId,
+        kept: oyez_core::hook_run::Kept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.runs.contains_key(&task)
+            || self.moves.contains_key(&task)
+            || self.model.read(cx).vault().find(&task).is_err()
+        {
+            return;
+        }
+        let run = cx.new(|cx| HooksPane::new(&kept.to, kept.output, window, cx));
+        run.update(cx, |run, cx| run.failed(kept.foot, kept.copy, kept.message, cx));
+        let retried = task.clone();
+        let subscription = cx.subscribe_in(&run, window, move |workspace, _, event: &HooksEvent, window, cx| {
+            if let HooksEvent::Retry = event {
+                workspace.retry_move(&retried, window, cx);
+            }
+        });
+        self.runs.insert(task.clone(), (run, subscription));
+        self.move_ids += 1;
+        let moving = Moving {
+            id: self.move_ids,
+            board: kept.board,
+            task: task.clone(),
+            title: kept.title,
+            yours: false,
+            from: kept.from,
+            to: kept.to,
+            from_board: false,
+            prepared: None,
+            trust: Default::default(),
+            at: kept.at,
+            confirmed: Default::default(),
+            confirm: crate::prefs::boards(cx).confirm_hooks,
+            waiting: false,
+        };
+        self.stopped.insert(task.clone(), Stopped { moving, back: kept.back, hook: kept.hook, failed: kept.failed });
+        self.show_run(&task, false, window, cx);
+        cx.notify();
     }
 
     /// A task's run of hooks, for tests.
@@ -1011,14 +1152,16 @@ impl Workspace {
     }
 
     /// Starts the hooks of a move written already: prepared off the UI thread (git, the disk:
-    /// where the task works made first), then run one by one. One for a task already moving waits
-    /// its turn.
+    /// where the task works made first), then run one by one from hook `at` (a retry goes on from
+    /// the one that failed). One for a task already moving waits its turn.
+    #[allow(clippy::too_many_arguments)]
     fn start_move(
         &mut self,
         task: &TaskId,
         from: &str,
         to: &str,
         yours: bool,
+        at: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1042,7 +1185,7 @@ impl Workspace {
             from_board: config.on_status.iter().any(|(column, _)| column == to),
             prepared: None,
             trust: Default::default(),
-            at: 0,
+            at,
             confirmed: Default::default(),
             confirm: crate::prefs::boards(cx).confirm_hooks,
             waiting: false,
@@ -1088,7 +1231,8 @@ impl Workspace {
                 // none, or a failure no longer there would stay coral.
                 let earlier_here =
                     workspace.model.read(cx).checks(&task).is_some_and(|checks| checks.column == moving.to);
-                if !prepared.hooks.is_empty() || earlier_here {
+                // A retry's checks say already what ran before the one it goes on from.
+                if (!prepared.hooks.is_empty() || earlier_here) && at == 0 {
                     let titles: Vec<String> = prepared.hooks.iter().map(|hook| hook.title().to_string()).collect();
                     let checks = oyez_core::checks::Checks::started(&moving.to, std::time::SystemTime::now(), &titles);
                     workspace.model.update(cx, |model, cx| model.set_checks(&task, checks, cx));
@@ -1096,9 +1240,12 @@ impl Workspace {
                 let Some(moving) = workspace.moves.get_mut(&task) else { return };
                 let (column, runs) = (moving.to.clone(), !prepared.hooks.is_empty());
                 moving.prepared = Some(std::sync::Arc::new(prepared));
-                // Its run, in a pane of its own: the whole of it in view, as it goes.
+                // Its run, in a pane of its own: the whole of it in view, as it goes; a retry's, on
+                // in the pane it failed in.
                 if runs {
-                    workspace.new_run(&task, &column, window, cx);
+                    if at == 0 || !workspace.runs.contains_key(&task) {
+                        workspace.new_run(&task, &column, window, cx);
+                    }
                     workspace.run_running(&task, false, cx);
                 }
                 workspace.step_move(&task, window, cx);
@@ -1348,8 +1495,9 @@ impl Workspace {
             },
             cx,
         );
-        self.stopped.insert(task.clone(), Stopped { moving, ran, back });
-        self.run_failed(task, window, cx);
+        let failed = oyez_core::moving::failed_words(&title, &ran);
+        self.stopped.insert(task.clone(), Stopped { moving, back, hook: title, failed });
+        self.run_failed(task, &ran, window, cx);
         self.next_move(task, window, cx);
         // Behind another vault, it is said in that vault's window: drawn again now.
         cx.refresh_windows();
@@ -1395,7 +1543,7 @@ impl Workspace {
     fn next_move(&mut self, task: &TaskId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(next) = self.moves_next.remove(task) {
             self.clear_stopped(task, window, cx);
-            self.start_move(task, &next.from, &next.to, next.yours, window, cx);
+            self.start_move(task, &next.from, &next.to, next.yours, 0, window, cx);
         }
     }
 
@@ -5077,6 +5225,64 @@ mod tests {
             assert!(until(cx, &|cx| column(&workspace, cx) == "doing"
                 && !workspace.read_with(cx, |w, _| w.is_moving(&task("fix-auth")))));
         }
+    }
+
+    #[gpui::test]
+    fn a_failed_run_comes_back_after_a_relaunch_its_retry_with_it(cx: &mut TestAppContext) {
+        let support = TempDir::new();
+        cx.update(|cx| cx.set_global(crate::space_view::Histories(support.0.clone())));
+        let (vault, workspace, cx) = failing_move(cx);
+        you_move(&workspace, cx, "done");
+        assert!(until(cx, &|cx| workspace.read_with(cx, |w, _| w.stopped(&task("fix-auth")).is_some())));
+        // Quitting keeps it.
+        let kept = workspace.read_with(cx, |w, cx| w.kept_runs(cx));
+        assert_eq!(kept.len(), 1, "the failed run, kept");
+        for (dir, kept) in kept {
+            oyez_core::hook_run::keep(&dir, &kept).unwrap();
+        }
+        cx.update(|window, _| window.remove_window());
+        drop(workspace);
+        // Launched again: back, as it was.
+        let (workspace, cx) = super::tests::workspace(cx, &vault, Some(Location::Space(task("fix-auth"))));
+        assert!(until(cx, &|cx| run_foot(&workspace, cx) == Some(("back in doing".into(), None))));
+        assert!(until(cx, &|cx| workspace.read_with(cx, |w, _| w.space(&task("fix-auth")).is_some())));
+        let space = workspace.read_with(cx, |w, _| w.space(&task("fix-auth")).cloned().unwrap());
+        let output = space.read_with(cx, |space, cx| space.hooks_output(cx)).unwrap_or_default();
+        assert!(output.contains("broke") && output.contains("\u{258d} not run:"), "what it showed: {output}");
+        let failed = workspace.read_with(cx, |w, _| w.stopped(&task("fix-auth")).map(|s| (s.failed(), s.back.clone())));
+        assert_eq!(failed, Some(("echo broke; test -f $OYEZ_VAULT/fixed failed".into(), Some("doing".into()))));
+        // Retried: on from the hook that failed, in the same pane.
+        crate::test_support::write(vault.0.join("fixed"), "");
+        workspace.update_in(cx, |w, window, cx| w.retry_move(&task("fix-auth"), window, cx));
+        assert!(until(cx, &|_| vault.0.join("third-ran").exists()), "the rest ran");
+        assert!(until(cx, &|_| read(&vault, "boards/b/fix-auth.md").contains("status: done")), "moved again");
+        assert_eq!(read(&vault, "first-ran"), "x\n", "the first not again");
+        let passed = |cx: &mut VisualTestContext| {
+            run_foot(&workspace, cx).is_some_and(|(foot, _)| foot.starts_with("in done \u{b7} all 3 passed"))
+        };
+        assert!(until(cx, &passed), "{:?}", run_foot(&workspace, cx));
+        let output = space.read_with(cx, |space, cx| space.hooks_output(cx)).unwrap_or_default();
+        assert!(output.contains("broke") && output.contains("\u{258d} retry from echo broke"), "{output}");
+        assert!(workspace.read_with(cx, |w, cx| w.kept_runs(cx)).is_empty(), "nothing to keep once it passed");
+    }
+
+    #[gpui::test]
+    fn a_run_oyez_quits_in_the_middle_of_is_kept_cut_short_to_retry_from_its_hook(cx: &mut TestAppContext) {
+        let support = TempDir::new();
+        cx.update(|cx| cx.set_global(crate::space_view::Histories(support.0.clone())));
+        let (vault, workspace, cx) = three_hooks(cx, true);
+        you_move(&workspace, cx, "done");
+        assert!(until(cx, &|cx| run_foot(&workspace, cx).is_some_and(|(_, hook)| hook.as_deref() == Some("second"))));
+        let kept = workspace.read_with(cx, |w, cx| w.kept_runs(cx));
+        let [(_, kept)] = kept.as_slice() else { panic!("one run kept: {kept:?}") };
+        assert_eq!((kept.at, kept.back.as_deref(), kept.failed.as_str()), (1, None, "second stopped when oyez quit"));
+        assert_eq!(kept.foot, "in done \u{b7} stopped when oyez quit");
+        let shown = oyez_core::hooks::plain(&String::from_utf8_lossy(&kept.output));
+        assert!(
+            shown.contains("one") && shown.trim_end().ends_with("\u{258d} \u{d7} second stopped when oyez quit"),
+            "{shown}"
+        );
+        crate::test_support::write(vault.0.join("go"), "");
     }
 
     #[gpui::test]

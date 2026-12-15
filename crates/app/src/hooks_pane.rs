@@ -146,6 +146,19 @@ impl HooksPane {
         matches!(self.state, State::Running { .. })
     }
 
+    /// All it shows, as bytes to show again (`screen::history`).
+    pub fn history(&self, cx: &App) -> Vec<u8> {
+        self.terminal.read(cx).history()
+    }
+
+    /// A failure's foot, what `copy` gives and what its agent is sent.
+    pub fn failure(&self) -> Option<(&str, &str, &str)> {
+        match &self.state {
+            State::Failed { foot, copy, message, .. } => Some((foot, copy, message)),
+            State::Running { .. } | State::Ended { .. } => None,
+        }
+    }
+
     /// What it shows, its last `lines` as text (`read_pane` reads it).
     pub fn tail_text(&self, lines: usize, cx: &App) -> String {
         self.terminal.read(cx).tail_text(lines)
