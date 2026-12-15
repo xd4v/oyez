@@ -84,7 +84,7 @@ pub fn username(typed: &str) -> Result<Option<String>, String> {
     let ends = |c: char| name.starts_with(c) || name.ends_with(c);
     match allowed && !ends('-') && !ends('.') && name.len() <= 255 {
         true => Ok(Some(name.to_string())),
-        false => Err(format!("`{name}` is not a username: letters, digits, - _ and ., like xd4v")),
+        false => Err(say!("`{name}` is not a username: letters, digits, - _ and ., like xd4v")),
     }
 }
 

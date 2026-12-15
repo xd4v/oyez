@@ -32,18 +32,19 @@ impl Repos {
         let mut repos = Repos::default();
         for entry in yaml::parse_config(&lines)? {
             let Some(repo) = crate::task_folder::normalize(&entry.key) else {
-                repos.bad.push((entry.line, format!("`{}` is not a repo, like github.com/org/name", entry.key)));
+                let why = say!("`{}` is not a repo's address: write it like github.com/acme/api", entry.key);
+                repos.bad.push((entry.line, why));
                 continue;
             };
             let setup = match entry.value {
                 Node::Map(keys) => match keys.into_iter().find(|key| key.key == "setup") {
                     Some(setup) => hooks_of(setup.value, &mut repos.bad)
-                        .ok_or_else(|| error(setup.line, "a repo's setup is a list of commands"))?,
+                        .ok_or_else(|| error(setup.line, &say!("a repo's setup is a list of commands")))?,
                     None => Vec::new(),
                 },
                 Node::Text(text) if text.is_empty() => Vec::new(),
                 _ => {
-                    let why = format!("`{}`: its commands go under `setup:`, one per line", entry.key);
+                    let why = say!("`{}`: its commands go under `setup:`, one per line", entry.key);
                     repos.bad.push((entry.line, why));
                     Vec::new()
                 }
@@ -62,7 +63,7 @@ impl Repos {
 
 /// The vault at `root`'s `repos.yml` as read; none there reads as empty. Disk: off the UI thread.
 pub fn load(root: &std::path::Path) -> Result<Repos, String> {
-    Repos::from_raw(&raw_at(root)?).map_err(|e| format!("{FILE} cannot be read: {e}"))
+    Repos::from_raw(&raw_at(root)?).map_err(|e| say!("{FILE} cannot be read: {e}"))
 }
 
 /// Lists `repo` in the vault at `root`'s `repos.yml` (`with_repo`), made when it is not there.
@@ -84,7 +85,8 @@ fn rewrite(root: &std::path::Path, edit: impl FnOnce(&str) -> Result<String, Edi
     if edited == raw {
         return Ok(());
     }
-    crate::fs::write_atomic(&root.join(FILE), edited.as_bytes()).map_err(|e| format!("cannot write {FILE}: {e}"))
+    crate::fs::write_atomic(&root.join(FILE), edited.as_bytes())
+        .map_err(|e| say!("{FILE} could not be written: {}.", crate::words::disk(&e)))
 }
 
 /// The file's text; empty when it is not there.
@@ -92,7 +94,7 @@ fn raw_at(root: &std::path::Path) -> Result<String, String> {
     match std::fs::read_to_string(root.join(FILE)) {
         Ok(raw) => Ok(raw),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("cannot read {FILE}: {e}")),
+        Err(e) => Err(say!("{FILE} could not be read: {}.", crate::words::unread(&e))),
     }
 }
 
@@ -102,7 +104,9 @@ pub fn file_to_edit(root: &std::path::Path) -> Result<std::path::PathBuf, String
     let path = root.join(FILE);
     match crate::fs::write_new(&path, HOW.as_bytes()) {
         // There already, or written meanwhile: that one is edited.
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(format!("cannot make {FILE}: {e}")),
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            Err(say!("{FILE} could not be made: {}.", crate::words::disk(&e)))
+        }
         _ => Ok(path),
     }
 }
@@ -215,20 +219,33 @@ fn read(raw: &str) -> Result<Repos, EditError> {
 }
 
 fn invalid(e: &ParseError) -> EditError {
-    EditError::Invalid(format!("{FILE} cannot be read: {e}"))
+    EditError::Invalid(say!("{FILE} cannot be read: {e}"))
 }
 
 fn named(repo: &str) -> Result<String, EditError> {
-    crate::task_folder::normalize(repo).ok_or_else(|| EditError::Invalid(format!("`{repo}` is not a repo")))
+    crate::task_folder::normalize(repo).ok_or_else(|| EditError::Invalid(say!("`{repo}` is not a repo")))
 }
 
 /// `text`, once its repos read back as `expected`: an edit never changes more than it says.
 fn verified(text: String, expected: &[(String, Vec<Hook>)]) -> Result<String, EditError> {
     match Repos::from_raw(&text) {
         Ok(repos) if repos.repos == expected => Ok(text),
-        Ok(_) => Err(EditError::Unverified(format!("{FILE} would not read back as the edit says"))),
-        Err(e) => Err(EditError::Unverified(format!("{FILE} would not read back: {e}"))),
+        Ok(_) => Err(EditError::Unverified(say!("{FILE} would not read back as the edit says"))),
+        Err(e) => Err(EditError::Unverified(say!("{FILE} would not read back: {e}"))),
     }
+}
+
+/// What `repos.yml` at `root` gets wrong: each entry left out, with its line, or why it cannot be
+/// read at all, as `oyez check` and the status bar say it. None when it reads, or is not there.
+/// Disk: off the UI thread.
+pub fn problem(root: &std::path::Path) -> Option<crate::vault::Problem> {
+    let path = std::path::PathBuf::from(FILE);
+    let message = match load(root) {
+        Ok(repos) if repos.bad.is_empty() => return None,
+        Ok(repos) => repos.bad.iter().map(|(line, why)| say!("line {line}: {why}")).collect::<Vec<_>>().join("; "),
+        Err(why) => why,
+    };
+    Some(crate::vault::Problem { path, message })
 }
 
 #[cfg(test)]

@@ -157,22 +157,53 @@ pub fn not_pushed(printed: &str) -> Trouble {
     Trouble::new(said).printed(printed)
 }
 
+/// What git's words say of a remote, for what you can do about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitSaid {
+    /// It did not let this Mac in: a key, a token, access.
+    Refused,
+    /// There is no repository at that address.
+    Missing,
+    /// It could not be reached: the network, or nobody answering.
+    Offline,
+    Other,
+}
+
+/// What `printed` (git's words) say of a remote.
+pub fn said_by_git(printed: &str) -> GitSaid {
+    let lower = printed.to_ascii_lowercase();
+    let says = |words: &[&str]| words.iter().any(|words| lower.contains(words));
+    match () {
+        _ if says(&[
+            "permission denied",
+            "authentication failed",
+            "could not read username",
+            "error: 403",
+            "access denied",
+        ]) =>
+        {
+            GitSaid::Refused
+        }
+        _ if says(&["repository not found", "does not appear to be a git repository", "' not found"]) => {
+            GitSaid::Missing
+        }
+        _ if is_offline(printed) => GitSaid::Offline,
+        _ => GitSaid::Other,
+    }
+}
+
 /// What git's words say you can do something about: the remote not letting this Mac in, or not
 /// there at all.
 fn refused(printed: &str) -> Option<String> {
-    let printed = printed.to_ascii_lowercase();
-    let says = |words: &[&str]| words.iter().any(|words| printed.contains(words));
-    if says(&["permission denied", "authentication failed", "could not read username", "error: 403", "access denied"]) {
-        return Some(say!(
+    match said_by_git(printed) {
+        GitSaid::Refused => Some(say!(
             "The vault is not synced: its remote did not let this Mac in. Check that git reaches it (git pull in the vault)."
-        ));
-    }
-    if says(&["repository not found", "does not appear to be a git repository", "' not found"]) {
-        return Some(say!(
+        )),
+        GitSaid::Missing => Some(say!(
             "The vault is not synced: its remote is not there. Check its address (git remote -v in the vault)."
-        ));
+        )),
+        GitSaid::Offline | GitSaid::Other => None,
     }
-    None
 }
 
 /// What git and ssh say when the remote cannot be reached: no network, no such host, nobody
@@ -460,6 +491,14 @@ fn assigned_by(vault: &Path, before: &str, you: &Finder) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_s_words_are_read_for_what_you_can_do() {
+        assert_eq!(said_by_git("git@github.com: Permission denied (publickey)."), GitSaid::Refused);
+        assert_eq!(said_by_git("remote: Repository not found.\nfatal: repository 'x' not found"), GitSaid::Missing);
+        assert_eq!(said_by_git("ssh: Could not resolve hostname github.com"), GitSaid::Offline);
+        assert_eq!(said_by_git("fatal: something new"), GitSaid::Other);
+    }
 
     #[test]
     fn a_sync_that_failed_says_what_to_do_when_git_s_words_tell_it() {

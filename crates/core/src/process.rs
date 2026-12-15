@@ -82,7 +82,7 @@ fn run_within(
 pub fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
     let ran =
         output(Command::new("/usr/bin/curl").args(["--fail", "--silent", "--show-error", "--location"]).args(args))
-            .map_err(|e| format!("cannot run curl: {e}"))?;
+            .map_err(|e| say!("cannot run curl: {e}"))?;
     match ran.status.success() {
         true => Ok(ran.stdout),
         false => Err(curl_said(&String::from_utf8_lossy(&ran.stderr))),

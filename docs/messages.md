@@ -611,3 +611,316 @@ say `(see oyez help)`.
   status bar, coral, after Show in Finder.
   > Finder could not show the team-vault folder: it is not where it was.
 - `Finder could not show the {name} folder ({e}).`
+
+## Files and the vault
+
+The vault's files are yours: what oyez cannot use as written is said with the file, and `open`
+goes where it is fixed. oyez's own files (in `.oyez/` and oyez's folder) are its to look after:
+one garbled is started fresh (settings set aside beside it first), and what is only a convenience
+(where the window was, recent tasks, files viewed, a task's checks and kept diff, a draft layout
+for a column) is kept quietly or not at all.
+
+### The status bar
+
+- `{}: {}`
+  status bar, coral, with `open`: the first of the vault's files oyez cannot use as written.
+  > boards/core/board.yml: line 3: `hooks` holds keys like `on_status`; the board uses the default columns
+- `{note} · {}`
+  as above, with how many more.
+  > boards/core/board.yml: line 3: `hooks` holds keys like `on_status` · 2 more files
+- `its folder could not be read ({why}): its tasks are as last read`
+  after a board's folder, above.
+  > boards/core: its folder could not be read (Too many open files): its tasks are as last read
+- `it could not be read ({why}): its card is as last read`
+  after a task's file, above.
+- `it could not be read ({why}): the boards are as last read`
+  after `boards`, above.
+- `line {line}: {why}`
+  after `board.yml` or `repos.yml`, above, and in `oyez check`.
+- `` a layout for `{column}` is never used: `{column}` is not a column of this board ``
+- `` hooks for `{status}` never run: `{status}` is not a column of this board ``
+- `` line {line}: `{key}` is not a hook oyez runs (it knows `on_status`) ``
+- `{e}; the board uses the default columns`
+  > line 2: `columns` is a list, like `[todo, done]`; the board uses the default columns
+- `` a task's file name is its id: lowercase letters, digits and single hyphens, like `fix-auth.md` ``
+- `{id} was not moved: {why}.`
+  status bar, coral: a move written back to the task's file, refused; the card goes back.
+  > fix-auth was not moved: oyez is not allowed to write there.
+- `{id} was not renamed: {why}.`
+  as above, for a title typed in the title bar.
+- `The vault could not be read again ({why}): its boards are as last read.`
+  status bar, coral.
+- `Changes made to this vault outside oyez show only once oyez opens again: it could not follow them ({e}).`
+  status bar, coral: macOS would not follow the vault's folder.
+- `The {name} vault could not be read: {}. It shows nothing until it can be.`
+  status bar, coral, at launch.
+- `oyez's settings could not be read, so they are back to their defaults: the old ones are kept beside them, in {}.`
+  status bar, coral, at launch.
+  > oyez's settings could not be read, so they are back to their defaults: the old ones are kept beside them, in settings.unreadable.json.
+- `oyez's settings could not be read ({e}), so it runs on its defaults.`
+  as above, for settings a newer oyez wrote: never written over.
+- `Settings could not be saved: {why}.`
+  Settings, coral.
+- `Atelier's settings were not brought over to oyez: {e}.`
+  status bar, coral, at launch.
+- `The {name} vault's spaces were not brought over from Atelier: {e}.`
+  status bar, coral, at launch.
+- `Panes start without oyez's shell integration: USER, HOME or SHELL is not set.`
+  status bar, coral, at launch.
+- `Panes start without oyez's shell integration: its scripts could not be written ({why}).`
+  status bar, coral, at launch.
+- `Agents cannot report to oyez this time ({e}): quit oyez and open it again.`
+  status bar, coral, at launch.
+
+### Notes after something you did
+
+At the status bar's right, a grey fact then, in coral, why it did not all happen.
+
+- `{task} moved to {to}`
+- `{task} not moved`
+- `{task} not moved to {}`
+- `{task} in {}`
+- `{task} moved to {} anyway`
+- `{task} · {}'s hooks ran`
+- `{agent} started {task}`
+- `board {from} not renamed`
+- `{from} kept its name`
+- `{name} stays`
+- `{column}'s layout kept`
+- `tasks landing in {column}: {words}`
+- `board.yml not opened`
+- `repos.yml not opened`
+- `image not pasted`
+- `it could not be saved ({}).`
+  after `image not pasted`.
+- `not opened`
+- `{task} is gone`
+- `couldn’t move {file} to the Trash · `
+  as `oyez-task-delete-failed` draws it, the reason after it in coral, with `retry`.
+- `permission denied`
+- `its path is not UTF-8`
+- `there is no Trash here`
+- `its folder stayed at {}: {why}`
+  after `drag-cards deleted`.
+  > its folder stayed at ~/oyez/work/core/drag-cards: permission denied
+- `{name} stayed in .oyez: {why}`
+- `its branch stayed: {why}`
+- `git would not delete it in the {name} clone`
+
+What a board's edit refused says after it:
+
+- `a column's name is one line, not empty`
+- `` this board already has a column `{to}` ``
+- `` the {what} of `{from}` is written in a way oyez does not edit ``
+- `` `{name}` is where a task is done: it stays ``
+- `board.yml cannot be read: {e}`
+- `` this board has no column `{column}` ``
+- `board.yml would not read back as the edit says`
+- `board.yml would not read back: {e}`
+- `oyez would have changed more of the file than it meant to, so it changed nothing ({why})`
+- `` `{id}` could not be renamed with its column, nothing was: {e} ``
+- `` `{name}` has {tasks}: move them first ``
+  > `review` has 3 tasks: move them first
+
+### A task's file and other files
+
+- `This task is gone from the vault.`
+  status bar, coral, in a task's space.
+- `{} could not be read ({why}): it shows as last read.`
+  status bar, coral, in a task's space.
+  > fix-auth.md could not be read (oyez is not allowed to read it): it shows as last read.
+- `{} was not saved: {why}. Your text stays here: save again once that is fixed.`
+  status bar, coral, in a task's space.
+  > fix-auth.md was not saved: the disk is full. Your text stays here: save again once that is fixed.
+- `Your side of {} could not be kept aside ({why}): copy it out before you go on.`
+  status bar, coral, as the file changed elsewhere while you edited it.
+- `This space opens fresh: its saved layout could not be read ({e}).`
+  status bar, coral, in a task's space: a layout a newer oyez saved, never written over.
+  > This space opens fresh: its saved layout could not be read (a newer oyez wrote it: update this one).
+- `This space's layout is not kept for next time: {e}.`
+  status bar, coral, in a task's space.
+- `macOS did not show its file picker ({e}).`
+  status bar, coral, after ⌘O.
+- `Your shell would not start in this pane ({why}). Close it and open another.`
+  pane, coral.
+- `{name} could not be read: {why}.`
+  pane (a file's tab), coral, with Show in Finder.
+  > notes.md could not be read: oyez is not allowed to read it.
+- `it is a folder`
+- `it is not a file`
+- `Not saved: {}.`
+  pane (a file's tab), coral.
+- `Changes made to this file elsewhere do not show here: {why}.`
+  pane (a file's tab), grey.
+- `its folder is not there`
+  after the line above.
+- `{name} is not a folder`
+- `macOS would not follow changes in {name}`
+
+### Sheets
+
+- `a task needs a title`
+  sheet (new task).
+- `` `{typed}` is not a repo's address: write it like github.com/acme/api. ``
+  sheet (new task).
+- `{file} could not be read ({why}), so this task starts from the default.`
+  sheet (new task), about `template.md`.
+- `paste the team vault's git remote`
+  sheet (add vault).
+- `name the vault: its name in the switcher`
+- `choose the vault's folder`
+- `{} is in oyez already: it is in the switcher.`
+  > team-vault is in oyez already: it is in the switcher.
+- `paste the git remote of your team's vault`
+  first run.
+- `say where the vault goes, like ~/oyez`
+- `this Mac gives no home folder for ~: write the full path`
+- `{text} is not a full path: write it like ~/oyez`
+- `{remote} could not be cloned: it did not let this Mac in. Check that git reaches it (git clone in a terminal).`
+  sheet (first run, add vault), with `copy output`.
+  > github.com/acme/vault could not be cloned: it did not let this Mac in. Check that git reaches it (git clone in a terminal).
+- `{remote} could not be cloned: there is no repository there. Check its address.`
+- `{remote} could not be cloned: it is out of reach. Check this Mac is online, then try again.`
+- `{remote} could not be cloned.`
+- `{remote} is not a vault: it has no boards folder. Check its address.`
+- `{remote}'s clone could not be read.`
+- `{why} Its clone at {at} could not be removed: {}.`
+- `A shortcut needs ⌘, ⌃ or ⌥: that key would be typed.`
+  Settings › Shortcuts.
+- `{shown} is {name}’s already.`
+  > ⌘K is Clear pane’s already.
+
+### `oyez`'s answers
+
+On stderr, after `oyez:`; an MCP tool says the same.
+
+- `` no vault at {}: create a board with `oyez board new <name>`, or set OYEZ_VAULT ``
+- `The vault at {} could not be read: {e}.`
+- `This Mac gives no home folder: name the vault, --vault <path>.`
+- `` no board `{}` in this vault ``
+- `` no board `{from}` in this vault ``
+- `` no board `{board}` in this vault ``
+- `` board `{name}` already exists ``
+- `` board `{}` already exists ``
+- `` `{name}` is not a valid board name: use lowercase letters, digits and single hyphens ``
+- `` `{id}` is already a task in {} ``
+- `` a file `{}.md` is already in {} ``
+- `` `{}` is on board `{board}` already ``
+- `` board `{to}` already has a task `{}`: nothing moved ``
+- `` `{reference}`: {e} ``
+  > `fix`: this id is in several boards (core, web): use board/id
+- `` `{status}` is not a column of board `{}`: {} ``
+  > `doing` is not a column of board `core`: todo, review, done
+- `a status is one column name, not a list`
+- `name the column to move it to`
+- `--set {key}: {}`
+- `{} could not be read: {e}`
+- `{}: {e}`
+- `` no `## {}` in {} ``
+  > no `## Implementation` in boards/core/fix-auth.md
+- `` `{task}` could not be read: {e} ``
+- `` `{task}` was opened before, and only a task just created starts its agent this way: open it with ⌘P and start one there ``
+- `` `{created}` is not a date: use YYYY-MM-DD ``
+- `` `{key}` is not a valid key: use letters, digits, `_` and `-` ``
+- `{what} is one non-empty line`
+- `{what} cannot be empty`
+- `` `{name}` is not a username: letters, digits, - _ and ., like xd4v ``
+
+### What is wrong with a `board.yml`, `repos.yml` or a task's front matter
+
+After `line N:` in the status bar and `oyez check`.
+
+- `a board needs at least one column`
+- `a column name is one non-empty line`
+- `` column `{column}` appears twice ``
+- `` `columns` is a list, like `[todo, done]` ``
+- `a status's hooks are a list of commands`
+- `` `on_status` maps a status to its commands ``
+- `` `hooks` holds keys like `on_status` ``
+- `` a column's layout is one name, like `review` ``
+- `` `layouts` maps a column to its layout ``
+- `` `{name}` is no layout: review, agent-task or none ``
+- `` `{}` is not part of a hook (it has `name` and `cmd`) ``
+- `a hook`
+- `` a hook named `{name}` ``
+- `` {said} has no `cmd` to run ``
+- `a repo's setup is a list of commands`
+- `` `{}` is not a repo's address: write it like github.com/acme/api ``
+- `` `{}`: its commands go under `setup:`, one per line ``
+- `` `{repo}` is not a repo ``
+- `{FILE} cannot be read: {e}`
+- `{FILE} could not be read: {}.`
+- `{FILE} could not be written: {}.`
+- `{FILE} could not be made: {}.`
+- `{FILE} would not read back as the edit says`
+- `{FILE} would not read back: {e}`
+- `an indent where nothing nests: nested keys line up under their parent`
+- `indent with spaces, not tabs`
+- `` a `- item` line must follow a `key:` line ``
+- `` expected `key: value` ``
+- `` a key is letters, digits and `_-./:@~+`, with no spaces ``
+- `` `{key}` appears twice ``
+- `` `{}` appears twice ``
+- `list items line up under each other`
+- `` `>` is not supported: write `|`, which keeps each line as written ``
+- `` a `|` (or `|-`, `|+`) ends its line; its text is the lines under it ``
+- `more text after a quoted value`
+- `a quoted value is never closed; values stay on one line`
+- `not supported in a task file: keep values to plain text, quotes and lists`
+- `` a value with `: ` needs quotes ``
+- `unknown escape in a quoted value`
+- `` a `[` list is never closed; lists stay on one line ``
+- `a list item is plain text or quoted`
+- `more text after a list`
+
+### What is wrong with one of oyez's own files
+
+After `it is garbled (...)`, rarely seen: a file of oyez's own garbled is started fresh.
+
+- `more text after the value`
+- `expected {what}`
+- `nested too deeply`
+- `expected a value`
+- `` expected `,` or `]` ``
+- `expected a key`
+- `` expected `,` or `}}` ``
+- `a number does not start with 0`
+- `expected digits`
+- `` expected digits after `.` ``
+- `expected digits in the exponent`
+- `a number`
+- `a string is never closed`
+- `a control character inside a string`
+- `an unknown escape`
+- `` `\u` takes four hex digits ``
+- `a lone surrogate`
+- `not a task's checks: {why}`
+- `not a task's marks: no schema version`
+- `not a list of windows: no schema version`
+- `not a saved space: {why}`
+- `no column`
+- `no time`
+- `no panes`
+- `no focus`
+- `a pane without an id`
+- `a pane that shows none of its tabs`
+- `a tab that is not an id`
+- `a pane that shows a tab it does not hold`
+- `a node that is neither a pane nor a split`
+- `a split without an axis`
+- `a split without a ratio`
+- `a split without its first side`
+- `a split without its second side`
+- `a tab or a split appears twice`
+- `no file name to write`
+- `oyez is not allowed to read it`
+- `it is not there`
+- `macOS did not say who you are, so there is no shell to start`
+- `no program to follow`
+
+## Updates
+
+oyez looks for its next release in the background and updates itself, as Homebrew or the app.
+
+- `cannot run curl: {e}`
+  behind `copy output`, as an update is looked for.

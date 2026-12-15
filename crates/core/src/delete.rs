@@ -102,13 +102,13 @@ impl Plan {
     ) -> (String, Option<String>) {
         let failed = match (stayed, unbranched) {
             (Some((path, why)), _) if self.facts.folder.as_deref() == Some(path) => {
-                Some(format!("its folder stayed at {}: {why}", crate::paths::tilde(path, home)))
+                Some(say!("its folder stayed at {}: {why}", crate::paths::tilde(path, home)))
             }
             (Some((path, why)), _) => {
                 let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                Some(format!("{name} stayed in .oyez: {why}"))
+                Some(say!("{name} stayed in .oyez: {why}"))
             }
-            (None, Some(why)) => Some(format!("its branch stayed: {why}")),
+            (None, Some(why)) => Some(say!("its branch stayed: {why}")),
             (None, None) => None,
         };
         (self.done(), failed)
@@ -189,7 +189,10 @@ pub fn board_plan(vault: &Path, work: &Path, board: &str, tasks: &[TaskId]) -> B
 /// held it. One not there counts as gone. Git: off the UI thread.
 pub fn drop_branches(branches: &[PathBuf], branch: &str) -> Result<(), String> {
     for git_dir in branches {
-        let repo = |why: String| format!("{}: {why}", git_dir.parent().unwrap_or(git_dir).display());
+        let clone = git_dir.parent().unwrap_or(git_dir);
+        let name =
+            clone.file_name().map_or_else(|| clone.display().to_string(), |name| name.to_string_lossy().into_owned());
+        let repo = |_| say!("git would not delete it in the {name} clone");
         crate::git::run(git_dir, &["worktree", "prune"]).map_err(repo)?;
         let named = format!("refs/heads/{branch}");
         if crate::git::run(git_dir, &["show-ref", "--verify", "--quiet", &named]).is_ok() {
@@ -245,8 +248,8 @@ pub fn agents_named(harnesses: &[Option<&str>]) -> Option<String> {
 /// Why a file could not go to the Trash, in a few words: `permission denied`.
 pub fn why(error: &io::Error) -> String {
     match error.kind() {
-        io::ErrorKind::PermissionDenied => "permission denied".into(),
-        _ => error.to_string(),
+        io::ErrorKind::PermissionDenied => say!("permission denied"),
+        _ => crate::words::disk(error),
     }
 }
 

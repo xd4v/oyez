@@ -48,11 +48,6 @@ pub fn raise_open_files() -> Result<Option<(u64, u64)>, String> {
     Ok(Some((limit.current, wanted)))
 }
 
-/// What the status bar says of `raise_open_files`: nothing once raised, why not otherwise.
-pub fn note(raised: &Result<Option<(u64, u64)>, String>) -> Option<String> {
-    raised.as_ref().err().map(|why| format!("{why}; many open panes may run out"))
-}
-
 /// Elsewhere, left as it is.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn raise_open_files() -> Result<Option<(u64, u64)>, String> {
@@ -62,16 +57,6 @@ pub fn raise_open_files() -> Result<Option<(u64, u64)>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn what_cannot_be_raised_is_said_and_what_was_raised_is_not() {
-        assert_eq!(note(&Ok(Some((256, WANTED)))), None);
-        assert_eq!(note(&Ok(None)), None);
-        assert_eq!(
-            note(&Err("cannot raise the open files limit: Operation not permitted".into())).as_deref(),
-            Some("cannot raise the open files limit: Operation not permitted; many open panes may run out")
-        );
-    }
 
     #[test]
     fn the_open_files_limit_is_raised_to_what_the_tests_need_within_the_hard_limit() {

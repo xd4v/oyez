@@ -7,51 +7,17 @@ use std::path::{Path, PathBuf};
 use xtask::messages::{CATALOG, PRINTED, SINKS, listed, unlisted, unmarked, unsayable, written};
 
 /// Files whose words are no message: each with why.
-const NOT_MESSAGES: [(&str, &str); 2] = [
+const NOT_MESSAGES: [(&str, &str); 3] = [
     ("crates/core/src/samples.rs", "the release's samples, read by whoever releases"),
+    (
+        "crates/core/src/limits.rs",
+        "the open files limit, said by `cargo xtask check` alone: the app says nothing of it",
+    ),
     ("crates/terminal/src/graphics.rs", "answers to a program's image protocol, read by the program"),
 ];
 
 /// Files whose messages are not rewritten yet (`error-messages`): each batch takes its own out.
-const NOT_YET: [&str; 37] = [
-    "crates/app/src/add_vault.rs",
-    "crates/app/src/first_run.rs",
-    "crates/app/src/new_task.rs",
-    "crates/app/src/prefs.rs",
-    "crates/app/src/reader.rs",
-    "crates/app/src/shell.rs",
-    "crates/app/src/space_view.rs",
-    "crates/app/src/task_file.rs",
-    "crates/app/src/terminal_view.rs",
-    "crates/app/src/trash.rs",
-    "crates/app/src/updates.rs",
-    "crates/app/src/vault_model.rs",
-    "crates/app/src/window.rs",
-    "crates/app/src/workspace.rs",
-    "crates/core/src/actions.rs",
-    "crates/core/src/board.rs",
-    "crates/core/src/checks.rs",
-    "crates/core/src/fs.rs",
-    "crates/core/src/install.rs",
-    "crates/core/src/json.rs",
-    "crates/core/src/limits.rs",
-    "crates/core/src/looked.rs",
-    "crates/core/src/ops.rs",
-    "crates/core/src/process.rs",
-    "crates/core/src/repos_file.rs",
-    "crates/core/src/settings.rs",
-    "crates/core/src/space.rs",
-    "crates/core/src/space_file.rs",
-    "crates/core/src/task/frontmatter.rs",
-    "crates/core/src/task/mod.rs",
-    "crates/core/src/updates.rs",
-    "crates/core/src/vault.rs",
-    "crates/core/src/watch.rs",
-    "crates/core/src/windows.rs",
-    "crates/core/src/yaml.rs",
-    "crates/core/src/you.rs",
-    "crates/terminal/src/pty.rs",
-];
+const NOT_YET: [&str; 3] = ["crates/app/src/updates.rs", "crates/core/src/install.rs", "crates/core/src/updates.rs"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

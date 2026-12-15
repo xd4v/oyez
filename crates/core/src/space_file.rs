@@ -121,18 +121,20 @@ impl SavedSpace {
     }
 
     pub fn from_json(json: &Json) -> Result<SavedSpace, StateFileError> {
-        let invalid = |why: &str| StateFileError::Invalid(format!("not a saved space: {why}"));
-        let schema = json.get("schema").and_then(Json::as_i64).ok_or_else(|| invalid("no schema version"))?;
+        let invalid = |why: &str| StateFileError::Invalid(say!("not a saved space: {why}"));
+        let schema = json.get("schema").and_then(Json::as_i64).ok_or_else(|| invalid(&say!("no schema version")))?;
         if schema > SCHEMA {
             return Err(StateFileError::Newer(schema));
         }
-        let root = node(json.get("root").ok_or_else(|| invalid("no panes"))?).map_err(|why| invalid(&why))?;
-        let focused = PaneId(json.get("focused").and_then(Json::as_i64).ok_or_else(|| invalid("no focus"))? as u64);
+        let root = node(json.get("root").ok_or_else(|| invalid(&say!("no panes")))?).map_err(|why| invalid(&why))?;
+        let focused =
+            PaneId(json.get("focused").and_then(Json::as_i64).ok_or_else(|| invalid(&say!("no focus")))? as u64);
         let mut names = BTreeMap::new();
         let mut panes = BTreeMap::new();
         for entry in json.get("panes").and_then(Json::as_array).unwrap_or_default() {
             let id =
-                PaneId(entry.get("id").and_then(Json::as_i64).ok_or_else(|| invalid("a pane without an id"))? as u64);
+                PaneId(entry.get("id").and_then(Json::as_i64).ok_or_else(|| invalid(&say!("a pane without an id")))?
+                    as u64);
             if let Some(name) = entry.get("name").and_then(Json::as_str) {
                 names.insert(id, name.to_string());
             }
@@ -198,20 +200,20 @@ fn node(json: &Json) -> Result<Node, String> {
     if let Some(tabs) = json.get("tabs").and_then(Json::as_array) {
         let tabs: Option<Vec<PaneId>> =
             tabs.iter().map(|tab| tab.as_i64().filter(|id| *id >= 0).map(|id| PaneId(id as u64))).collect();
-        let shown = id("shown").map(PaneId).ok_or("a pane that shows none of its tabs")?;
-        return Tabs::new(tabs.ok_or("a tab that is not an id")?, shown)
+        let shown = id("shown").map(PaneId).ok_or_else(|| say!("a pane that shows none of its tabs"))?;
+        return Tabs::new(tabs.ok_or_else(|| say!("a tab that is not an id"))?, shown)
             .map(Node::Pane)
-            .ok_or_else(|| "a pane that shows a tab it does not hold".into());
+            .ok_or_else(|| say!("a pane that shows a tab it does not hold"));
     }
-    let split = id("split").ok_or("a node that is neither a pane nor a split")?;
+    let split = id("split").ok_or_else(|| say!("a node that is neither a pane nor a split"))?;
     let axis = match json.get("axis").and_then(Json::as_str) {
         Some("row") => Axis::Row,
         Some("column") => Axis::Column,
-        _ => return Err("a split without an axis".into()),
+        _ => return Err(say!("a split without an axis")),
     };
-    let ratio = json.get("ratio").and_then(Json::as_f64).ok_or("a split without a ratio")? as f32;
-    let first = node(json.get("first").ok_or("a split without its first side")?)?;
-    let second = node(json.get("second").ok_or("a split without its second side")?)?;
+    let ratio = json.get("ratio").and_then(Json::as_f64).ok_or_else(|| say!("a split without a ratio"))? as f32;
+    let first = node(json.get("first").ok_or_else(|| say!("a split without its first side"))?)?;
+    let second = node(json.get("second").ok_or_else(|| say!("a split without its second side"))?)?;
     Ok(Node::Split(Split { id: SplitId(split), axis, ratio, first: Box::new(first), second: Box::new(second) }))
 }
 
@@ -246,7 +248,8 @@ pub fn save(vault: &Path, task: &TaskId, space: &SavedSpace) -> Result<(), State
 /// `fallback`; with nothing saved, one pane in `fallback`. Disk work (the file, a look at each
 /// folder), so off the UI thread.
 pub fn load_to_reopen(vault: &Path, task: &TaskId, fallback: &Path) -> Result<SavedSpace, StateFileError> {
-    let mut space = load(vault, task)?.unwrap_or_else(fresh);
+    // Garbled: fresh, and saved over as it changes. A newer oyez's: an error, never saved over.
+    let mut space = crate::state::fresh_if_garbled(load(vault, task))?.unwrap_or_else(fresh);
     for pane in space.layout.tabs() {
         let saved = space.panes.entry(pane).or_default();
         // The task file, the file reader and the diff show no folder.

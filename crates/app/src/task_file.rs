@@ -212,7 +212,7 @@ impl TaskFileView {
             changed_at: Instant::now(),
             armed: false,
             saving: false,
-            trouble: board.is_none().then(|| "this task is gone".into()),
+            trouble: board.is_none().then(|| oyez_core::say!("This task is gone from the vault.").into()),
             in_strip: false,
             preview: false,
             blocks: None,
@@ -415,7 +415,9 @@ impl TaskFileView {
         let disk = match read {
             Ok(disk) => disk,
             Err(e) => {
-                self.trouble = Some(format!("cannot read {}: {e}", self.title()).into());
+                let why = oyez_core::words::unread(&e);
+                self.trouble =
+                    Some(oyez_core::say!("{} could not be read ({why}): it shows as last read.", self.title()).into());
                 cx.notify();
                 return;
             }
@@ -497,7 +499,14 @@ impl TaskFileView {
                     // Nothing written: the watcher reports the change, it is merged into the text,
                     // and that edit saves again. No retry here, so nothing spins.
                     Ok(Saved::Changed) => {}
-                    Err(e) => view.trouble = Some(format!("could not save {}: {e}", view.title()).into()),
+                    Err(e) => {
+                        let why = oyez_core::words::disk(&e);
+                        let said = oyez_core::say!(
+                            "{} was not saved: {why}. Your text stays here: save again once that is fixed.",
+                            view.title()
+                        );
+                        view.trouble = Some(said.into())
+                    }
                 }
                 cx.notify();
             });
@@ -551,7 +560,12 @@ impl TaskFileView {
         cx.spawn(async move |this, cx| {
             if let Err(e) = written.await {
                 let _ = this.update(cx, |view, cx| {
-                    view.trouble = Some(format!("could not keep a draft of {}: {e}", view.title()).into());
+                    let why = oyez_core::words::disk(&e);
+                    let said = oyez_core::say!(
+                        "Your side of {} could not be kept aside ({why}): copy it out before you go on.",
+                        view.title()
+                    );
+                    view.trouble = Some(said.into());
                     cx.notify();
                 });
             }

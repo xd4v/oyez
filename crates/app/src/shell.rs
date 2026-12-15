@@ -69,13 +69,24 @@ pub fn install(folder: &Path) -> io::Result<()> {
 pub fn prepare() -> (Option<ShellStart>, Option<String>) {
     let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let (Some(user), Some(home), Some(shell)) = (var("USER"), var("HOME"), var("SHELL")) else {
-        return (None, Some("shell integration off: USER, HOME or SHELL is not set".into()));
+        return (
+            None,
+            Some(oyez_core::say!("Panes start without oyez's shell integration: USER, HOME or SHELL is not set.")),
+        );
     };
     let home = Path::new(&home);
     let folder = oyez_core::settings::support_dir(home).join("shell");
     let (folder, note) = match install(&folder) {
         Ok(()) => (Some(folder), None),
-        Err(e) => (None, Some(format!("shell integration off: its scripts could not be written ({e})"))),
+        Err(e) => {
+            let why = oyez_core::words::disk(&e);
+            (
+                None,
+                Some(oyez_core::say!(
+                    "Panes start without oyez's shell integration: its scripts could not be written ({why})."
+                )),
+            )
+        }
     };
     // Asked of the bash itself: a child of oyez, started as every one is (`process::spawning`).
     let bash_major = shell.ends_with("/bash").then(|| {

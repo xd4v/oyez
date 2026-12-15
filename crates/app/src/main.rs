@@ -215,11 +215,13 @@ fn main() {
     }
     // Before the first file, pane or thread: launchd's 256 runs out at a few dozen panes. What the
     // app starts inherits it, so `cargo test` in a pane or a hook runs as in any terminal.
-    let limit_note = oyez_core::limits::note(&oyez_core::limits::raise_open_files());
+    // One that cannot be raised says nothing: nothing is yours to do, and a file a pane cannot
+    // open for want of it is said where it is.
+    let _ = oyez_core::limits::raise_open_files();
     // Atelier's folder, brought over once, before anything reads oyez's (decisions.md §2).
     let carried_note = std::env::home_dir().and_then(|home| {
         let carried = oyez_core::renamed::carry_support(&home);
-        carried.err().map(|e| format!("Atelier's settings were not brought over: {e}"))
+        carried.err().map(|e| oyez_core::say!("Atelier's settings were not brought over to oyez: {e}."))
     });
     // A panic leaves a report in oyez's folder, said at the next launch.
     let crashes = std::env::home_dir().map(|home| settings::support_dir(&home).join("crashes"));
@@ -315,8 +317,7 @@ fn main() {
             }
             // The vault: OYEZ_VAULT, else the one this Mac remembers, else ~/oyez. oyez
             // never makes one behind your back: with none there, the first run asks.
-            let mut notes: Vec<String> =
-                limit_note.into_iter().chain(carried_note).chain(shell_note).chain(socket_note).collect();
+            let mut notes: Vec<String> = carried_note.into_iter().chain(shell_note).chain(socket_note).collect();
             let (remembered, known, boards, agents, general) = match loaded {
                 Some(Ok(settings)) => (
                     settings.current().map(std::path::PathBuf::from),
@@ -326,7 +327,20 @@ fn main() {
                     settings.general,
                 ),
                 Some(Err(e)) => {
-                    notes.push(format!("this Mac's oyez settings are unreadable: {e}"));
+                    // Garbled: set aside, kept to read back, and oyez starts from its defaults. One a
+                    // newer oyez wrote, or the disk would not give, is left for it, and none is saved.
+                    use oyez_core::state::StateFileError::{Invalid, Json};
+                    let aside = matches!(e, Json(_) | Invalid(_))
+                        .then(|| settings_file.as_deref().map(settings::set_aside))
+                        .flatten();
+                    notes.push(match aside {
+                        Some(Ok(aside)) => oyez_core::say!(
+                            "oyez's settings could not be read, so they are back to their defaults: the old ones are \
+                             kept beside them, in {}.",
+                            aside.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                        _ => oyez_core::say!("oyez's settings could not be read ({e}), so it runs on its defaults."),
+                    });
                     (None, Vec::new(), Default::default(), Default::default(), Default::default())
                 }
                 None => (None, Vec::new(), Default::default(), Default::default(), Default::default()),
@@ -339,7 +353,8 @@ fn main() {
             // Each vault's `.atelier/`, brought over before its spaces and windows are read.
             for path in known.iter().map(|known| known.path.as_path()).chain(vault.as_deref()) {
                 if let Err(e) = oyez_core::renamed::carry_state(path) {
-                    notes.push(format!("{}'s spaces were not brought over from Atelier: {e}", path.display()));
+                    let name = settings::name_of(path);
+                    notes.push(oyez_core::say!("The {name} vault's spaces were not brought over from Atelier: {e}."));
                 }
             }
             // This Mac's vaults (§4 Several vaults); OYEZ_VAULT is that vault alone, for this

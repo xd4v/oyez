@@ -220,13 +220,14 @@ fn parse(path: &Path, contents: &str) -> Parsed {
     match kind(path) {
         Kind::Config(board) => Parsed::Config {
             board: board.to_string(),
-            config: BoardConfig::from_raw(contents).map_err(|e| format!("{e}; the board uses the default columns")),
+            config: BoardConfig::from_raw(contents).map_err(|e| say!("{e}; the board uses the default columns")),
         },
         Kind::Task(board, stem) => {
             let task = TaskId::parse(stem)
                 .map_err(|_| {
-                    "a task's file name is its id: lowercase letters, digits and single hyphens, like `fix-auth.md`"
-                        .to_string()
+                    say!(
+                        "a task's file name is its id: lowercase letters, digits and single hyphens, like `fix-auth.md`"
+                    )
                 })
                 .map(|id| TaskSummary::new(id, &Task::from_raw(contents)));
             Parsed::Task { board: board.to_string(), path: path.to_path_buf(), stem: stem.to_string(), task }
@@ -282,12 +283,13 @@ fn unreadable(path: &Path, error: &io::Error) -> Parsed {
 /// Why `path` (a file or a board's folder) could not be read, as the status bar says it, and
 /// whether to read it again soon: when the system ran short of open files, which passes.
 fn unread_reason(path: &Path, error: &io::Error) -> (String, bool) {
-    let what = match kind(path) {
-        Kind::Board(_) => "this board's folder",
-        _ if path == Path::new(BOARDS) => "the boards folder",
-        _ => "this file",
+    let why = crate::words::unread(error);
+    let said = match kind(path) {
+        Kind::Board(_) => say!("its folder could not be read ({why}): its tasks are as last read"),
+        _ if path == Path::new(BOARDS) => say!("it could not be read ({why}): the boards are as last read"),
+        _ => say!("it could not be read ({why}): its card is as last read"),
     };
-    (format!("cannot read {what}: {error}"), ran_short(error))
+    (said, ran_short(error))
 }
 
 /// `EMFILE` and `ENFILE`, the same numbers on macOS and Linux: too many files open, in this
@@ -705,25 +707,25 @@ impl Vault {
         for board in self.boards.values() {
             let columns = &board.config.columns;
             for (line, why) in board.config.bad_hooks.iter().chain(&board.config.bad_layouts) {
-                add(config_path(&board.name), format!("line {line}: {why}"));
+                add(config_path(&board.name), say!("line {line}: {why}"));
             }
             let laid = board.config.layouts.iter().flatten().map(|(column, _)| column);
             for column in laid.filter(|column| !columns.contains(column)) {
                 add(
                     config_path(&board.name),
-                    format!("a layout for `{column}` is never used: `{column}` is not a column of this board"),
+                    say!("a layout for `{column}` is never used: `{column}` is not a column of this board"),
                 );
             }
             for (key, line) in &board.config.unknown_hooks {
                 add(
                     config_path(&board.name),
-                    format!("line {line}: `{key}` is not a hook oyez runs (it knows `on_status`)"),
+                    say!("line {line}: `{key}` is not a hook oyez runs (it knows `on_status`)"),
                 );
             }
             for (status, _) in board.config.on_status.iter().filter(|(s, _)| !columns.contains(s)) {
                 add(
                     config_path(&board.name),
-                    format!("hooks for `{status}` never run: `{status}` is not a column of this board"),
+                    say!("hooks for `{status}` never run: `{status}` is not a column of this board"),
                 );
             }
         }

@@ -95,7 +95,7 @@ pub fn rename_column(root: &Path, board: &Board, from: &str, to: &str) -> Result
             Ok(task) => done.push((id, was, task.to_raw().to_string())),
             Err(e) => {
                 put_back(&done);
-                return Err(OpError::Invalid(format!("`{id}` could not be renamed with its column, nothing was: {e}")));
+                return Err(OpError::Invalid(say!("`{id}` could not be renamed with its column, nothing was: {e}")));
             }
         }
     }
@@ -112,7 +112,7 @@ pub fn delete_column(root: &Path, board: &Board, name: &str) -> Result<(), OpErr
     let count = board.tasks().filter(|task| board.column_of(task) == name).count();
     if count > 0 {
         let tasks = crate::words::count(count, "task");
-        return Err(OpError::Invalid(format!("`{name}` has {tasks}: move them first")));
+        return Err(OpError::Invalid(say!("`{name}` has {tasks}: move them first")));
     }
     let deleted = crate::board::delete_column(&raw, name).map_err(edit_error)?;
     crate::fs::write_atomic(&path, deleted.as_bytes()).map_err(OpError::Io)
@@ -198,12 +198,12 @@ pub fn check_board(root: &Path, vault: &Vault, name: &str, columns: &[String]) -
 /// of the vault's, read or not yet, has it.
 fn check_board_name(root: &Path, vault: &Vault, name: &str) -> Result<(), OpError> {
     if !is_slug(name) {
-        return Err(OpError::Invalid(format!(
+        return Err(OpError::Invalid(say!(
             "`{name}` is not a valid board name: use lowercase letters, digits and single hyphens"
         )));
     }
     if vault.board(name).is_some() || root.join("boards").join(name).exists() {
-        return Err(OpError::Invalid(format!("board `{name}` already exists")));
+        return Err(OpError::Invalid(say!("board `{name}` already exists")));
     }
     Ok(())
 }
@@ -211,7 +211,7 @@ fn check_board_name(root: &Path, vault: &Vault, name: &str) -> Result<(), OpErro
 /// Writes a checked board, never over a folder already there (one the vault has not read yet).
 pub fn write_board(ready: &ReadyBoard) -> Result<PathBuf, OpError> {
     if ready.folder.exists() {
-        return Err(OpError::Invalid(format!("board `{}` already exists", ready.name)));
+        return Err(OpError::Invalid(say!("board `{}` already exists", ready.name)));
     }
     std::fs::create_dir_all(&ready.folder).map_err(OpError::Io)?;
     let path = ready.folder.join("board.yml");
@@ -238,7 +238,7 @@ pub fn board_name_from(typed: &str) -> String {
 /// file written in the new, so a board moves on screen before the watcher says so.
 pub fn rename_board(root: &Path, vault: &Vault, from: &str, to: &str) -> Result<Vec<Change>, OpError> {
     if vault.board(from).is_none() {
-        return Err(OpError::Invalid(format!("no board `{from}` in this vault")));
+        return Err(OpError::Invalid(say!("no board `{from}` in this vault")));
     }
     if from == to {
         return Ok(Vec::new());
@@ -322,15 +322,17 @@ pub fn clone_vault(remote: &str, root: &Path) -> Result<(), OpError> {
     let target = root.to_string_lossy().into_owned();
     // `--`: the remote is a URL, never an option.
     crate::git::run_waiting(parent, &["clone", "--quiet", "--", remote, &target], crate::task_folder::CLONE_TIMEOUT)
-        .map_err(|why| OpError::Invalid(format!("could not clone {remote}: {why}")))?;
+        .map_err(|printed| OpError::Invalid(not_cloned(remote, &printed)))?;
     let refused = if !crate::vault::is_vault(root) {
-        Some(format!("{remote} is not a vault: it has no boards/ folder"))
+        Some(say!("{remote} is not a vault: it has no boards folder. Check its address."))
     } else {
         // What you trust and what your spaces type would be whoever pushed it.
         match crate::sync::state_in(root, "HEAD") {
             Ok(None) => None,
             Ok(Some(folder)) => Some(crate::sync::state_refused(crate::sync::Holder::Cloned(remote), &folder)),
-            Err(why) => Some(format!("could not read {remote}'s clone: {why}")),
+            Err(why) => {
+                Some(crate::words::Trouble::new(say!("{remote}'s clone could not be read.")).printed(why).to_string())
+            }
         }
     };
     if let Some(why) = refused {
@@ -340,10 +342,31 @@ pub fn clone_vault(remote: &str, root: &Path) -> Result<(), OpError> {
             std::fs::remove_dir_all(root).and_then(|()| if existed { std::fs::create_dir(root) } else { Ok(()) });
         return Err(OpError::Invalid(match removed {
             Ok(()) => why,
-            Err(e) => format!("{why}, and its clone at {} could not be removed: {e}", root.display()),
+            Err(e) => {
+                let at = crate::paths::tilde(root, std::env::home_dir().as_deref());
+                say!("{why} Its clone at {at} could not be removed: {}.", crate::words::disk(&e))
+            }
         }));
     }
     Ok(())
+}
+
+/// Why `remote` could not be cloned, from what git printed: what you can do when its words say.
+fn not_cloned(remote: &str, printed: &str) -> String {
+    use crate::sync::GitSaid;
+    let said = match crate::sync::said_by_git(printed) {
+        GitSaid::Refused => {
+            say!(
+                "{remote} could not be cloned: it did not let this Mac in. Check that git reaches it (git clone in a terminal)."
+            )
+        }
+        GitSaid::Missing => say!("{remote} could not be cloned: there is no repository there. Check its address."),
+        GitSaid::Offline => {
+            say!("{remote} could not be cloned: it is out of reach. Check this Mac is online, then try again.")
+        }
+        GitSaid::Other => say!("{remote} could not be cloned."),
+    };
+    crate::words::Trouble::new(said).printed(printed).to_string()
 }
 
 /// A new task checked against the vault and ready to write: its id, its file and what goes in it.
@@ -358,7 +381,7 @@ pub struct Ready {
 /// Checks a new task against the vault without writing anything.
 pub fn check_task(root: &Path, vault: &Vault, new: &NewTask<'_>) -> Result<Ready, OpError> {
     let board =
-        vault.board(new.board).ok_or_else(|| OpError::Invalid(format!("no board `{}` in this vault", new.board)))?;
+        vault.board(new.board).ok_or_else(|| OpError::Invalid(say!("no board `{}` in this vault", new.board)))?;
     let status = new.status.unwrap_or(&board.config().columns[0]);
     check_column(board, status)?;
     let id = match new.id {
@@ -370,7 +393,7 @@ pub fn check_task(root: &Path, vault: &Vault, new: &NewTask<'_>) -> Result<Ready
             }
             if vault.is_taken(id.as_str()) {
                 let boards: Vec<&str> = vault.boards().filter(|b| b.task(&id).is_some()).map(|b| b.name()).collect();
-                return Err(OpError::Invalid(format!("`{id}` is already a task in {}", boards.join(", "))));
+                return Err(OpError::Invalid(say!("`{id}` is already a task in {}", boards.join(", "))));
             }
             id
         }
@@ -389,7 +412,7 @@ pub fn check_task(root: &Path, vault: &Vault, new: &NewTask<'_>) -> Result<Ready
 /// Writes a checked task, never over a file already there.
 pub fn write_task(ready: &Ready) -> Result<(), OpError> {
     write_new(&ready.path, ready.contents.as_bytes()).map_err(|e| match e.kind() {
-        io::ErrorKind::AlreadyExists => OpError::Invalid(format!(
+        io::ErrorKind::AlreadyExists => OpError::Invalid(say!(
             "a file `{}.md` is already in {}",
             ready.id,
             ready.path.parent().map(|p| p.display().to_string()).unwrap_or_default()
@@ -442,7 +465,7 @@ pub fn move_to_board(
     edits: &[Edit],
     you: &Finder,
 ) -> Result<MovedToBoard, OpError> {
-    let (from, summary) = vault.resolve(reference).map_err(|e| OpError::Invalid(format!("`{reference}`: {e}")))?;
+    let (from, summary) = vault.resolve(reference).map_err(|e| OpError::Invalid(say!("`{reference}`: {e}")))?;
     if from.name() == board {
         let path = task_path(root, board, &summary.id);
         let column = status.map(|status| Edit::Field("status".into(), Value::Text(status.into())));
@@ -482,10 +505,10 @@ pub fn check_board_move(
     board: &str,
     status: Option<&str>,
 ) -> Result<BoardMove, OpError> {
-    let (from, summary) = vault.resolve(reference).map_err(|e| OpError::Invalid(format!("`{reference}`: {e}")))?;
-    let to = vault.board(board).ok_or_else(|| OpError::Invalid(format!("no board `{board}` in this vault")))?;
+    let (from, summary) = vault.resolve(reference).map_err(|e| OpError::Invalid(say!("`{reference}`: {e}")))?;
+    let to = vault.board(board).ok_or_else(|| OpError::Invalid(say!("no board `{board}` in this vault")))?;
     if from.name() == to.name() {
-        return Err(OpError::Invalid(format!("`{}` is on board `{board}` already", summary.id)));
+        return Err(OpError::Invalid(say!("`{}` is on board `{board}` already", summary.id)));
     }
     let columns = &to.config().columns;
     let landing = match status {
@@ -530,7 +553,7 @@ pub fn write_board_move(
     };
     write_new(new, task.to_raw().as_bytes()).map_err(|e| match e.kind() {
         io::ErrorKind::AlreadyExists => {
-            OpError::Invalid(format!("board `{to}` already has a task `{}`: nothing moved", id.name()))
+            OpError::Invalid(say!("board `{to}` already has a task `{}`: nothing moved", id.name()))
         }
         _ => OpError::Io(e),
     })?;
@@ -585,14 +608,14 @@ pub fn edit_task(
     edits: &[Edit],
     you: &Finder,
 ) -> Result<(Task, Assigned), OpError> {
-    let (board, summary) = vault.resolve(reference).map_err(|e| OpError::Invalid(format!("`{reference}`: {e}")))?;
+    let (board, summary) = vault.resolve(reference).map_err(|e| OpError::Invalid(say!("`{reference}`: {e}")))?;
     for edit in edits {
         if let Edit::Field(key, value) = edit
             && key == "status"
         {
             match value {
                 Value::Text(status) => check_column(board, status)?,
-                Value::List(_) => return Err(OpError::Invalid("a status is one column name, not a list".into())),
+                Value::List(_) => return Err(OpError::Invalid(say!("a status is one column name, not a list"))),
             }
         }
     }
@@ -618,7 +641,7 @@ fn check_column(board: &Board, status: &str) -> Result<(), OpError> {
     if columns.iter().any(|c| c == status) {
         return Ok(());
     }
-    Err(OpError::Invalid(format!("`{status}` is not a column of board `{}`: {}", board.name(), columns.join(", "))))
+    Err(OpError::Invalid(say!("`{status}` is not a column of board `{}`: {}", board.name(), columns.join(", "))))
 }
 
 fn edit_refused(e: EditError) -> OpError {

@@ -928,7 +928,7 @@ impl SettingsView {
 /// Why keys were not taken, as the page says it.
 fn refused_words(why: Refused, keystroke: &gpui::Keystroke) -> String {
     match why {
-        Refused::Bare => "A shortcut needs \u{2318}, \u{2303} or \u{2325}: that key would be typed.".into(),
+        Refused::Bare => oyez_core::say!("A shortcut needs \u{2318}, \u{2303} or \u{2325}: that key would be typed."),
         Refused::Taken(other) => {
             let name = ROWS
                 .iter()
@@ -938,7 +938,7 @@ fn refused_words(why: Refused, keystroke: &gpui::Keystroke) -> String {
                 .unwrap_or_else(|| format!("{other:?}"));
             let keys = keystroke.unparse(gpui::OperatingSystem::Mac);
             let shown = crate::keymap::shown_keys(&keys);
-            format!("{shown} is {name}\u{2019}s already.")
+            oyez_core::say!("{shown} is {name}\u{2019}s already.")
         }
     }
 }

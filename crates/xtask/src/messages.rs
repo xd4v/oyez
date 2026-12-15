@@ -22,10 +22,7 @@ pub struct Written {
 /// The messages `source` writes with `say!`, outside its tests (a file's last module, as the
 /// workspace writes them) and its comments.
 pub fn written(source: &str) -> Vec<Written> {
-    let code = match source.find("\n#[cfg(test)]\nmod ") {
-        Some(tests) => &source[..tests],
-        None => source,
-    };
+    let code = outside_tests(source);
     let mut said = Vec::new();
     let mut from = 0;
     while let Some(at) = code[from..].find("say!(").map(|at| from + at) {
@@ -43,6 +40,20 @@ pub fn written(source: &str) -> Vec<Written> {
         }
     }
     said
+}
+
+/// `source` up to its tests: its first test module written in it (`mod tests {`), as the
+/// workspace writes them last; one in a file of its own (`mod test_support;`) ends nothing.
+fn outside_tests(source: &str) -> &str {
+    let mut from = 0;
+    while let Some(at) = source[from..].find("\n#[cfg(test)]\nmod ").map(|at| from + at) {
+        let line = source[at + "\n#[cfg(test)]\n".len()..].lines().next().unwrap_or_default();
+        if line.trim_end().ends_with('{') {
+            return &source[..at];
+        }
+        from = at + 1;
+    }
+    source
 }
 
 /// The string literal `code` starts with, its escapes read: `"..."` or raw, `r#"..."#`.
@@ -112,9 +123,10 @@ pub fn unsayable(words: &str) -> Vec<&'static str> {
 
 /// Where words become a message: an error's reason, a trouble the status bar says, an answer
 /// refused to an agent, a usage line. Words handed straight to one are a message not marked.
-pub const SINKS: [&str; 15] = [
+pub const SINKS: [&str; 16] = [
     "Err(",
     "failed(",
+    "bad.push(",
     "map_err(",
     "ok_or(",
     "ok_or_else(",
@@ -137,10 +149,7 @@ pub const PRINTED: [&str; 1] = ["eprintln!("];
 /// The lines of `source`, outside its tests and comments, where `sinks` take words not written
 /// with `say!`: `format!` or a string, after the sink on its line.
 pub fn unmarked(source: &str, sinks: &[&str]) -> Vec<usize> {
-    let code = match source.find("\n#[cfg(test)]\nmod ") {
-        Some(tests) => &source[..tests],
-        None => source,
-    };
+    let code = outside_tests(source);
     let unmarked = |line: &str| {
         let line = line.split(" // ").next().unwrap_or(line);
         // A sink in a pattern (`if let Err(why) = ...`, a match's `Err(why) =>`) takes no words.
@@ -258,6 +267,9 @@ mod tests {
         let source = "say!(\"said\");\n\n#[cfg(test)]\nmod tests {\n    say!(\"a test's\");\n}\n";
         let words: Vec<String> = written(source).into_iter().map(|w| w.words).collect();
         assert_eq!(words, ["said"]);
+        let helpers = "mod board;\n#[cfg(test)]\nmod test_support;\n\nfn main() {\n    say!(\"said\");\n}\n";
+        let words: Vec<String> = written(helpers).into_iter().map(|w| w.words).collect();
+        assert_eq!(words, ["said"], "a test module in a file of its own ends nothing here");
     }
 
     #[test]

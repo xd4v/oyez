@@ -61,18 +61,6 @@ pub enum Action {
     },
 }
 
-/// What `repos.yml` at `root` gets wrong: each entry left out, with its line, or why it cannot be
-/// read at all. None when it reads, or is not there.
-fn repos_problems(root: &Path) -> Option<crate::vault::Problem> {
-    let path = std::path::PathBuf::from(crate::repos_file::FILE);
-    let message = match crate::repos_file::load(root) {
-        Ok(repos) if repos.bad.is_empty() => return None,
-        Ok(repos) => repos.bad.iter().map(|(line, why)| format!("line {line}: {why}")).collect::<Vec<_>>().join("; "),
-        Err(why) => why,
-    };
-    Some(crate::vault::Problem { path, message })
-}
-
 /// The task `oyez` means when none is named: its pane's (`TASK_ID`), else the branch checked out
 /// where it runs, when it is a task's (`task/<id>`).
 /// What a task command says when it names none and runs outside a task.
@@ -113,17 +101,17 @@ pub fn perform(root: &Path, action: Action, json: bool, today: &str) -> Result<D
         // `board new` makes the first board of a new vault.
         Err(e) if e.kind() == io::ErrorKind::NotFound && matches!(action, Action::BoardNew { .. }) => Vault::default(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(format!(
+            return Err(say!(
                 "no vault at {}: create a board with `oyez board new <name>`, or set OYEZ_VAULT",
                 root.display()
             ));
         }
-        Err(e) => return Err(format!("cannot read the vault at {}: {e}", root.display())),
+        Err(e) => return Err(say!("The vault at {} could not be read: {e}.", root.display())),
     };
     // Every file of the vault oyez reads, said as it reads it: the boards', and `repos.yml`, read
     // where it is used but said here too, so an agent that wrote it knows before a task opens.
     let mut found = vault.problems();
-    found.extend(repos_problems(root));
+    found.extend(crate::repos_file::problem(root));
     found.sort_by(|a, b| a.path.cmp(&b.path));
     let mut problems = output::problems(&found);
     let mut failed = false;
@@ -143,7 +131,7 @@ pub fn perform(root: &Path, action: Action, json: bool, today: &str) -> Result<D
             output::created_board(&name, &columns, &path, json)
         }
         Action::TaskList { board, status } => output::tasks(&vault, board.as_deref(), status.as_deref(), json)
-            .ok_or_else(|| format!("no board `{}` in this vault", board.unwrap_or_default()))?,
+            .ok_or_else(|| say!("no board `{}` in this vault", board.unwrap_or_default()))?,
         Action::TaskNew { title, board, status, id, spec, repos, from } => {
             // Named, else the repos of the task it is created from: a follow-up works where its
             // source did. A source that cannot be read gives none.
@@ -174,7 +162,7 @@ pub fn perform(root: &Path, action: Action, json: bool, today: &str) -> Result<D
             // Whether the vault has repos at all: else a task in none is as it should be.
             let has_code = crate::repos_file::load(root).is_ok_and(|known| !known.repos.is_empty());
             let template = crate::template::load(root)
-                .map_err(|e| format!("{} could not be read: {e}", crate::template::FILE))?
+                .map_err(|e| say!("{} could not be read: {e}", crate::template::FILE))?
                 .unwrap_or_else(|| crate::template::DEFAULT.to_string());
             let new = NewTask {
                 template: &template,
@@ -214,12 +202,12 @@ pub fn perform(root: &Path, action: Action, json: bool, today: &str) -> Result<D
             let (_, _, path) = locate(root, &vault, task.as_deref())?;
             let loaded = load(&path)?;
             let text =
-                loaded.section_named(&name).ok_or_else(|| format!("no `## {}` in {}", name.trim(), path.display()))?;
+                loaded.section_named(&name).ok_or_else(|| say!("no `## {}` in {}", name.trim(), path.display()))?;
             output::section(name.trim(), text, json)
         }
         Action::TaskMove { task, status, board: None } => {
             let (board, id, path) = locate(root, &vault, Some(&task))?;
-            let status = status.ok_or("name the column to move it to")?;
+            let status = status.ok_or_else(|| say!("name the column to move it to"))?;
             let was = column_of(&vault, &task);
             let (moved, assigned) = ops::move_task(root, &vault, &task, &status, &crate::you::Finder::here(root, true))
                 .map_err(|e| e.to_string())?;
@@ -247,7 +235,7 @@ pub fn perform(root: &Path, action: Action, json: bool, today: &str) -> Result<D
                     Change::Title(title) => Ok(Edit::Title(title)),
                     Change::Set(key, value) => Value::parse_inline(&value)
                         .map(|value| Edit::Field(key.clone(), value))
-                        .map_err(|e| format!("--set {key}: {}", e.message)),
+                        .map_err(|e| say!("--set {key}: {}", e.message)),
                     Change::Field(key, value) => Ok(Edit::Field(key, value)),
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -274,7 +262,7 @@ pub fn perform(root: &Path, action: Action, json: bool, today: &str) -> Result<D
                         edits.into_iter().partition(|edit| matches!(edit, Edit::Field(key, _) if key == "status"));
                     let status = match status.last() {
                         Some(Edit::Field(_, Value::Text(status))) => Some(status.as_str()),
-                        Some(_) => return Err("a status is one column name, not a list".into()),
+                        Some(_) => return Err(say!("a status is one column name, not a list")),
                         None => None,
                     };
                     let was = column_of(&vault, &task);
@@ -353,7 +341,7 @@ fn moved_note(root: &Path, vault: &Vault, moved: &ops::MovedToBoard, was: Option
 /// why not, `None` naming none.
 fn locate(root: &Path, vault: &Vault, task: Option<&str>) -> Result<(String, TaskId, PathBuf), String> {
     let task = task.ok_or(NAME_A_TASK)?;
-    let (board, summary) = vault.resolve(task).map_err(|e| format!("`{task}`: {e}"))?;
+    let (board, summary) = vault.resolve(task).map_err(|e| say!("`{task}`: {e}"))?;
     Ok((board.name().to_string(), summary.id.clone(), ops::task_path(root, board.name(), &summary.id)))
 }
 
@@ -364,7 +352,7 @@ fn unassigned(assigned: &crate::you::Assigned) -> Option<&'static str> {
 
 /// A task's file, read; one that cannot be is said with its path.
 fn load(path: &Path) -> Result<Task, String> {
-    Task::load(path).map_err(|e| format!("{}: {e}", path.display()))
+    Task::load(path).map_err(|e| say!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]

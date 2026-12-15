@@ -471,7 +471,8 @@ impl SpaceView {
             }
             Err(e) => {
                 // Left as it is, to be repaired or kept: this space is not saved over it.
-                space.trouble = Some(format!("layout not restored: {e}").into());
+                space.trouble =
+                    Some(oyez_core::say!("This space opens fresh: its saved layout could not be read ({e}).").into());
                 let folder = space.folder_for_new(cx);
                 let pane = space.layout.focused();
                 if start.is_some() && setup.is_some() {
@@ -1155,7 +1156,8 @@ impl SpaceView {
     }
 
     fn saved(&mut self, result: Result<(), String>) {
-        self.trouble = result.err().map(|e| format!("layout not saved: {e}").into());
+        self.trouble =
+            result.err().map(|e| oyez_core::say!("This space's layout is not kept for next time: {e}.").into());
     }
 
     /// Runs `command` for an agent (MCP `run`): in `pane` if given, else in a new pane beside its
@@ -1885,7 +1887,7 @@ impl SpaceView {
                 }
                 Ok(Ok(None)) | Err(_) => space.focus_pane(window, cx),
                 Ok(Err(e)) => {
-                    space.trouble = Some(format!("could not ask for a file: {e}").into());
+                    space.trouble = Some(oyez_core::say!("macOS did not show its file picker ({e}).").into());
                     cx.notify();
                 }
             });
@@ -4920,18 +4922,35 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_file_it_cannot_read_is_left_alone_and_said(cx: &mut TestAppContext) {
-        let vault = TempDir::new();
+    fn a_layout_garbled_opens_fresh_and_is_saved_over_saying_nothing(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[("boards/b/fix-auth.md", TASK)]);
         let file = space_file::path(&vault.0, &task());
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{\"schema\":1,").unwrap();
         let (space, cx) = saved_space(cx, &vault.0, &vault.0);
-        assert_eq!(panes(&space, cx).len(), 1, "a fresh space");
-        let trouble = space.read_with(cx, |space, cx| space.trouble(cx)).expect("said");
-        assert!(trouble.starts_with("layout not restored: "), "{trouble}");
+        assert_eq!(panes(&space, cx).len(), 2, "as a space never opened: a shell and its task file");
+        assert_eq!(space.read_with(cx, |space, cx| space.trouble(cx)), None, "nothing of yours lost: nothing said");
         cx.dispatch_action(SplitRight);
         after(2_000, cx);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"schema\":1,", "never written over");
+        assert!(space_file::load(&vault.0, &task()).unwrap().is_some(), "saved over: it opens as you leave it");
+    }
+
+    #[gpui::test]
+    fn a_layout_a_newer_oyez_saved_is_left_alone_and_said(cx: &mut TestAppContext) {
+        let vault = TempDir::new();
+        let file = space_file::path(&vault.0, &task());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{\"schema\":99}").unwrap();
+        let (space, cx) = saved_space(cx, &vault.0, &vault.0);
+        assert_eq!(panes(&space, cx).len(), 1, "a fresh space");
+        let trouble = space.read_with(cx, |space, cx| space.trouble(cx)).expect("said");
+        assert_eq!(
+            trouble,
+            "This space opens fresh: its saved layout could not be read (a newer oyez wrote it: update this one)."
+        );
+        cx.dispatch_action(SplitRight);
+        after(2_000, cx);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"schema\":99}", "never written over");
     }
 
     #[gpui::test]
@@ -4943,7 +4962,7 @@ mod tests {
         cx.dispatch_action(SplitRight);
         after(2_000, cx);
         let trouble = space.read_with(cx, |space, cx| space.trouble(cx)).expect("said");
-        assert!(trouble.starts_with("layout not saved: "), "{trouble}");
+        assert!(trouble.starts_with("This space's layout is not kept for next time: "), "{trouble}");
     }
 
     /// The text on a pane's screen.

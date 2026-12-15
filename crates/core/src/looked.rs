@@ -60,7 +60,7 @@ pub fn from_json(json: &Json) -> Result<Marks, StateFileError> {
     let schema = json
         .get("schema")
         .and_then(Json::as_i64)
-        .ok_or_else(|| StateFileError::Invalid("not a task's marks: no schema version".into()))?;
+        .ok_or_else(|| StateFileError::Invalid(say!("not a task's marks: no schema version")))?;
     if schema > SCHEMA {
         return Err(StateFileError::Newer(schema));
     }

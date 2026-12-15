@@ -57,13 +57,8 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
             workspace
         }
         None => {
-            let start = match windows::load(&root) {
-                Ok(saved) => saved.into_iter().next(),
-                Err(e) => {
-                    notes.push(format!("where this window was is lost: {e}").into());
-                    None
-                }
-            };
+            // Where it was, unreadable: it opens on the first board, as a vault never shown does.
+            let start = windows::load(&root).ok().and_then(|saved| saved.into_iter().next());
             let workspace = cx.new(|cx| Workspace::new(model.clone(), machine, start, window, cx));
             if let Some(open) = cx.global_mut::<crate::vaults::Vaults>().get_mut(index) {
                 open.workspace = Some((window.window_handle(), workspace.clone()));
@@ -212,6 +207,22 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
         let committed = committer.read(cx).trouble().map(|trouble| {
             crate::trouble::element(&trouble, "commit-trouble".into(), workspace_id, Vec::new(), window, cx)
         });
+        // The vault's files it cannot use as written: the first, and `open`, where it is fixed.
+        let problems = vault.problems().zip(vault.problem_file().map(Path::to_path_buf)).map(|(said, file)| {
+            let to = workspace.clone();
+            let act: crate::trouble::Act = std::rc::Rc::new(move |window, cx| {
+                to.update(cx, |workspace, cx| workspace.open_vault_path(&file, window, cx))
+            });
+            let open = crate::trouble::Action { label: "open", act };
+            crate::trouble::element(
+                &oyez_core::words::Trouble::new(said.to_string()),
+                "vault-problems".into(),
+                workspace_id,
+                vec![open],
+                window,
+                cx,
+            )
+        });
         let worked = workspace.read(cx).trouble().map(|trouble| {
             crate::trouble::element(&trouble, "workspace-trouble".into(), workspace_id, Vec::new(), window, cx)
         });
@@ -241,10 +252,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                 })
             })
             .collect();
-        let said = [vault.trouble(), vault.problems()]
-            .into_iter()
-            .chain([space.and_then(|space| space.read(cx).trouble(cx))])
-            .flatten();
+        let said = [vault.trouble()].into_iter().chain([space.and_then(|space| space.read(cx).trouble(cx))]).flatten();
         let repos = folder.map(|(task, folder)| repo_lines(&workspace, &task, &folder)).unwrap_or_default();
         // Not a failure: quiet, beside what was just done.
         let unassigned = vault.unassigned().map(|why| div().text_color(colour::TEXT_SECONDARY).child(why));
@@ -281,6 +289,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                     .gap(px(layout::STATUS_BAR_GAP))
                     .text_color(colour::FAILED)
                     .children(said)
+                    .children(problems)
                     .children(committed)
                     .children(worked)
                     .children(app_wide)
@@ -419,7 +428,7 @@ fn note_element(note: Note, workspace: &Entity<Workspace>) -> gpui::AnyElement {
                 .child(div().flex_none().size(px(layout::DOT)).rounded_full().bg(colour::FAILED))
                 .child(
                     div()
-                        .child(format!("couldn\u{2019}t move {file} to the Trash \u{b7} "))
+                        .child(oyez_core::say!("couldn\u{2019}t move {file} to the Trash \u{b7} "))
                         .child(div().text_color(colour::FAILED).child(why))
                         .flex(),
                 )
@@ -3014,6 +3023,22 @@ mod tests {
         assert!(status.contains(&missing.origin));
         assert!(bounds(cx, "link-github.com/org/nowhere-at-all").is_some(), "link a folder");
         assert!(bounds(cx, "clone-github.com/org/nowhere-at-all").is_some(), "clone");
+    }
+
+    #[gpui::test]
+    fn a_file_of_the_vault_with_a_mistake_is_said_with_open(cx: &mut TestAppContext) {
+        let vault = TempDir::vault(&[
+            ("boards/alpha/board.yml", "columns: [todo, done]\nhooks: [nope]\n"),
+            ("boards/alpha/one.md", "---\nstatus: todo\n---\n# One\n"),
+        ]);
+        let cx = open(cx, &vault);
+        let said = bounds(cx, "vault-problems").expect("said in the status bar");
+        assert!(bounds(cx, "status-bar").unwrap().contains(&said.origin));
+        let open_it = bounds(cx, "vault-problems-open").expect("open, beside it");
+        cx.simulate_click(open_it.center(), Modifiers::default());
+        redraw(cx);
+        let workspace = shown_workspace(cx);
+        assert_eq!(workspace.read_with(cx, |w, _| w.current().clone()), Location::BoardFile("alpha".into()));
     }
 
     #[gpui::test]

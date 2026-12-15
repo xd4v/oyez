@@ -75,6 +75,15 @@ pub fn disk(e: &std::io::Error) -> String {
     }
 }
 
+/// Why the disk would not give a file, in plain words: as `disk`, for a read.
+pub fn unread(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => say!("oyez is not allowed to read it"),
+        std::io::ErrorKind::NotFound => say!("it is not there"),
+        _ => disk(e),
+    }
+}
+
 /// A count and its noun, the noun plural but for one: `1 task`, `3 tasks`, `0 changes`. Every
 /// noun counted so far takes an `s`.
 pub fn count<N: std::fmt::Display + PartialEq + From<u8>>(count: N, noun: &str) -> String {
@@ -141,6 +150,14 @@ mod tests {
         assert_eq!(disk(&Error::from(ErrorKind::PermissionDenied)), "oyez is not allowed to write there");
         assert_eq!(disk(&Error::from(ErrorKind::ReadOnlyFilesystem)), "the disk is read-only");
         assert_eq!(disk(&Error::from_raw_os_error(5)), "Input/output error", "the system's words, its number gone");
+    }
+
+    #[test]
+    fn the_disk_s_no_to_a_read_is_said_plainly() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(unread(&Error::from(ErrorKind::PermissionDenied)), "oyez is not allowed to read it");
+        assert_eq!(unread(&Error::from(ErrorKind::NotFound)), "it is not there");
+        assert_eq!(unread(&Error::from_raw_os_error(24)), "Too many open files", "the system's words, its number gone");
     }
 
     #[test]

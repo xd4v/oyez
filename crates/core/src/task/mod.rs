@@ -45,7 +45,9 @@ impl fmt::Display for EditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EditError::Invalid(why) => write!(f, "{why}"),
-            EditError::Unverified(why) => write!(f, "edit refused, it would have changed more than it should: {why}"),
+            EditError::Unverified(why) => f.write_str(&say!(
+                "oyez would have changed more of the file than it meant to, so it changed nothing ({why})"
+            )),
         }
     }
 }
@@ -62,7 +64,7 @@ pub enum FileError {
 impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FileError::Io(e) => write!(f, "{e}"),
+            FileError::Io(e) => f.write_str(&crate::words::disk(e)),
             FileError::Edit(e) => write!(f, "{e}"),
         }
     }
@@ -92,7 +94,7 @@ impl Task {
         let title = folded(title, "a title")?;
         let status = one_line(status, "a status")?.to_string();
         if !is_date(created) {
-            return Err(EditError::Invalid(format!("`{created}` is not a date: use YYYY-MM-DD")));
+            return Err(EditError::Invalid(say!("`{created}` is not a date: use YYYY-MM-DD")));
         }
         let body = crate::template::body(template, &title, spec);
         let mut task = Task::from_raw(&body);
@@ -200,7 +202,7 @@ impl Task {
 
     pub fn set_field(&mut self, key: &str, value: Value) -> Result<(), EditError> {
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-            return Err(EditError::Invalid(format!("`{key}` is not a valid key: use letters, digits, `_` and `-`")));
+            return Err(EditError::Invalid(say!("`{key}` is not a valid key: use letters, digits, `_` and `-`")));
         }
         let new_raw = frontmatter::set(&self.raw, &self.frontmatter, key, &value);
         self.commit(new_raw, Change::Field(key), |task| task.field(key) == Some(&value))
@@ -288,7 +290,7 @@ impl Task {
 fn one_line<'a>(text: &'a str, what: &str) -> Result<&'a str, EditError> {
     let text = text.trim();
     if text.is_empty() || text.contains(['\n', '\r']) {
-        return Err(EditError::Invalid(format!("{what} is one non-empty line")));
+        return Err(EditError::Invalid(say!("{what} is one non-empty line")));
     }
     Ok(text)
 }
@@ -303,7 +305,7 @@ pub fn retitled(shown: &str, typed: &str) -> Option<String> {
 fn folded(text: &str, what: &str) -> Result<String, EditError> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
-        return Err(EditError::Invalid(format!("{what} cannot be empty")));
+        return Err(EditError::Invalid(say!("{what} cannot be empty")));
     }
     Ok(text)
 }

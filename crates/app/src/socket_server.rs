@@ -64,7 +64,9 @@ pub fn admit(origin: Origin, cx: &gpui::App) -> Option<Pass> {
 impl AppSocket {
     /// Listens at `preferred` (or beside it, if another app has it) and starts answering.
     pub fn start(preferred: &Path) -> Result<AppSocket, String> {
-        let cannot = |e: std::io::Error| format!("agents cannot report to oyez: {e}");
+        let cannot = |e: std::io::Error| {
+            oyez_core::say!("Agents cannot report to oyez this time ({e}): quit oyez and open it again.")
+        };
         let listener = socket::listen(preferred).map_err(cannot)?;
         let acceptor = listener.acceptor().map_err(cannot)?;
         let inbox = Arc::new(Inbox::default());
