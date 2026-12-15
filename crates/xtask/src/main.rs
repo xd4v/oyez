@@ -1,5 +1,6 @@
 //! `cargo xtask bundle [--release]`: builds the app and `oyez`, then makes
-//! `target/<profile>/oyez.app` (`docs/plans/dev-bundle.md`).
+//! `target/<profile>/oyez.app` (`docs/plans/dev-bundle.md`), the notices of what it ships in it
+//! (`xtask::licences`).
 //! `cargo xtask install`: the release bundle, copied into /Applications.
 //! `cargo xtask release [--publish]`: oyez for every Mac, a universal bundle signed with the
 //! Developer ID, notarized and stapled, in a DMG signed, notarized and stapled too
@@ -20,7 +21,7 @@ use std::process::{Command, ExitCode};
 
 use std::time::Instant;
 
-use xtask::{bundle, check, mockups, next, release, shot, upgrades};
+use xtask::{bundle, check, licences, mockups, next, release, shot, upgrades};
 
 const USAGE: &str = "usage: cargo xtask bundle [--release] | cargo xtask install | cargo xtask release [--publish [--yes] | --feed | --samples | --new [minor | patch] | --upgrades | --published] | cargo xtask check [--all | --since <ref>] | cargo xtask mockups | cargo xtask shot <mockup>";
 
@@ -80,9 +81,11 @@ fn make(release: bool) -> Result<PathBuf, String> {
     let out = target(&root).join(if release { "release" } else { "debug" });
     let (app, oyez) = (out.join(bundle::EXECUTABLE), out.join("oyez"));
     let icon = root.join("crates/app/icon/AppIcon.icns");
+    let licences = out.join(licences::FILE);
+    licences::write(&root, &licences)?;
     let bundled = out.join(format!("{}.app", bundle::NAME));
     let plist = bundle::info_plist(bundle::IDENTIFIER, env!("CARGO_PKG_VERSION"));
-    bundle::make(&bundled, &[&app, &oyez], &icon, &plist, bundle::Signing::AdHoc)?;
+    bundle::make(&bundled, &[&app, &oyez], &[&icon, &licences], &plist, bundle::Signing::AdHoc)?;
     Ok(bundled)
 }
 
@@ -285,8 +288,10 @@ fn build_release(root: &Path, version: &str, entry: &release::Entry) -> Result<S
     let signing = bundle::Signing::DeveloperId(&identity.sha1);
     step("bundle, signed with the Developer ID", &mut || {
         let icon = root.join("crates/app/icon/AppIcon.icns");
+        let licences = out.join(licences::FILE);
+        licences::write(root, &licences)?;
         let plist = bundle::info_plist(release::IDENTIFIER, version);
-        bundle::make(&app, &[&app_bin, &oyez], &icon, &plist, signing)
+        bundle::make(&app, &[&app_bin, &oyez], &[&icon, &licences], &plist, signing)
     })?;
     step("notarize the app (Apple, a few minutes)", &mut || release::notarize(&app))?;
     step("staple the app", &mut || release::staple(&app))?;

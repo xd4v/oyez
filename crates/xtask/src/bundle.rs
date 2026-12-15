@@ -77,13 +77,14 @@ fn escaped(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// Makes the bundle at `app` from `binaries` (the app's first), `icon` and `plist`: assembled
+/// Makes the bundle at `app` from `binaries` (the app's first), `resources` (its icon,
+/// `AppIcon.icns`, and the licences, each kept under its name) and `plist`: assembled
 /// beside it, signed as `signing` says and verified, then swapped in, so a failure leaves the old
 /// one whole.
-pub fn make(app: &Path, binaries: &[&Path], icon: &Path, plist: &str, signing: Signing) -> Result<(), String> {
+pub fn make(app: &Path, binaries: &[&Path], resources: &[&Path], plist: &str, signing: Signing) -> Result<(), String> {
     let part = app.with_extension("app.part");
     let _ = std::fs::remove_dir_all(&part);
-    if let Err(why) = assemble(&part, binaries, icon, plist).and_then(|()| sign(&part, binaries, signing)) {
+    if let Err(why) = assemble(&part, binaries, resources, plist).and_then(|()| sign(&part, binaries, signing)) {
         let _ = std::fs::remove_dir_all(&part);
         return Err(why);
     }
@@ -119,16 +120,21 @@ fn failed(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{}: {e}", path.display())
 }
 
-fn assemble(part: &Path, binaries: &[&Path], icon: &Path, plist: &str) -> Result<(), String> {
+fn assemble(part: &Path, binaries: &[&Path], resources: &[&Path], plist: &str) -> Result<(), String> {
     let contents = part.join("Contents");
     for folder in ["MacOS", "Resources"] {
         std::fs::create_dir_all(contents.join(folder)).map_err(failed(&contents))?;
     }
+    let copy = |file: &Path, folder: &str| {
+        let name = file.file_name().ok_or_else(|| format!("{} is not a file", file.display()))?;
+        std::fs::copy(file, contents.join(folder).join(name)).map_err(failed(file))
+    };
     for binary in binaries {
-        let name = binary.file_name().ok_or_else(|| format!("{} is not a file", binary.display()))?;
-        std::fs::copy(binary, contents.join("MacOS").join(name)).map_err(failed(binary))?;
+        copy(binary, "MacOS")?;
     }
-    std::fs::copy(icon, contents.join("Resources/AppIcon.icns")).map_err(failed(icon))?;
+    for resource in resources {
+        copy(resource, "Resources")?;
+    }
     std::fs::write(contents.join("Info.plist"), plist).map_err(failed(&contents))
 }
 
