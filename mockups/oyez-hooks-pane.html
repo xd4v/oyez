@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oyez · a column's hooks, in a pane of the task</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+body{margin:0;background:var(--ground);font-family:'JetBrains Mono',ui-monospace,monospace;-webkit-font-smoothing:antialiased}
+a{color:var(--you);text-decoration:none}a:hover{color:var(--you-hover)}
+@keyframes breathe{0%,100%{opacity:.3}50%{opacity:1}}
+.dot{width:6px;height:6px;border-radius:50%;flex:none;display:inline-block}
+.thinking{background:var(--agent);animation:breathe 2.4s ease-in-out infinite}
+.waiting{background:var(--you)}
+.automating{background:var(--automation);animation:breathe 2.4s ease-in-out infinite}
+.failed{background:var(--failed)}
+.idle{box-shadow:inset 0 0 0 1px var(--idle-ring)}
+.m{color:var(--text-secondary)}
+.tl{width:12px;height:12px;border-radius:50%;display:inline-block}.ic{all:unset;cursor:pointer;display:inline-flex;width:28px;height:28px;align-items:center;justify-content:center;border-radius:4px;color:var(--text-secondary)}.ic:hover{background:var(--hover);color:var(--text)}
+.pane{display:flex;flex-direction:column;background:var(--ground);min-height:0;min-width:0}
+.tabs{display:flex;align-items:stretch;height:34px;flex:none;background:var(--strip);border-bottom:1px solid var(--hairline);font-size:12px;color:var(--text-secondary)}
+.tab{display:flex;align-items:center;gap:8px;padding:0 14px;border-right:1px solid var(--hairline);position:relative;white-space:nowrap}
+.tab.on{color:var(--text);background:var(--ground)}.tab.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:var(--ground)}
+.k{display:inline-flex;align-items:center;justify-content:center;min-width:12px;height:18px;padding:0 5px;border:1px solid var(--border);border-radius:4px;font-size:11px;color:var(--you)}
+
+/* The hooks pane: a terminal (12 px on 20 px rows, 16 px in), oyez's lines in it marked violet. */
+.term{flex:1;min-height:0;overflow:hidden;padding:16px;font-size:12px;line-height:20px;color:var(--text)}
+.l{white-space:pre-wrap;min-height:20px}
+/* A step's heading: its place and name in violet; under it, its command quieter, cut at the pane's width. */
+.h{color:var(--automation)}
+.c{flex:none;color:var(--text-secondary);white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.ok{color:var(--automation)}
+.x{color:var(--failed)}
+.bar{color:var(--automation)}
+/* What a program printed, in the terminal's own 16 colours (theme::terminal::PALETTE, not tokens):
+   cargo's bold green and red, as a pane draws them. */
+.a2{color:#93B87A;font-weight:600}.a1{color:#C4615B;font-weight:600}
+.foot{display:flex;align-items:center;gap:16px;padding:8px 16px;border-top:1px solid var(--hairline);font-size:12px;color:var(--text-secondary);flex:none;white-space:nowrap}
+.foot .r{margin-left:auto;display:flex;align-items:center;gap:16px}
+.foot a{display:inline-flex;align-items:center;gap:6px}
+
+.cap{margin:0 0 12px;font-size:12px;font-weight:400;color:var(--text-secondary)}
+.note{margin:12px 0 0;font-size:12px;color:var(--text-secondary);max-width:80ch}
+@media (prefers-reduced-motion:reduce){.thinking,.automating{animation:none}}
+</style>
+</head>
+<body>
+
+<!-- 1. A run in progress: two steps done, one running, three to come. -->
+<div style="width: 1440px; height: 900px; display: flex; flex-direction: column; background: var(--ground); color: var(--text); font-size: 14px; line-height: 1.5">
+<header style="height: 40px; flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 16px; padding: 0 12px 0 20px; border-bottom: 1px solid var(--hairline); font-size: 12px"><span aria-hidden="true" style="display: flex; gap: 8px"><span class="tl" style="background: #ff5f57"></span><span class="tl" style="background: #febc2e"></span><span class="tl" style="background: #28c840"></span></span><span style="width: 4px"></span><span style="display: flex; gap: 4px"><button type="button" class="ic" aria-label="Hide sidebar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"></rect><path d="M6 2.5v11"></path></svg></button><button type="button" class="ic" aria-label="New board"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg></button></span><span style="display: flex; gap: 12px; margin-left: 4px"><a href="oyez-board.html" style="color: var(--text-secondary)">oyez</a><span aria-hidden="true" style="color: var(--quiet)">/</span><span>A failed check's output is sent once</span></span></header>
+<div style="flex: 1; display: flex; min-height: 0">
+<aside style="flex: 0 0 200px; box-sizing: border-box; border-right: 1px solid var(--hairline); display: flex; flex-direction: column">
+<div style="padding: 12px 16px 0"><span style="display: inline-flex; align-items: center; gap: 8px; padding: 6px 8px; font-size: 12px; color: var(--text-secondary)">work<svg width="8" height="8" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6l5 5 5-5"></path></svg></span></div>
+<nav style="flex: 1; padding: 8px 16px 20px; display: flex; flex-direction: column">
+<a href="oyez-board.html" style="display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; background: var(--selected); color: var(--text)">oyez<span style="margin-left: auto; display: flex; gap: 4px"><span class="dot thinking"></span><span class="dot waiting"></span></span></a>
+<a href="#" style="padding: 6px 8px; color: var(--text-secondary)">tomo</a>
+<a href="#" style="display: flex; align-items: center; gap: 8px; padding: 6px 8px; color: var(--text-secondary)">goldspot<span style="margin-left: auto; display: flex; gap: 4px"><span class="dot thinking"></span></span></a>
+<a href="#" style="padding: 6px 8px; color: var(--text-secondary)">landing-page</a>
+</nav>
+<div style="border-top: 1px solid var(--hairline); padding: 3px 16px; display: flex"><button type="button" class="ic" aria-label="Menu"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7"></path><circle cx="10.5" cy="5" r="1.5"></circle><circle cx="5.5" cy="11" r="1.5"></circle></svg></button></div>
+</aside>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+<div style="flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 1px; background: var(--hairline)">
+
+<section class="pane"><div class="tabs" role="tablist"><span class="tab on" role="tab" aria-selected="true"><span class="dot idle"></span>Claude Opus 5.5</span></div>
+<div class="term">
+<div class="l"><span class="m">&gt;</span> Run the quality-check skill on this task's work, then add your report to this task's Implementation.</div>
+<div class="l"> </div>
+<div class="l">The footer now says <span class="m">sent to Claude Opus 5.5</span> once the agent's terminal took the paste; a second ⌘L types nothing. A pane that is gone is said in coral and the link stays.</div>
+<div class="l"> </div>
+<div class="l">Quality check: formatting, clippy and 214 tests pass; no new dependency; the report is in the task's Implementation.</div>
+<div class="l"> </div>
+<div class="l"><span class="m">&gt;</span> </div>
+</div></section>
+
+<section class="pane"><div class="tabs" role="tablist"><span class="tab" role="tab" aria-selected="false">check-output-sent-once.md</span><span class="tab on" role="tab" aria-selected="true"><span class="dot automating"></span>done hooks</span></div>
+<div class="term">
+<div class="l h">▍ 1 of 6 · bring main in</div>
+<div class="c"><span class="bar">▍</span> git merge --no-edit main || { git merge --abort; echo "conflicts with main, so merge main into this branch, resolve, and sign off again" &gt;&amp;2; exit 1; }</div>
+<div class="l">Merge made by the 'ort' strategy.</div>
+<div class="l"> crates/app/src/space_view.rs | 14 ++++++++------</div>
+<div class="l"> 1 file changed, 8 insertions(+), 6 deletions(-)</div>
+<div class="l ok">▍ ✓ bring main in · 0.4s</div>
+<div class="l"> </div>
+<div class="l h">▍ 2 of 6 · check</div>
+<div class="c"><span class="bar">▍</span> cargo xtask check --since main</div>
+<div class="l">check: fmt</div>
+<div class="l">check: fmt: ok, 0.6s</div>
+<div class="l">check: clippy</div>
+<div class="l">    <span class="a2">Checking</span> oyez-app v0.4.2 (crates/app)</div>
+<div class="l">    <span class="a2">Finished</span> `dev` profile [unoptimized + debuginfo] target(s) in 9.84s</div>
+<div class="l">check: clippy: ok, 10.1s</div>
+<div class="l">check: test -p oyez-app</div>
+<div class="l">     <span class="a2">Running</span> unittests src/main.rs (target/debug/deps/oyez-3f9a0c2d81e4b7a1)</div>
+<div class="l">running 214 tests</div>
+<div class="l">test result: <span class="a2">ok</span>. 214 passed; 0 failed; 0 ignored; finished in 4.12s</div>
+<div class="l">check: test -p oyez-app: ok, 30.2s</div>
+<div class="l ok">▍ ✓ check · 41s</div>
+<div class="l"> </div>
+<div class="l h">▍ 3 of 6 · land on main</div>
+<div class="c"><span class="bar">▍</span> m="$(git worktree list | head -1 | cut -d' ' -f1)"; for i in 1 2 3; do out="$(git -C "$m" merge --ff-only -q "$TASK_BRANCH" 2&gt;&amp;1)" &amp;&amp; exit 0; done</div>
+<div class="l">main moved on while this was checked, bringing it in and checking again</div>
+<div class="l">check: fmt</div>
+<div class="l">check: fmt: ok, 0.5s</div>
+<div class="l">check: clippy</div>
+<div class="l">    <span class="a2">Checking</span> oyez-core v0.4.2 (crates/core)</div>
+<div class="l">    <span class="a2">Checking</span> oyez-app v0.4.2 (crates/app)</div>
+</div>
+<div class="foot"><span>moving to done · 3 more: push, install in Applications, clean its build</span><span class="r"><span><span style="color: var(--text)">land on main</span> 12s</span></span></div>
+</section>
+
+</div>
+<footer style="display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; padding: 8px 16px; border-top: 1px solid var(--hairline); font-size: 12px; flex: none">
+<span style="display: inline-flex; align-items: center; gap: 8px"><span class="dot thinking"></span>2 agents working</span>
+<span aria-hidden="true" style="color: var(--quiet)">·</span>
+<a href="#" style="display: inline-flex; align-items: center; gap: 8px"><span class="dot waiting"></span>1 waiting on you</a>
+<span style="margin-left: auto; display: inline-flex; gap: 16px; color: var(--text-secondary)"><span>task/check-output-sent-once</span></span>
+</footer>
+</div>
+</div>
+</div>
+
+<div style="width: 1440px; box-sizing: border-box; padding: 32px 40px 48px; color: var(--text); font-size: 14px; line-height: 1.5; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 48px">
+
+<!-- 2. The run's two ends: passed, and a step failed. -->
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px">
+
+<div>
+<h2 class="cap">it passed: the task stays in done, the pane until you close it (proposed)</h2>
+<section class="pane" style="height: 480px; border: 1px solid var(--hairline)"><div class="tabs" role="tablist"><span class="tab" role="tab" aria-selected="false">check-output-sent-once.md</span><span class="tab on" role="tab" aria-selected="true">done hooks</span></div>
+<div class="term" style="display: flex; flex-direction: column; justify-content: flex-end">
+<div class="l ok">▍ ✓ land on main · 26s</div>
+<div class="l"> </div>
+<div class="l h">▍ 4 of 6 · push</div>
+<div class="c"><span class="bar">▍</span> GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=1" git -C "$(git worktree list | head -1 | cut -d' ' -f1)" push</div>
+<div class="l">To github.com-xd4v:xd4v/oyez.git</div>
+<div class="l">   88b9ea4..c41e07d  main -&gt; main</div>
+<div class="l ok">▍ ✓ push · 2.3s</div>
+<div class="l"> </div>
+<div class="l h">▍ 5 of 6 · install in Applications</div>
+<div class="c"><span class="bar">▍</span> cd "$(git worktree list | head -1 | cut -d' ' -f1)" &amp;&amp; cargo xtask install</div>
+<div class="l">   <span class="a2">Compiling</span> oyez-app v0.4.2 (crates/app)</div>
+<div class="l">    <span class="a2">Finished</span> `release` profile [optimized] target(s) in 1m 12s</div>
+<div class="l">installed /Applications/oyez.app</div>
+<div class="l ok">▍ ✓ install in Applications · 1m 24s</div>
+<div class="l"> </div>
+<div class="l h">▍ 6 of 6 · clean its build</div>
+<div class="c"><span class="bar">▍</span> cargo clean</div>
+<div class="l">     <span class="a2">Removed</span> 48213 files, 6.1GiB total</div>
+<div class="l ok">▍ ✓ clean its build · 3.8s</div>
+</div>
+<div class="foot"><span>in done · all 6 passed · 2m 37s</span></div>
+</section>
+</div>
+
+<div>
+<h2 class="cap">a step failed: the task back in review, the same pane now the failure's</h2>
+<section class="pane" style="height: 480px; border: 1px solid var(--hairline)"><div class="tabs" role="tablist"><span class="tab" role="tab" aria-selected="false">check-output-sent-once.md</span><span class="tab on" role="tab" aria-selected="true"><span class="dot failed"></span>done hooks</span></div>
+<div class="term" style="display: flex; flex-direction: column; justify-content: flex-end">
+<div class="l">check: test -p oyez-app</div>
+<div class="l">     <span class="a2">Running</span> unittests src/main.rs (target/debug/deps/oyez-3f9a0c2d81e4b7a1)</div>
+<div class="l">running 214 tests</div>
+<div class="l">test check_pane::tests::a_second_send_types_nothing ... <span class="a1">FAILED</span></div>
+<div class="l"> </div>
+<div class="l">failures:</div>
+<div class="l">---- check_pane::tests::a_second_send_types_nothing stdout ----</div>
+<div class="l">panicked at crates/app/src/check_pane.rs:212:9:</div>
+<div class="l">assertion `left == right` failed: one send, one paste</div>
+<div class="l">  left: 2</div>
+<div class="l"> right: 1</div>
+<div class="l"> </div>
+<div class="l">test result: <span class="a1">FAILED</span>. 213 passed; 1 failed; 0 ignored; finished in 4.31s</div>
+<div class="l"><span class="a1">error</span>: test failed, to rerun pass `-p oyez-app --bin oyez`</div>
+<div class="l"><span class="bar">▍</span> <span class="x">× check failed · exit 101 · 53s</span></div>
+<div class="l"><span class="bar">▍</span> <span class="m">not run: land on main, push, install in Applications, clean its build</span></div>
+</div>
+<div class="foot"><span>back in review</span><span class="r"><a href="#">send to Claude Opus 5.5 <span class="k">⌘L</span></a><a href="#">copy</a><a href="#">retry <span class="k">⌘↵</span></a></span></div>
+</section>
+</div>
+
+</div>
+
+<!-- 3. Its tab and its foot, as the run goes. -->
+<div style="display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 40px; align-items: start">
+<div>
+<h2 class="cap">its tab</h2>
+<div style="display: flex; flex-direction: column; gap: 12px">
+<div class="tabs" style="border: 1px solid var(--hairline)"><span class="tab on"><span class="dot automating"></span>done hooks</span><span style="margin-left: auto; padding: 0 12px; display: flex; align-items: center">running</span></div>
+<div class="tabs" style="border: 1px solid var(--hairline)"><span class="tab on">done hooks</span><span style="margin-left: auto; padding: 0 12px; display: flex; align-items: center">passed</span></div>
+<div class="tabs" style="border: 1px solid var(--hairline)"><span class="tab on"><span class="dot failed"></span>done hooks</span><span style="margin-left: auto; padding: 0 12px; display: flex; align-items: center">failed</span></div>
+<div class="tabs" style="border: 1px solid var(--hairline)"><span class="tab on"><span class="dot automating"></span>review hooks</span><span style="margin-left: auto; padding: 0 12px; display: flex; align-items: center">another column's</span></div>
+</div>
+</div>
+<div>
+<h2 class="cap">its foot, as the run goes</h2>
+<div style="display: flex; flex-direction: column; gap: 12px">
+<div style="border: 1px solid var(--hairline)"><div class="foot" style="border-top: 0"><span>moving to done · 3 more: push, install in Applications, clean its build</span><span class="r"><span><span style="color: var(--text)">land on main</span> 12s</span></span></div></div>
+<div style="border: 1px solid var(--hairline)"><div class="foot" style="border-top: 0"><span>moving to done · 1 more: clean its build</span><span class="r"><span><span style="color: var(--text)">install in Applications</span> quiet 1m</span></span></div></div>
+<div style="border: 1px solid var(--hairline)"><div class="foot" style="border-top: 0"><span>in done · all 6 passed · 2m 37s</span></div></div>
+<div style="border: 1px solid var(--hairline)"><div class="foot" style="border-top: 0"><span>back in review</span><span class="r"><a href="#">send to Claude Opus 5.5 <span class="k">⌘L</span></a><a href="#">copy</a><a href="#">retry <span class="k">⌘↵</span></a></span></div></div>
+<div style="border: 1px solid var(--hairline)"><div class="foot" style="border-top: 0"><span>back in review</span><span class="r"><span>sent to Claude Opus 5.5</span><span>copied</span><a href="#">retry <span class="k">⌘↵</span></a></span></div></div>
+<div style="border: 1px solid var(--hairline)"><div class="foot" style="border-top: 0"><span>back in review</span><span class="r"><span class="x">Claude Opus 5.5's pane is gone</span><a href="#">send to Claude Opus 5.5 <span class="k">⌘L</span></a><a href="#">copy</a><a href="#">retry <span class="k">⌘↵</span></a></span></div></div>
+<div style="border: 1px solid var(--hairline)"><div class="foot" style="border-top: 0"><span>stayed in done · moved again while it ran</span><span class="r"><a href="#">send to Claude Opus 5.5 <span class="k">⌘L</span></a><a href="#">copy</a><a href="#">retry <span class="k">⌘↵</span></a></span></div></div>
+</div>
+</div>
+</div>
+
+<!-- 4. Where a click shows it. -->
+<div style="display: grid; grid-template-columns: 300px 320px minmax(0, 1fr); gap: 40px; align-items: start">
+<h2 class="cap" style="margin: 0; padding-top: 12px">a click on its card, its row in Go to, or its meta line shows the pane</h2>
+<div>
+<div style="display: flex; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--hairline); font-size: 12px; color: var(--text-secondary)">done<span>14</span></div>
+<article style="padding: 12px 0; border-bottom: 1px solid var(--hairline); display: grid; grid-template-columns: 6px minmax(0, 1fr); column-gap: 10px; row-gap: 4px; align-items: start; font-size: 12px; background: var(--hover)">
+<span class="dot automating" style="grid-column: 1; margin-top: 6px"></span>
+<span style="grid-column: 2; font-weight: 600">A failed check's output is sent once</span>
+<span style="grid-column: 2; color: var(--text-secondary)">check-output-sent-once · <span style="color: var(--text)">land on main</span> 12s</span>
+</article>
+</div>
+<p class="note" style="margin: 0; padding-top: 12px">Opens the task's space with the hooks pane in front; a space already open brings it to the front of its strip, the keyboard left where it was. A move in a vault not shown opens it there, behind.</p>
+</div>
+
+<!-- 5. Setup's lines, to look the same (open question). -->
+<div class="draft" data-draft="setup's lines in violet text too, so every automation looks the same">
+<h2 class="cap">oyez setup, today and to match</h2>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px">
+<section class="pane" style="border: 1px solid var(--hairline)"><div class="tabs"><span class="tab on">zsh</span><span style="margin-left: auto; padding: 0 12px; display: flex; align-items: center">today</span></div>
+<div class="term">
+<div class="l"><span class="bar">▍</span> <span class="m">api ·</span> ln -sf "$MAIN_CHECKOUT/.env" .env  <span style="color: var(--quiet)">repos.yml</span></div>
+<div class="l"><span class="bar">▍</span> <span class="m">✓ 0.0s</span></div>
+<div class="l"><span class="bar">▍</span> <span class="m">web ·</span> npm install  <span style="color: var(--quiet)">repos.yml</span></div>
+<div class="l">added 412 packages in 9s</div>
+<div class="l"><span class="bar">▍</span> <span class="m">✓ 9.2s</span></div>
+</div></section>
+<section class="pane" style="border: 1px solid var(--hairline)"><div class="tabs"><span class="tab on">zsh</span><span style="margin-left: auto; padding: 0 12px; display: flex; align-items: center">to match</span></div>
+<div class="term">
+<div class="l h">▍ 1 of 2 · api</div>
+<div class="c"><span class="bar">▍</span> ln -sf "$MAIN_CHECKOUT/.env" .env</div>
+<div class="l ok">▍ ✓ api · 0.0s</div>
+<div class="l h">▍ 2 of 2 · web</div>
+<div class="c"><span class="bar">▍</span> npm install</div>
+<div class="l">added 412 packages in 9s</div>
+<div class="l ok">▍ ✓ web · 9.2s</div>
+</div></section>
+</div>
+</div>
+
+<div style="border-top: 1px solid var(--hairline); padding-top: 16px">
+<h2 class="cap">rules</h2>
+<ul style="margin: 0; padding-left: 18px; font-size: 12px; color: var(--text-secondary); max-width: 110ch">
+<li style="margin-bottom: 6px">A move whose column has hooks opens one pane for the run, beside the agent's, the keyboard left where it was: its own pane with room, else a tab of the pane next to it. Its tab is the column's name, <span style="color: var(--text)">done hooks</span>, with the task's dot: violet while it runs, coral when a step failed, none once all passed.</li>
+<li style="margin-bottom: 6px">Each step starts on a heading oyez writes in violet, <span class="ok">▍ 2 of 6 · check</span>, its command on the line under it in grey, after the violet bar, cut at the pane's width as it starts (whole in board.yml, and in the confirmation). Its output follows, a real terminal's, colours kept, 10,000 lines at most. Its end is one line: <span class="ok">▍ ✓ check · 41s</span>, or <span class="x">× check failed · exit 101 · 53s</span> after the violet bar.</li>
+<li style="margin-bottom: 6px">The foot says where the task is and what is left: <span style="color: var(--text)">moving to done · 3 more: …</span> and the running step with its time, the card's words; then <span style="color: var(--text)">in done</span> or <span style="color: var(--text)">back in review</span>. A failure's foot has the three actions, blue text, none solid: send to the agent ⌘L (once, then grey), copy (the step's name, command and output), retry ⌘↵ (from the step that failed; it goes on in the same pane, under a <span class="ok">▍ retry from check</span> line).</li>
+<li style="margin-bottom: 6px">A run that passed stays with its ✓ lines until ⌘W or the task's next move (proposed; the other way: it folds away a few seconds after, as an agent's run pane does). A failed one stays until ⌘W, which lets the failure go, a retry that passes, or the next move, which replaces it. A running or failed run is kept with the space and comes back after a relaunch.</li>
+<li>The pane is read only: a hook has no terminal to answer, so no caret.</li>
+</ul>
+</div>
+
+</div>
+</body>
+</html>

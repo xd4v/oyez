@@ -539,9 +539,11 @@ pub mod layout {
     pub const CHECKBOX: f32 = 12.0;
     pub const CHECKBOX_RADIUS: f32 = 3.0;
     pub const CHECKBOX_GAP: f32 = S8;
-    /// A hook's output (`oyez-check-failed`): its padding, as a terminal's, and its foot's.
-    pub const CHECK_PAD: (f32, f32) = (S16, S16);
-    pub const CHECK_FOOT_PAD: (f32, f32) = (12.0, S16);
+    /// A column's run of hooks (`oyez-hooks-pane`): its foot's padding, the gap between what it
+    /// says, and between a link and its keys.
+    pub const HOOKS_FOOT_PAD: (f32, f32) = (S8, S16);
+    pub const HOOKS_FOOT_GAP: f32 = S16;
+    pub const HOOKS_LINK_GAP: f32 = 6.0;
     /// A dialog that asks first (`oyez-task-delete`): its width, how far down, its padding
     /// (vertical, horizontal), and its lines' padding and label column (`14ch` at the meta size).
     pub const DIALOG_WIDTH: f32 = 480.0;

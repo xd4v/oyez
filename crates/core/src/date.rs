@@ -50,6 +50,20 @@ pub fn short(elapsed: std::time::Duration) -> String {
     }
 }
 
+/// How long until `short(elapsed)` next reads differently: its count of seconds, minutes, hours
+/// or days ticks. What a label waits for to be drawn again, rather than every second.
+pub fn until_short_changes(elapsed: std::time::Duration) -> std::time::Duration {
+    let unit: u64 = match elapsed.as_secs() {
+        0..60 => 1,
+        60..3600 => 60,
+        3600..86_400 => 3600,
+        _ => 86_400,
+    };
+    let unit = std::time::Duration::from_secs(unit);
+    let into = std::time::Duration::from_nanos((elapsed.as_nanos() % unit.as_nanos()) as u64);
+    unit - into
+}
+
 /// How long something ran, to the second, the way a finished run says it: `6.2s`, `42s`,
 /// `2m 14s`, `1h 02m`. Rounded down.
 pub fn clock(elapsed: std::time::Duration) -> String {
@@ -79,6 +93,18 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_short_count_is_said_again_only_once_it_reads_differently() {
+        let secs = Duration::from_secs;
+        assert_eq!(until_short_changes(Duration::from_millis(12_400)), Duration::from_millis(600), "12s, then 13s");
+        assert_eq!(until_short_changes(secs(59)), secs(1), "59s, then 1m");
+        assert_eq!(until_short_changes(secs(61)), secs(59), "1m until 2m");
+        assert_eq!(until_short_changes(secs(3599)), secs(1), "59m, then 1h");
+        assert_eq!(until_short_changes(secs(3600 + 30)), secs(3570));
+        assert_eq!(until_short_changes(secs(86_400 + 5)), secs(86_395), "days");
+    }
 
     #[test]
     fn a_run_s_time_reads_to_the_second() {

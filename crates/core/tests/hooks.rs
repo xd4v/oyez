@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::TempDir;
-use oyez_core::hooks::{Outcome, Place, Runner, Step, run_all, steps};
+use oyez_core::hooks::{Outcome, Place, Runner, Step, Watch, run_all, run_watched, steps};
 
 fn runner(timeout: Duration) -> Runner {
     Runner {
@@ -38,6 +38,29 @@ fn hooks_run_in_order_with_the_task_s_environment_and_their_tail_kept() {
     assert_eq!(ran.iter().map(|r| r.outcome.clone()).collect::<Vec<_>>(), [Outcome::Ok, Outcome::Ok]);
     assert_eq!((ran[0].tail.as_str(), ran[1].tail.as_str()), ("one", "task fix-auth"));
     assert_eq!(told, ["echo one", "echo \"task $TASK_ID\""], "told as each ends");
+}
+
+#[test]
+fn a_hook_writes_to_a_terminal_its_output_watched_as_it_comes_its_tail_plain() {
+    use std::sync::{Arc, Mutex};
+    let dir = TempDir::new();
+    let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let watch = Watch {
+        columns: 123,
+        out: Arc::new({
+            let seen = seen.clone();
+            move |bytes: &[u8]| seen.lock().unwrap().extend_from_slice(bytes)
+        }),
+    };
+    let step = steps(
+        &hooks(&["test -t 1 && echo tty; tput cols; printf '\\033[32mok\\033[0m\\n'; printf 'one\\rtwo\\n' >&2"]),
+        &here(&dir),
+    );
+    let ran = run_watched(step[0].clone(), &runner(Duration::from_secs(10)), Some(&watch));
+    assert_eq!(ran.outcome, Outcome::Ok);
+    let seen = String::from_utf8(seen.lock().unwrap().clone()).unwrap();
+    assert_eq!(seen, "tty\r\n123\r\n\x1b[32mok\x1b[0m\r\none\rtwo\r\n", "as a terminal shows it, colours kept");
+    assert_eq!(ran.tail, "tty\n123\nok\ntwo", "its tail as text: what results and agents read");
 }
 
 #[test]
@@ -188,9 +211,53 @@ fn a_hook_run_is_handed_what_is_its_own_alone() {
     let config = "columns: [todo, done]\nhooks:\n  on_status:\n    done: [\"echo \\\"[$OYEZ_SECRET|$OYEZ_PANE]\\\" >> $OYEZ_VAULT/said\"]\n";
     let done = prepare(&vault, &machine(&dir), &run("done", config));
     let handed = [("OYEZ_SECRET".to_string(), "its-own".to_string())];
-    assert!(done.run_hook_with(0, &handed).iter().all(|ran| ran.outcome == Outcome::Ok));
+    assert!(done.run_hook_with(0, &handed, None).iter().all(|ran| ran.outcome == Outcome::Ok));
     assert!(done.run_hook(0).iter().all(|ran| ran.outcome == Outcome::Ok));
     assert_eq!(fs::read_to_string(vault.join("said")).unwrap(), "[its-own|]\n[|]\n", "the next run is not handed it");
+}
+
+#[test]
+fn a_watched_hook_is_written_as_its_pane_shows_it_headed_and_ended() {
+    use oyez_core::histories::plain;
+    use oyez_core::hooks::prepare;
+    use std::sync::{Arc, Mutex};
+    let dir = TempDir::new();
+    let vault = dir.0.join("vault");
+    fs::create_dir_all(&vault).unwrap();
+    let config = "columns: [todo, done]\nhooks:\n  on_status:\n    done:\n      - name: check\n        cmd: echo checked\n      - name: push\n        cmd: echo refused >&2; exit 1\n";
+    let done = prepare(&vault, &machine(&dir), &run("done", config));
+    let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let out = {
+        let seen = seen.clone();
+        Arc::new(move |bytes: &[u8]| seen.lock().unwrap().extend_from_slice(bytes))
+    };
+    let watch = Watch { columns: 80, out };
+    assert!(done.run_hook_with(0, &[], Some(&watch)).iter().all(|ran| ran.outcome == Outcome::Ok));
+    assert_eq!(done.run_hook_with(1, &[], Some(&watch))[0].outcome, Outcome::Failed(Some(1)));
+    let shown = plain(&String::from_utf8(seen.lock().unwrap().clone()).unwrap());
+    // Each end without its time, which varies.
+    fn untimed(line: &str) -> &str {
+        match line.starts_with("\u{258d} \u{2713}") || line.starts_with("\u{258d} \u{d7}") {
+            true => line.rsplit_once(" \u{b7} ").map_or(line, |(said, _)| said),
+            false => line,
+        }
+    }
+    let ends: Vec<&str> = shown.lines().map(untimed).collect();
+    assert_eq!(
+        ends,
+        [
+            "\u{258d} 1 of 2 \u{b7} check",
+            "\u{258d} echo checked",
+            "checked",
+            "\u{258d} \u{2713} check",
+            "",
+            "\u{258d} 2 of 2 \u{b7} push",
+            "\u{258d} echo refused >&2; exit 1",
+            "refused",
+            "\u{258d} \u{d7} push failed \u{b7} exit 1",
+        ],
+        "{shown}"
+    );
 }
 
 #[test]

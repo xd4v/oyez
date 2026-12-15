@@ -52,9 +52,12 @@ pub struct Options {
 }
 
 pub struct Session {
-    pid: u32,
+    /// Its program; none for a session it is fed (`Session::fed`).
+    pid: Option<u32>,
     term: Arc<FairMutex<Term<Listener>>>,
-    sender: EventLoopSender,
+    sender: Option<EventLoopSender>,
+    /// What writes into a session with no program.
+    feeder: Option<Feeder>,
     state: Arc<Mutex<State>>,
     wakeup: Wakeup,
     size: GridSize,
@@ -602,9 +605,10 @@ impl Session {
         lock(&state).sender = Some(sender.clone());
         event_loop.spawn();
         Ok(Session {
-            pid,
+            pid: Some(pid),
             term,
-            sender,
+            sender: Some(sender),
+            feeder: None,
             state,
             wakeup,
             size: options.size,
@@ -616,21 +620,67 @@ impl Session {
         })
     }
 
+    /// A session with no program: it shows what it is fed (`feeder`), from any thread, as a
+    /// terminal shows a program's output; nothing reads what is typed into it. A hook's run is
+    /// shown so (`hook_run`), each of its programs on a terminal of its own.
+    pub fn fed(options: Options) -> Session {
+        let window = window_size(options.size, options.cell_width, options.cell_height);
+        let wakeup = Wakeup::new();
+        let state = Arc::new(Mutex::new(State {
+            title: None,
+            bell: false,
+            exit_code: None,
+            sender: None,
+            palette: options.palette,
+            window,
+            commands: VecDeque::new(),
+            shell_cwd: None,
+            at_prompt: false,
+            clear_asked_at: None,
+            running: None,
+            last_output: Instant::now(),
+        }));
+        let clearing = Arc::new(Clearing::default());
+        let listener = Listener { wakeup: wakeup.clone(), state: state.clone(), clearing: clearing.clone() };
+        let mut term = screen::new_term(options.size.columns, options.size.lines, options.scrollback, listener);
+        let mut parser = Processor::<StdSyncHandler>::new();
+        parser.advance(&mut term, &options.restore);
+        let term = Arc::new(FairMutex::new(term));
+        let feeder = Feeder { term: term.clone(), parser: Arc::new(Mutex::new(parser)), wakeup: wakeup.clone() };
+        Session {
+            pid: None,
+            term,
+            sender: None,
+            feeder: Some(feeder),
+            state,
+            wakeup,
+            size: options.size,
+            palette: options.palette,
+            scrolled: AtomicBool::new(false),
+            clearing,
+            redraw_all: AtomicBool::new(false),
+            images: Arc::new(Mutex::new(graphics::Store::default())),
+        }
+    }
+
+    /// What writes into it, when it has no program (`fed`).
+    pub fn feeder(&self) -> Option<Feeder> {
+        self.feeder.clone()
+    }
+
     /// The program's process, while it runs: its folder can be asked of it ([`working_directory`]).
     pub fn pid(&self) -> Option<u32> {
-        self.exit_code().is_none().then_some(self.pid)
+        self.pid.filter(|_| self.exit_code().is_none())
     }
 
     /// Bytes for the program, in order. Typing returns the screen to its live end, as in any
     /// terminal. `false` once the program has exited.
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) -> bool {
-        if self.exit_code().is_some() {
-            return false;
-        }
+        let Some(sender) = self.sender.as_ref().filter(|_| self.exit_code().is_none()) else { return false };
         if self.scrolled.swap(false, Ordering::Relaxed) {
             screen::scroll_to_bottom(&mut self.term.lock());
         }
-        self.sender.send(Msg::Input(bytes.into())).is_ok()
+        sender.send(Msg::Input(bytes.into())).is_ok()
     }
 
     /// Fits the terminal and the program to a new grid. Nothing happens if the size is the same.
@@ -646,7 +696,9 @@ impl Session {
             state.window
         };
         // A program that already exited has no size to learn.
-        let _ = self.sender.send(Msg::Resize(window));
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Msg::Resize(window));
+        }
     }
 
     /// A cell's size in pixels, as the view measured it: what a program asking is told, and what
@@ -661,7 +713,9 @@ impl Session {
             state.window
         };
         // The PTY's size carries it too; a program that already exited has none to learn.
-        let _ = self.sender.send(Msg::Resize(window));
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Msg::Resize(window));
+        }
     }
 
     /// An image's placement, by the number its placeholder cells carry, while it is kept.
@@ -844,6 +898,32 @@ impl Session {
     }
 }
 
+/// Writes into a session with no program (`Session::fed`), from any thread: what it is fed is
+/// parsed as a program's output would be, then drawn at the next frame.
+#[derive(Clone)]
+pub struct Feeder {
+    term: Arc<FairMutex<Term<Listener>>>,
+    parser: Arc<Mutex<Processor<StdSyncHandler>>>,
+    wakeup: Wakeup,
+}
+
+impl Feeder {
+    pub fn feed(&self, bytes: &[u8]) {
+        {
+            // In the order fed: one writer at a time, the emulator held only while it parses.
+            let mut parser = lock(&self.parser);
+            parser.advance(&mut *self.term.lock(), bytes);
+        }
+        self.wakeup.signal();
+    }
+
+    /// How wide it is now, in cells.
+    pub fn columns(&self) -> usize {
+        use alacritty_terminal::grid::Dimensions;
+        self.term.lock().columns()
+    }
+}
+
 /// Reads a pane's screen and history from any thread.
 pub struct Reader(Arc<FairMutex<Term<Listener>>>);
 
@@ -880,7 +960,9 @@ impl Reader {
 impl Drop for Session {
     fn drop(&mut self) {
         // The reader thread may have stopped already, with the program.
-        let _ = self.sender.send(Msg::Shutdown);
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Msg::Shutdown);
+        }
         self.wakeup.close();
     }
 }
