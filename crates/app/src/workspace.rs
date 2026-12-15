@@ -910,15 +910,20 @@ impl Workspace {
     ) -> Entity<HooksPane> {
         self.drop_run(task, window, cx);
         let run = cx.new(|cx| HooksPane::new(column, Vec::new(), window, cx));
+        self.adopt_run(task, run.clone(), window, cx);
+        run
+    }
+
+    /// `run` as `task`'s run of hooks, its retry heard, shown in its space if open.
+    fn adopt_run(&mut self, task: &TaskId, run: Entity<HooksPane>, window: &mut Window, cx: &mut Context<Self>) {
         let retried = task.clone();
         let subscription = cx.subscribe_in(&run, window, move |workspace, _, event: &HooksEvent, window, cx| {
             if let HooksEvent::Retry = event {
                 workspace.retry_move(&retried, window, cx);
             }
         });
-        self.runs.insert(task.clone(), (run.clone(), subscription));
+        self.runs.insert(task.clone(), (run, subscription));
         self.show_run(task, false, window, cx);
-        run
     }
 
     /// A task's run of hooks, shown in its space if open; `front`, focused there (its task clicked
@@ -1076,13 +1081,6 @@ impl Workspace {
         }
         let run = cx.new(|cx| HooksPane::new(&kept.to, kept.output, window, cx));
         run.update(cx, |run, cx| run.failed(kept.foot, kept.copy, kept.message, cx));
-        let retried = task.clone();
-        let subscription = cx.subscribe_in(&run, window, move |workspace, _, event: &HooksEvent, window, cx| {
-            if let HooksEvent::Retry = event {
-                workspace.retry_move(&retried, window, cx);
-            }
-        });
-        self.runs.insert(task.clone(), (run, subscription));
         self.move_ids += 1;
         let moving = Moving {
             id: self.move_ids,
@@ -1101,7 +1099,7 @@ impl Workspace {
             waiting: false,
         };
         self.stopped.insert(task.clone(), Stopped { moving, back: kept.back, hook: kept.hook, failed: kept.failed });
-        self.show_run(&task, false, window, cx);
+        self.adopt_run(&task, run, window, cx);
         cx.notify();
     }
 
@@ -5277,7 +5275,7 @@ mod tests {
         let [(_, kept)] = kept.as_slice() else { panic!("one run kept: {kept:?}") };
         assert_eq!((kept.at, kept.back.as_deref(), kept.failed.as_str()), (1, None, "second stopped when oyez quit"));
         assert_eq!(kept.foot, "in done \u{b7} stopped when oyez quit");
-        let shown = oyez_core::hooks::plain(&String::from_utf8_lossy(&kept.output));
+        let shown = oyez_core::histories::plain(&String::from_utf8_lossy(&kept.output));
         assert!(
             shown.contains("one") && shown.trim_end().ends_with("\u{258d} \u{d7} second stopped when oyez quit"),
             "{shown}"

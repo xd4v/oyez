@@ -97,9 +97,9 @@ pub fn steps(hooks: &[Hook], places: &[Place]) -> Vec<Step> {
 }
 
 /// The last `TAIL_LINES` lines of `output`, within `TAIL_BYTES`, as text: as a terminal shows it
-/// (`plain`), what results and agents read.
+/// (`histories::plain`), what results and agents read.
 pub fn tail(output: &[u8]) -> String {
-    let text = plain(&String::from_utf8_lossy(output));
+    let text = crate::histories::plain(&String::from_utf8_lossy(output));
     let lines: Vec<&str> = text.trim_end_matches('\n').lines().collect();
     let mut kept = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
     if kept.len() > TAIL_BYTES {
@@ -107,45 +107,6 @@ pub fn tail(output: &[u8]) -> String {
         kept.drain(..cut);
     }
     kept
-}
-
-/// What a terminal's output says as text: its escapes (colours, titles, the cursor's moves) left
-/// out, a line written over after a carriage return (a progress bar) only as it was left.
-pub fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    // Where the line being written starts in `out`: a carriage return writes over it.
-    let mut line = 0;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.next() {
-                // A control sequence: its parameters, up to its final byte.
-                Some('[') => while chars.next().is_some_and(|c| !('\x40'..='\x7e').contains(&c)) {},
-                // A string (a title, a link, a folder): up to its bell or its string terminator.
-                Some(']' | 'P' | '_' | '^') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
-                            break;
-                        }
-                    }
-                }
-                // A character set chosen: its one byte more.
-                Some('(' | ')' | '*' | '+') => {
-                    chars.next();
-                }
-                _ => {}
-            },
-            '\r' if chars.peek() == Some(&'\n') => {}
-            '\r' => out.truncate(line),
-            '\n' => {
-                out.push('\n');
-                line = out.len();
-            }
-            c if c.is_control() && c != '\t' => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// Runs `steps` in order, `told` after each, stopping at the first that does not go ok: the rest
@@ -496,15 +457,6 @@ mod tests {
             said,
             [("cargo test", "api"), ("cargo test", "web"), ("gh pr create", "api"), ("gh pr create", "web")]
         );
-    }
-
-    #[test]
-    fn a_terminal_s_output_reads_as_the_text_it_shows() {
-        assert_eq!(plain("\x1b[1m\x1b[32mCompiling\x1b[0m oyez\r\n"), "Compiling oyez\n", "colours");
-        assert_eq!(plain("Building [=> ] 1/3\rBuilding [==>] 3/3\r\ndone"), "Building [==>] 3/3\ndone", "a bar");
-        assert_eq!(plain("\x1b]0;title\x07a\x1b]8;;https://x\x1b\\b\x1b]8;;\x1b\\"), "ab", "titles, links");
-        assert_eq!(plain("\x1b(Ba\tb\x07\x1b[2K\x1b[1Gc"), "a\tbc", "a charset, a bell, a line cleared");
-        assert_eq!(plain("one\ntwo\r"), "one\n", "a line left empty");
     }
 
     #[test]

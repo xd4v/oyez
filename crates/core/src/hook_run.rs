@@ -236,7 +236,7 @@ mod tests {
 
     /// What a line shows, its colours left out.
     fn shown(line: &str) -> String {
-        crate::hooks::plain(line)
+        crate::histories::plain(line)
     }
 
     fn ran(outcome: Outcome, repo: Option<&str>, secs: u64) -> Ran {

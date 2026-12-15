@@ -218,7 +218,8 @@ fn a_hook_run_is_handed_what_is_its_own_alone() {
 
 #[test]
 fn a_watched_hook_is_written_as_its_pane_shows_it_headed_and_ended() {
-    use oyez_core::hooks::{plain, prepare};
+    use oyez_core::histories::plain;
+    use oyez_core::hooks::prepare;
     use std::sync::{Arc, Mutex};
     let dir = TempDir::new();
     let vault = dir.0.join("vault");

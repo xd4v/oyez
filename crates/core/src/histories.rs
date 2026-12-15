@@ -119,26 +119,46 @@ pub fn text(history: &[u8]) -> Vec<String> {
     if history.is_empty() {
         return Vec::new();
     }
-    let mut plain = Vec::with_capacity(history.len());
-    let mut at = 0;
-    while at < history.len() {
-        match history[at] {
-            // `ESC [ … m` and any other CSI: its parameters, then its final byte.
-            0x1b if history.get(at + 1) == Some(&b'[') => {
-                at += 2;
-                while at < history.len() && !(0x40..=0x7e).contains(&history[at]) {
-                    at += 1;
+    plain(&String::from_utf8_lossy(history)).split('\n').map(String::from).collect()
+}
+
+/// What a terminal's output says as text: its escapes (colours, titles, the cursor's moves) left
+/// out, a line written over after a carriage return (a progress bar) only as it was left.
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // Where the line being written starts in `out`: a carriage return writes over it.
+    let mut line = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                // A control sequence: its parameters, up to its final byte.
+                Some('[') => while chars.next().is_some_and(|c| !('\x40'..='\x7e').contains(&c)) {},
+                // A string (a title, a link, a folder): up to its bell or its string terminator.
+                Some(']' | 'P' | '_' | '^') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
                 }
-                at += 1;
+                // A character set chosen: its one byte more.
+                Some('(' | ')' | '*' | '+') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\r' => out.truncate(line),
+            '\n' => {
+                out.push('\n');
+                line = out.len();
             }
-            0x1b => at += 2,
-            byte => {
-                plain.push(byte);
-                at += 1;
-            }
+            c if c.is_control() && c != '\t' => {}
+            c => out.push(c),
         }
     }
-    String::from_utf8_lossy(&plain).split("\r\n").map(String::from).collect()
+    out
 }
 
 /// Forgets every history kept for the vault at `vault`: a vault made there anew (the first run)
@@ -231,6 +251,15 @@ mod tests {
         assert!(!task_dir.exists(), "the task gone: its histories too");
         assert!(load(&root.join("never")).is_empty(), "nothing kept: nothing");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_terminal_s_output_reads_as_the_text_it_shows() {
+        assert_eq!(plain("\x1b[1m\x1b[32mCompiling\x1b[0m oyez\r\n"), "Compiling oyez\n", "colours");
+        assert_eq!(plain("Building [=> ] 1/3\rBuilding [==>] 3/3\r\ndone"), "Building [==>] 3/3\ndone", "a bar");
+        assert_eq!(plain("\x1b]0;title\x07a\x1b]8;;https://x\x1b\\b\x1b]8;;\x1b\\"), "ab", "titles, links");
+        assert_eq!(plain("\x1b(Ba\tb\x07\x1b[2K\x1b[1Gc"), "a\tbc", "a charset, a bell, a line cleared");
+        assert_eq!(plain("one\ntwo\r"), "one\n", "a line left empty");
     }
 
     #[test]
