@@ -154,8 +154,9 @@ judge the work in the task's space, and your board decides what moving on means.
   talking to the agent, not filing comments.
 - Your board's own checks (`cargo test`, `git push`, `gh pr create`) run when a task lands in a
   column, one line each: `✓ cargo test · 41 passed`. The card moves at once and its dot breathes
-  violet while they run; one that fails takes the task back where it came from, in coral, its
-  output beside the agent, one ⌘L from being sent to it (§9, §11).
+  violet while they run, each in a pane of the task as it goes: its name in violet, its output,
+  its end, and what is left. One that fails takes the task back where it came from, in coral, the
+  same pane now the failure's, one ⌘L from being sent to its agent (§9, §11).
 
 **Worth:** the pull request your team reads is one you already trust. GitHub stays where your
 team reviews; oyez is where you decide the work is ready to go there. The diff is the pass
@@ -295,7 +296,7 @@ silent (Volume, §8 here): no capitals, no wordmark, no slogans.
   `quiet 1m`, `testing 16s`. A fact, then its action, after a middle dot:
   `no agents connected · connect`.
 - **Silence when all is well.** "The sync you don't see is the good sync": the status bar speaks
-  only when something is off, and passing hooks say nothing.
+  only when something is off; a run of hooks shows in its task's pane, and nowhere else.
 - **A failure says what, then why**, in coral, never only in a log:
   `Not moved to done: cargo test failed  back in review · nothing else ran`.
 - **Numbers say what was done:** `freed 47 GB from 9 merged tasks' copies`,
@@ -539,6 +540,7 @@ surface, it is a bug.
 | saved views and filters                                                                  | 5 December 2026 (revamp item 11, §6)                           | `1 waiting on you` and ⇧⌘U                                                 |
 | a "ready for review" notification                                                        | 6 December 2026 (§7)                                           | a turn over is a banner like any (`pi finished`)                           |
 | `at` as the command                                                                      | §2                                                             | `oyez`                                                                     |
+| "passing hooks say nothing"; a hook's output shown only when it fails, beside the agent  | 14 December 2026 (David), hooks run in a pane of the task (§9) | a run of hooks shows in its task's pane as it goes, and nowhere else       |
 
 ---
 
