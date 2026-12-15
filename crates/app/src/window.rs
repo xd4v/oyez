@@ -384,6 +384,16 @@ fn note_element(note: Note, workspace: &Entity<Workspace>) -> gpui::AnyElement {
             .child(said)
             .children(failed.map(|failed| div().text_color(colour::FAILED).child(failed)))
             .into_any_element(),
+        // `copied`, then what was, in the text's tone, a link's gap apart (`oyez-pane-names`).
+        Note::Copied { what } => right
+            .debug_selector(|| "copied".into())
+            .gap(px(layout::STATUS_LINK_GAP))
+            .text_color(colour::TEXT_SECONDARY)
+            .child(div().flex_none().child("copied"))
+            .child(
+                div().debug_selector(|| "copied-what".into()).min_w_0().truncate().text_color(colour::TEXT).child(what),
+            )
+            .into_any_element(),
         Note::DeleteFailed { file, why, .. } => {
             let workspace = workspace.clone();
             right

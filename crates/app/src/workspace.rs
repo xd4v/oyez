@@ -84,8 +84,19 @@ actions!(
 /// anything (in coral); or a delete that failed, with retry (`oyez-task-delete-failed`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Note {
-    Done { said: String, failed: Option<String> },
-    DeleteFailed { task: TaskId, file: String, why: String },
+    Done {
+        said: String,
+        failed: Option<String>,
+    },
+    /// ⌘L copied `what` (`oyez-pane-names`): `copied` in grey, what in the text's tone.
+    Copied {
+        what: String,
+    },
+    DeleteFailed {
+        task: TaskId,
+        file: String,
+        why: String,
+    },
 }
 
 pub struct Workspace {
@@ -2316,7 +2327,7 @@ impl Workspace {
                     cx.notify();
                 }));
                 workspace._subscriptions.push(cx.subscribe(&space, |workspace, _, copied: &AddressCopied, cx| {
-                    workspace.note = Some(Note::Done { said: format!("copied {}", copied.0), failed: None });
+                    workspace.note = Some(Note::Copied { what: copied.0.clone() });
                     cx.notify();
                 }));
                 let rung = task.clone();
@@ -5735,7 +5746,8 @@ mod tests {
         let space = workspace.read_with(cx, |w, _| w.space(&task("drag-cards")).cloned()).expect("started");
         space.update(cx, |_, cx| cx.emit(AddressCopied("drag-cards/fabu".into())));
         settle(cx);
-        let said = Note::Done { said: "copied drag-cards/fabu".into(), failed: None };
+        // `copied` in grey, what was copied in the text's tone (`oyez-pane-names`).
+        let said = Note::Copied { what: "drag-cards/fabu".into() };
         assert_eq!(workspace.read_with(cx, |w, _| w.note().cloned()), Some(said));
     }
 

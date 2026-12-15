@@ -54,9 +54,15 @@ pub fn name(label: impl Into<SharedString>) -> Div {
         .child(label.into())
 }
 
-/// A terminal's name, in its tab or its header: its handle, then what it is for in grey, the
-/// tab's gap between them, as `oyez-pane-names` draws it; what it is for cut first.
-pub fn named(handle: SharedString, what_for: Option<SharedString>) -> Div {
+/// The tone of a terminal's handle: the text's where its tab is bright (shown, under the pointer,
+/// waiting on you) and in its pane's header, else the tab's grey.
+pub fn handle_tone(bright: bool) -> gpui::Rgba {
+    if bright { colour::TEXT } else { colour::TEXT_SECONDARY }
+}
+
+/// A terminal's name, in its tab or its header: its handle (in `handle_tone`), then what it is for
+/// in grey, the tab's gap between them, as `oyez-pane-names` draws it; what it is for cut first.
+pub fn named(handle: SharedString, what_for: Option<SharedString>, bright: bool) -> Div {
     div()
         .debug_selector(|| "pane-name".into())
         .min_w_0()
@@ -64,7 +70,7 @@ pub fn named(handle: SharedString, what_for: Option<SharedString>) -> Div {
         .flex()
         .items_center()
         .gap(px(layout::TAB_GAP))
-        .child(div().debug_selector(|| "pane-handle".into()).flex_none().child(handle))
+        .child(div().debug_selector(|| "pane-handle".into()).flex_none().text_color(handle_tone(bright)).child(handle))
         .children(what_for.map(|what_for| {
             div()
                 .debug_selector(|| "pane-what-for".into())
@@ -142,5 +148,12 @@ mod tests {
         let link = editor_style().highlight_styles.style("link_text").expect("a link's style");
         assert_eq!(link.color, Some(colour::YOU.into()));
         assert_eq!(editor_style().highlight_styles.style("keyword"), None, "nothing else: one family, two tones");
+    }
+
+    #[test]
+    fn a_handle_is_in_the_text_s_tone_where_its_tab_is_bright_else_the_tab_s_grey() {
+        // `oyez-pane-names`: `tamo` in var(--text), `claude` beside it in var(--text-secondary).
+        assert_eq!(handle_tone(true), colour::TEXT);
+        assert_eq!(handle_tone(false), colour::TEXT_SECONDARY);
     }
 }

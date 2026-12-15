@@ -1481,7 +1481,8 @@ impl Render for TerminalView {
                 // At the right: what its agent is doing, else the command running at the prompt.
                 None => {
                     let name = match &self.handle {
-                        Some(handle) => crate::pane::named(handle.clone(), self.what_for()),
+                        // Its header is its one tab, shown: bright.
+                        Some(handle) => crate::pane::named(handle.clone(), self.what_for(), true),
                         None => crate::pane::name(self.header_name()),
                     };
                     header.child(name).children(self.header_right_element())

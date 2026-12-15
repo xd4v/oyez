@@ -127,7 +127,8 @@ impl Render for TabPreview {
             .children(self.face.dot.map(|state| dot(state, id, cx.reduce_motion())))
             .child(match self.face.handle.clone() {
                 Some(handle) => {
-                    crate::pane::named(handle, (!self.face.label.is_empty()).then(|| self.face.label.clone()))
+                    let what_for = (!self.face.label.is_empty()).then(|| self.face.label.clone());
+                    crate::pane::named(handle, what_for, true)
                 }
                 None => div().child(self.face.label.clone()),
             })
@@ -2358,7 +2359,7 @@ impl SpaceView {
             None => match face.handle.clone() {
                 Some(handle) => {
                     let what_for = (!face.label.is_empty()).then(|| face.label.clone());
-                    crate::pane::named(handle, what_for).into_any_element()
+                    crate::pane::named(handle, what_for, bright).into_any_element()
                 }
                 None => {
                     let unsaved = if face.unsaved { "*" } else { "" };
