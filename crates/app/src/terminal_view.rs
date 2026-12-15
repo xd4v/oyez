@@ -589,11 +589,10 @@ impl TerminalView {
         if self.handle.is_none() {
             return Some(self.header_name().to_string());
         }
-        let name = self.name.as_deref().map(str::trim).filter(|name| !name.is_empty());
         let line = self.running.as_ref().and_then(|(_, _, running)| running.line.as_deref());
         let run = self.run.as_ref().map(|run| run.command.as_str());
         let agent = self.agent.as_ref().and_then(|agent| agent.harness.as_deref());
-        name.or(line).or(run).or(agent).map(String::from)
+        oyez_core::pane_handles::what_for_whole(self.name.as_deref(), line.or(run), agent)
     }
 
     /// What it is for, beside its handle in grey: the name given it, else what runs in it, else its

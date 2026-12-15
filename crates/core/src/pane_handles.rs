@@ -127,8 +127,14 @@ pub fn find(named: &str, task: &TaskId, handles: &BTreeMap<PaneId, String>) -> R
 /// `name`), else the program running in it, else its agent's (`claude` for one shell integration
 /// does not see); nothing when it runs nothing.
 pub fn what_for(name: Option<&str>, running: Option<&str>, agent: Option<&str>) -> Option<String> {
+    what_for_whole(name, running.and_then(program), agent)
+}
+
+/// What a pane is for as an agent is told it: as `what_for`, a command whole (`cargo test
+/// --workspace`).
+pub fn what_for_whole(name: Option<&str>, running: Option<&str>, agent: Option<&str>) -> Option<String> {
     let name = name.map(str::trim).filter(|name| !name.is_empty());
-    name.or_else(|| running.and_then(program)).or(agent).map(String::from)
+    name.or(running).or(agent).map(String::from)
 }
 
 /// The program a command line runs: its first word, its folder dropped, the variables set before
@@ -219,6 +225,16 @@ mod tests {
         assert_eq!(what_for(None, Some("cargo test --workspace"), Some("claude")).as_deref(), Some("cargo"));
         assert_eq!(what_for(None, None, Some("pi")).as_deref(), Some("pi"));
         assert_eq!(what_for(None, None, None), None, "a shell at its prompt: the handle alone");
+    }
+
+    #[test]
+    fn a_pane_is_said_to_an_agent_with_its_command_whole() {
+        assert_eq!(
+            what_for_whole(None, Some("cargo test --workspace"), Some("claude")).as_deref(),
+            Some("cargo test --workspace")
+        );
+        assert_eq!(what_for_whole(Some("dev server"), Some("nodemon app.js"), None).as_deref(), Some("dev server"));
+        assert_eq!(what_for_whole(Some(" "), None, Some("pi")).as_deref(), Some("pi"));
     }
 
     #[test]
