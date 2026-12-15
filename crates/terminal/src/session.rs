@@ -930,14 +930,17 @@ impl Session {
 
     /// Clears the pane, screen and scrollback, keeping the prompt being typed on (⌘K). At one of
     /// our prompts the shell is sent `CLEAR_KEY` and redraws the prompt whole, however many lines
-    /// it has (`Clearing` empties the history after); elsewhere the cursor's line is kept. A
-    /// full-screen program is left alone.
+    /// it has (`Clearing` empties the history after); elsewhere the cursor's line is kept. What it
+    /// drew over is forgotten with them, and what the clear draws over is not kept. A full-screen
+    /// program is left alone.
     pub fn clear(&self) {
         let at_prompt = lock(&self.state).at_prompt;
         let mut term = self.term.lock();
         if term.mode().contains(TermMode::ALT_SCREEN) {
             return;
         }
+        // The reader holding it only tries the emulator's lock: neither waits on the other.
+        lock(&self.earlier).clear(SystemTime::now());
         if at_prompt {
             // The shell clears and redraws; the history it pushes is emptied once parsed.
             drop(term);

@@ -50,6 +50,8 @@ pub struct Earlier {
     bytes: usize,
     limit: usize,
     looks: u64,
+    /// When the pane was last cleared (⌘K): nothing counts as shown before it.
+    cleared: Option<SystemTime>,
 }
 
 impl Default for Earlier {
@@ -60,7 +62,15 @@ impl Default for Earlier {
 
 impl Earlier {
     pub fn within(limit: usize) -> Earlier {
-        Earlier { shown: HashMap::new(), kept: VecDeque::new(), known: HashSet::new(), bytes: 0, limit, looks: 0 }
+        Earlier {
+            shown: HashMap::new(),
+            kept: VecDeque::new(),
+            known: HashSet::new(),
+            bytes: 0,
+            limit,
+            looks: 0,
+            cleared: None,
+        }
     }
 
     /// Starting with the lines kept before (a pane's, when its space reopens), oldest first.
@@ -100,7 +110,7 @@ impl Earlier {
         new: impl IntoIterator<Item = (u64, String)>,
     ) {
         self.looks += 1;
-        let since = at.checked_sub(still_for).unwrap_or(at);
+        let since = at.checked_sub(still_for).unwrap_or(at).max(self.cleared.unwrap_or(SystemTime::UNIX_EPOCH));
         for (hash, text) in new {
             self.shown.insert(hash, Shown { hash, text, since, last: at, row: 0 });
         }
@@ -147,6 +157,18 @@ impl Earlier {
     fn forget(&mut self, line: &Kept) {
         self.bytes -= line.text.len();
         self.known.remove(&line.hash);
+    }
+
+    /// The pane cleared at `at` (⌘K): what it kept is forgotten, and what it shows now counts as
+    /// shown only from now, so the clear drawing over it keeps none of it.
+    pub fn clear(&mut self, at: SystemTime) {
+        self.kept.clear();
+        self.known.clear();
+        self.bytes = 0;
+        for line in self.shown.values_mut() {
+            line.since = line.since.max(at);
+        }
+        self.cleared = Some(at);
     }
 
     /// How many looks it has been given: what keeping costs a pane's reader.
@@ -327,5 +349,23 @@ mod tests {
                 ("two lines", at(5), hash("two lines")),
             ]
         );
+    }
+
+    #[test]
+    fn clearing_the_pane_forgets_what_it_kept_and_what_it_clears_is_not_kept() {
+        let mut earlier = Earlier::default();
+        look(&mut earlier, 0, 0, &["old answer"]);
+        look(&mut earlier, 1_000, 10, &["old answer"]);
+        look(&mut earlier, 1_100, 10, &["export TOKEN=s3cret"]);
+        look(&mut earlier, 4_000, 10, &["export TOKEN=s3cret"]);
+        assert_eq!(kept(&earlier), [("old answer", at(1_000))]);
+        // ⌘K at 5 s; the shell clears its screen in the batch after, a look before it.
+        earlier.clear(at(5_000));
+        look(&mut earlier, 5_100, 1_100, &["export TOKEN=s3cret"]);
+        look(&mut earlier, 5_200, 10, &["$"]);
+        assert_eq!(kept(&earlier), [], "nothing kept, the line cleared not kept");
+        look(&mut earlier, 7_000, 10, &["$"]);
+        look(&mut earlier, 7_100, 10, &["next"]);
+        assert_eq!(kept(&earlier), [("$", at(7_000))], "keeping goes on after");
     }
 }

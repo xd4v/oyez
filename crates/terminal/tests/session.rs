@@ -662,3 +662,20 @@ fn a_pane_starts_with_what_it_drew_over_before_a_relaunch() {
     let session = Session::spawn(options).unwrap();
     assert_eq!(session.reader().earlier(), [before]);
 }
+
+#[test]
+fn clearing_a_pane_forgets_what_it_drew_over_and_keeps_none_of_what_it_clears() {
+    let script = r"echo out 1; echo out 2; printf 'secret answer'; sleep 0.7; printf '\r\033[Kworking'; sleep 0.2; printf .; sleep 1.5; printf '!'; sleep 5";
+    let session = Session::spawn(options("/bin/sh", &["-c", script])).unwrap();
+    let kept = |session: &Session| session.reader().earlier().into_iter().map(|line| line.text).collect::<Vec<_>>();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !kept(&session).contains(&"secret answer".to_string()) && Instant::now() < deadline {
+        sleep(Duration::from_millis(10));
+    }
+    assert_eq!(kept(&session), ["secret answer"]);
+    session.clear();
+    assert_eq!(kept(&session), Vec::<String>::new(), "forgotten with the pane");
+    let mut screen = Screen::default();
+    assert!(wait_for(&session, &mut screen, |s| s.text().contains("working.!")), "{}", screen.text());
+    assert_eq!(kept(&session), Vec::<String>::new(), "the lines it cleared are not kept");
+}
