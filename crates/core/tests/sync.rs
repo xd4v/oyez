@@ -266,6 +266,15 @@ fn a_remote_that_holds_oyez_s_state_under_another_name_is_never_merged() {
 }
 
 #[test]
+fn a_vault_before_its_first_commit_holds_no_state_and_its_sync_says_nothing() {
+    let (remote, vault) = (TempDir::new(), TempDir::new());
+    git(&remote.0, &["init", "-q", "--bare"]);
+    git(&vault.0, &["init", "-q"]);
+    git(&vault.0, &["remote", "add", "origin", remote.0.to_str().unwrap()]);
+    assert_eq!(sync(&vault.0), synced(0, 0));
+}
+
+#[test]
 fn what_git_cannot_say_of_a_commit_is_an_error_never_nothing_held() {
     let (_remote, david, _sam) = team();
     assert_eq!(oyez_core::sync::state_in(&david.0, "HEAD"), Ok(None));

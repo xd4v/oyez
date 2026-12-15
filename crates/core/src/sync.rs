@@ -224,7 +224,7 @@ pub fn run(vault: &Path, you: &Finder, phase: &dyn Fn(Phase)) -> Outcome {
             assigned.extend(assigned_by(vault, &before, you));
         }
         // Here already (cloned by hand with it): said, and only its removal is pushed.
-        match state_in(vault, "HEAD") {
+        match holds_state(vault) {
             Ok(None) => {}
             Ok(Some(folder)) => return Outcome::Failed { why: state_refused("this vault", &folder) },
             Err(why) => return Outcome::Failed { why },

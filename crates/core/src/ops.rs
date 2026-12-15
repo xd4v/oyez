@@ -324,7 +324,7 @@ pub fn clone_vault(remote: &str, root: &Path) -> Result<(), OpError> {
         Some(format!("{remote} is not a vault: it has no boards/ folder"))
     } else {
         // What you trust and what your spaces type would be whoever pushed it.
-        match crate::sync::state_in(root, "HEAD") {
+        match crate::sync::holds_state(root) {
             Ok(None) => None,
             Ok(Some(folder)) => Some(crate::sync::state_refused(remote, &folder)),
             Err(why) => Some(format!("could not read {remote}'s clone: {why}")),
