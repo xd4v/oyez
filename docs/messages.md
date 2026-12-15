@@ -335,3 +335,279 @@ In the task's pane, each line oyez writes after a violet bar (`oyez-setup`).
   > it is garbled (offset 2: expected a key)
 - `a newer oyez wrote it: update this one`
   after a message's colon, when one of oyez's own files was written by a newer oyez.
+
+## Agents and connect
+
+Connecting an agent adds oyez's hooks and tools to its own config, backed up and undone exactly
+(Settings › Agents). What oyez handles says nothing: a backup of its own that is garbled is
+none (a disconnect then takes out only what is oyez's), and agents connected to an oyez that
+moved are brought up to date at launch.
+
+### Settings › Agents, and at launch
+
+- `Your agents still report to Atelier: they could not be moved over.`
+  status bar, coral, with `open Settings` and `copy output`, at launch.
+- `Your agents may not report to oyez: they could not be brought up to date.`
+  as above: oyez moved, and the agents' hooks still name the old one.
+- `Your agents still report to Atelier: this oyez has no command line beside it to move them to. Install oyez again.`
+  status bar, coral, with `open Settings`, at launch.
+- `This oyez has no command line beside it ({oyez}), so connected agents would report to nothing. Install oyez again, then connect.`
+  Settings › Agents, coral, above the agents.
+  > This oyez has no command line beside it (/Applications/oyez.app/Contents/MacOS/oyez), so connected agents would report to nothing. Install oyez again, then connect.
+- `Codex asks once to trust these hooks, the next time it starts.`
+  Settings › Agents, grey, under Codex's details.
+- `oyez could not read {}: {why}. Fix that, then connect again.`
+  Settings › Agents, coral, under the profile; `oyez welcome`, after `×`.
+  > oyez could not read ~/.claude/settings.json: it is not JSON (offset 812: expected a value). Fix that, then connect again.
+- `oyez could not add itself to {}: {why}. Fix that, then connect again.`
+  as above.
+  > oyez could not add itself to ~/.claude/settings.json: its `hooks` is not a JSON object. Fix that, then connect again.
+- `oyez could not take itself out of {}: {why}. Fix that, then disconnect again.`
+  as above, on disconnect.
+  > oyez could not take itself out of ~/.pi/agent/mcp.json: its `mcpServers` is not a JSON object. Fix that, then disconnect again.
+- `{} kept changing as oyez wrote to it, so oyez did not change it. Try again.`
+  as above: the agent rewrote its config each time oyez read it.
+  > ~/.claude/settings.json kept changing as oyez wrote to it, so oyez did not change it. Try again.
+- `` Claude Code did not take oyez's tools: `{said}` said no. Try again. ``
+  as above, with `copy output` (what `claude` printed).
+  > Claude Code did not take oyez's tools: `claude mcp` said no. Try again.
+- `` Claude Code did not answer `{said}` within {} s. Try again. ``
+  > Claude Code did not answer `claude mcp` within 30 s. Try again.
+- `Claude Code would not start ({}). Try again.`
+  > Claude Code would not start (oyez is not allowed to write there). Try again.
+- `Claude Code was not found where your shell looks, so it cannot be given oyez's tools. Connect again once it is.`
+  as above, on connect.
+- `` Claude Code was not found where your shell looks, so its `{}` server stays in {}. Disconnect again once it is. ``
+  as above, on disconnect.
+  > Claude Code was not found where your shell looks, so its `oyez` server stays in ~/.claude.json. Disconnect again once it is.
+- `Atelier's {} could not be taken out of {folder}: {}. Remove it by hand.`
+  as above.
+  > Atelier's atelier.ts could not be taken out of ~/.pi/agent/extensions: oyez is not allowed to write there. Remove it by hand.
+- `{failed} And oyez's backup of it, {}, could not be put back: {e}.`
+  as above, after the sentence it follows.
+- `{} could not be read: {}.`
+  as above, and after a message's colon.
+  > ~/.codex/config.toml could not be read: oyez is not allowed to write there.
+- `{} could not be made: {}.`
+  > ~/.pi/agent/extensions could not be made: the disk is full.
+- `{} could not be written: {}.`
+  > ~/.claude/settings.json could not be written: oyez is not allowed to write there.
+- `{} could not be removed: {}.`
+  > ~/.pi/agent/extensions/oyez.ts could not be removed: oyez is not allowed to write there.
+- `oyez's backup {} could not be read: {}.`
+  > oyez's backup ~/Library/Application Support/oyez/backups/claude.json could not be read: oyez is not allowed to write there.
+
+What follows `could not read` or `could not add itself to`:
+
+- `it is not JSON ({e})`
+- `it is not a JSON object`
+- `` its `permissions` is not a JSON object ``
+- `` its `permissions.allow` is not a JSON list ``
+- `` its `hooks` is not a JSON object ``
+- `` its `hooks.{event}` is not a JSON list ``
+  > its `hooks.Stop` is not a JSON list
+- `` its `mcpServers` is not a JSON object ``
+- `` it holds another server named `oyez`, which oyez never changes ``
+
+### What an agent hears when it is refused
+
+An MCP tool's answer, or `oyez` in a pane, read by the agent and often relayed to you. Each says
+what to do, often which tool to call.
+
+- `refused: not from one of oyez's panes or hooks, so nothing was run or typed`
+- `refused: oyez cannot tell this agent is in one of its panes. If it is, reconnect it in Settings › Agents, then start it again`
+- `the live tools work from an oyez pane: run the agent in a task's pane`
+- `oyez is not running, and this tool needs it open: open oyez, then call it again`
+- `oyez did not answer in time: try again`
+- `oyez answered in a way this oyez does not know: update oyez`
+- `oyez is busy with other requests: try again in a moment`
+- `oyez did not answer in time: its window is busy. Try again in a moment.`
+- `oyez has no vault open`
+- `oyez shows no window on that vault: show it in oyez, then ask again`
+- `the vault at {} is not open in this oyez`
+  > the vault at ~/team-vault is not open in this oyez
+- `this oyez names no vault, and several are open: update oyez`
+- `` there is no task `{task}` in this vault ``
+  > there is no task `fix-auth` in this vault
+- `` the space of `{task}` is not open in oyez: call open_space first ``
+  > the space of `fix-auth` is not open in oyez: call open_space first
+- `` the space of `{task}` is not open in oyez, so no agent is there: open it with ⌘P (or open_space), start an agent in it, then send it again ``
+- `` the space of `{task}` is open already: start its agent there ``
+- `{task} has no shell pane to start {agent} in`
+  > fix-auth has no shell pane to start Claude Code in
+- `task {task} was deleted`
+- `there is no pane {} in this space`
+  > there is no pane 4 in this space
+- `no pane {} of {task} is open in this oyez`
+  > no pane 2 of fix-auth is open in this oyez
+- `no agent works in the space{task}: start one in a pane, then ask again`
+  > no agent works in the space of `fix-auth`: start one in a pane, then ask again
+- `there is no file at {}`
+  > there is no file at docs/plan.md
+- `pane {} is running something: wait for it, or run in a new pane`
+- `{} runs are going in this space: wait for one to end, or close one`
+  > 4 runs are going in this space: wait for one to end, or close one
+- `nothing was run in pane {} with run`
+- `there is no other terminal in this space: open_pane opens one, run runs a command in it`
+- `no place for a pane beside pane {}`
+- `pane {} is your own: an agent never closes its own pane`
+- `pane {} is the last in its space: it stays`
+- `pane {} has changes the person has not saved: it stays`
+- `only an agent in a pane of {task} writes as one`
+- `the command is empty`
+- `a run is one line: join commands with && or ;`
+- `a run is typed as is: no control characters (U+{:04X})`
+  > a run is typed as is: no control characters (U+001B)
+- `` `{name}` is off: {} ``
+  > `open_pane` is off: the person turned panes off for agents in Settings › Agents
+- `` no tool `{name}` ``
+- `` oyez does not do `{other}` ``
+- `not JSON: {e}`
+- `created, and not started: oyez could not read the new task's id`
+- `created, and not started: {why}`
+- `arguments are an object`
+- `` `{key}`: {} takes nothing ``
+- `` `{key}` is not something {} takes: {} ``
+  > `colour` is not something create_task takes: board, title, spec, status, repos
+- `` `{key}` is a string ``
+- `` `{key}` is required ``
+- `` `command` is required ``
+- `` `path` is required ``
+- `` `pane` is required ``
+- `` `{key}` is true or false ``
+- `` `{key}` is a whole number ``
+- `` `{key}` is a string or a list of strings ``
+- `` `columns` is a list of strings ``
+- `` `repos` is a list of strings ``
+- `` `fields` is an object of fields to set ``
+- `` name the `task`: outside an oyez pane there is none of its own ``
+- `nothing to update: give a status, title, fields or board`
+- `wait {most} seconds at most, then call wait_for_exit again: your turn comes back to you meanwhile`
+- `read {MAX_READ_LINES} lines at most at once`
+- `` `direction` is right or down, not `{other}` ``
+- `` `{task}`: {e} ``
+  > `fix auth!`: a task id is letters, digits and - _
+- `` `{new}`: {e} ``
+- `` `{here}`: {e} ``
+
+What the app says when a request is not one it reads (an `oyez` of another version, a tool not
+oyez's):
+
+- `not a request oyez understands: {e}`
+- `not a request oyez understands: {why}`
+- `this oyez speaks version {VERSION} of its protocol, not {version}: update oyez`
+- `` this oyez does not know `{kind}`: update oyez ``
+- `` `{word}` is not a state: working, waiting or done ``
+- `nothing was asked`
+- `a request is at most {} KiB`
+- `the request could not be read: {e}`
+- `not a request of agents' states`
+- `not a request of a task's space`
+- `oyez's answer could not be read ({why}): update this oyez, or the app`
+- `oyez could not be reached ({e}).`
+- `oyez hung up without answering: try again.`
+- `oyez's answer was too long to read.`
+
+What follows a colon there:
+
+- `no version`
+- `no {key}`
+- `no kind`
+- `no seconds`
+- `no lines`
+- `no pane`
+- `no pid`
+- `no text`
+- `its code`
+- `no answer in it`
+- `an answer of a kind it does not know`
+- `not UTF-8`
+
+## The command line
+
+`oyez` on stderr, after `oyez:` (or `oyez status:`, `oyez mcp:`); its usage errors after them
+say `(see oyez help)`.
+
+- `` `{flag}` needs a value ``
+- `` `--starting` is claude, pi or codex, not `{name}` ``
+- `` `link` needs a file from your checkout, like `oyez link .env` ``
+- `` `open` needs a file, like `oyez open docs/plan.md` ``
+- `` --line is a line number, not `{value}` ``
+- `` `send` needs what to send, like `oyez send /quality-check` ``
+- `` `board` needs a subcommand: board list, board new <name> ``
+- `` `board new` needs a name ``
+- `` `task` needs a subcommand: list, new, show, path, section, move, edit ``
+- `` `task new` needs a title ``
+- `` `task new` needs --board <board> ``
+- `` `task section` needs a name: task section Implementation ``
+- `` `task move` takes one status ``
+- `` `task move` needs a status, a board or both: task move <task> <status> [--board <b>] ``
+- `` `--set` takes key=value ``
+- `nothing to edit: use --title or --set key=value`
+- `` unknown command `{} {sub}` ``
+  > unknown command `task delete`
+- `` unknown command `{word}` ``
+- `` `{}` is not something this command takes ``
+  > `--force` is not something this command takes
+- `` `{flag}` is not an option of `{command}` ``
+- `Run it in a task's pane, or in a copy on its branch (task/<id>).`
+  `oyez setup` and `oyez link`, outside a task.
+- `Run it in a task's pane: its agent is started on its task.`
+  `oyez welcome`, outside a task.
+- `oyez open shows a file in a task's space: run it in a task's pane in oyez.`
+- `oyez send types into a task's agent: run it in a task's pane or hook in oyez, or name the task, TASK_ID=<id> oyez send ...`
+- `oyez is not running: open it, then run this again.`
+  `oyez open` and `oyez send`.
+- `There is no file at {}.`
+  `oyez open`.
+  > There is no file at docs/plan.md.
+- `The folder this terminal is in is gone: cd into a folder that is there, then run it again.`
+  `oyez open`.
+- `This Mac gives no home folder: connect your agent in Settings › Agents.`
+  `oyez welcome`.
+- `oyez could not tell where it is ({e}): connect your agent in Settings › Agents.`
+  `oyez welcome`.
+- `welcome asks in a terminal: run it in one, or connect your agent in Settings › Agents.`
+  `oyez welcome`, run where nothing can answer it.
+- `your username could not be kept: {e}`
+  `oyez welcome`, coral, after `×`.
+  > your username could not be kept: the disk is full
+- `the brief is not shown beside: {why}`
+  `oyez welcome`, grey, as its agent starts.
+- `Its program is not where it was found: look for agents again in Settings › Agents.`
+  `oyez welcome`.
+- `{} would not start: {}.`
+  `oyez welcome`: the agent chosen.
+  > /opt/homebrew/bin/claude would not start: oyez is not allowed to write there.
+- `oyez could not update: {why}`
+  `oyez install-release`, on stderr: a release's review only.
+- `say working, waiting or done`
+  `oyez status`, on stderr; an agent's hook, which never fails.
+- `` say working, waiting or done, not `{word}` ``
+- `{flag} takes a number, not {value}`
+  > --exit takes a number, not nothing
+- `` `{other}` is not one of --harness, --session, --resume, --message, --command, --cwd, --ended, --exit, --duration-ms, --turn ``
+- `` TASK_ID `{task}` and OYEZ_PANE `{pane}` do not name a pane ``
+
+## Vaults
+
+- `The {} folder holds other files, and a vault needs a folder of its own: choose an empty one.`
+  sheet (first run, add vault), or status bar, coral, after Open folder.
+  > The Documents folder holds other files, and a vault needs a folder of its own: choose an empty one.
+- `The vault is made, but git could not start its history.`
+  sheet (first run, add vault), coral, with what git printed.
+- `The vault is there, but oyez's settings could not be saved ({e}): add it again at the next launch.`
+  status bar, coral, after Open folder.
+- `The {name} vault could not be read: {}. It shows nothing until it can be.`
+  status bar, coral, at launch.
+  > The work vault could not be read: oyez is not allowed to write there. It shows nothing until it can be.
+- `This vault comes back at the next launch: oyez's settings could not be saved ({e}).`
+  status bar, coral, after Remove from oyez.
+- `The vault's new name is not kept for the next launch: oyez's settings could not be saved ({e}).`
+  status bar, coral, after a rename in the switcher.
+- `The vaults are back in their order: oyez's settings could not be saved ({e}).`
+  status bar, coral, after a vault was dragged in the switcher.
+- `Finder could not show the {name} folder: it is not where it was.`
+  status bar, coral, after Show in Finder.
+  > Finder could not show the team-vault folder: it is not where it was.
+- `Finder could not show the {name} folder ({e}).`

@@ -251,23 +251,23 @@ impl Request {
     /// A line as JSON, or why it is not.
     fn parse(line: &str) -> Result<Json, Refusal> {
         Json::parse(line.trim_end())
-            .map_err(|e| Refusal::new(Code::Malformed, format!("not a request oyez understands: {e}")))
+            .map_err(|e| Refusal::new(Code::Malformed, say!("not a request oyez understands: {e}")))
     }
 
     fn from_json(json: &Json) -> Result<Request, Refusal> {
-        let malformed = |why: &str| Refusal::new(Code::Malformed, format!("not a request oyez understands: {why}"));
-        let version = json.get("v").and_then(Json::as_i64).ok_or_else(|| malformed("no version"))?;
+        let malformed = |why: &str| Refusal::new(Code::Malformed, say!("not a request oyez understands: {why}"));
+        let version = json.get("v").and_then(Json::as_i64).ok_or_else(|| malformed(&say!("no version")))?;
         if version > VERSION {
             return Err(Refusal::new(
                 Code::Version,
-                format!("this oyez speaks version {VERSION} of its protocol, not {version}: update oyez"),
+                say!("this oyez speaks version {VERSION} of its protocol, not {version}: update oyez"),
             ));
         }
-        let text = |key: &str| json.get(key).and_then(Json::as_str).ok_or_else(|| malformed(&format!("no {key}")));
+        let text = |key: &str| json.get(key).and_then(Json::as_str).ok_or_else(|| malformed(&say!("no {key}")));
         let task = || TaskId::parse(text("task")?).map_err(|e| malformed(&e.to_string()));
         let number = |key: &str| json.get(key).and_then(Json::as_i64).and_then(|n| u64::try_from(n).ok());
-        let pane = |key: &str| number(key).map(PaneId).ok_or_else(|| malformed(&format!("no {key}")));
-        match json.get("kind").and_then(Json::as_str).ok_or_else(|| malformed("no kind"))? {
+        let pane = |key: &str| number(key).map(PaneId).ok_or_else(|| malformed(&say!("no {key}")));
+        match json.get("kind").and_then(Json::as_str).ok_or_else(|| malformed(&say!("no kind")))? {
             "ping" => Ok(Request::Ping),
             "run" => Ok(Request::Run {
                 task: task()?,
@@ -280,7 +280,7 @@ impl Request {
             "wait_for_exit" => Ok(Request::WaitForExit {
                 task: task()?,
                 pane: pane("pane")?,
-                seconds: number("seconds").ok_or_else(|| malformed("no seconds"))?,
+                seconds: number("seconds").ok_or_else(|| malformed(&say!("no seconds")))?,
             }),
             "read_pane" => Ok(Request::ReadPane {
                 task: task()?,
@@ -289,7 +289,7 @@ impl Request {
                     None | Some(Json::Null) => None,
                     Some(_) => Some(pane("pane")?),
                 },
-                lines: number("lines").ok_or_else(|| malformed("no lines"))?,
+                lines: number("lines").ok_or_else(|| malformed(&say!("no lines")))?,
             }),
             "open_pane" => Ok(Request::OpenPane {
                 task: task()?,
@@ -317,10 +317,10 @@ impl Request {
             "status" => {
                 let task = TaskId::parse(text("task")?).map_err(|e| malformed(&e.to_string()))?;
                 let pane = json.get("pane").and_then(Json::as_i64).and_then(|pane| u64::try_from(pane).ok());
-                let pane = PaneId(pane.ok_or_else(|| malformed("no pane"))?);
+                let pane = PaneId(pane.ok_or_else(|| malformed(&say!("no pane")))?);
                 let word = text("report")?;
                 let report = Report::parse(word)
-                    .ok_or_else(|| malformed(&format!("`{word}` is not a state: working, waiting or done")))?;
+                    .ok_or_else(|| malformed(&say!("`{word}` is not a state: working, waiting or done")))?;
                 let said = |key: &str| json.get(key).and_then(Json::as_str).map(String::from);
                 // What is shown, made safe to show; what is typed (a session, how to resume) as said.
                 let shown = |key: &str| said(key).as_deref().map(crate::words::shown);
@@ -337,7 +337,7 @@ impl Request {
                 };
                 Ok(Request::Status { task, pane, report, detail })
             }
-            kind => Err(Refusal::new(Code::Unknown, format!("this oyez does not know `{kind}`: update oyez"))),
+            kind => Err(Refusal::new(Code::Unknown, say!("this oyez does not know `{kind}`: update oyez"))),
         }
     }
 }
@@ -392,24 +392,25 @@ pub fn response_line(response: &Response) -> String {
 
 /// An answer as read from a line.
 pub fn response_from_line(line: &str) -> Result<Response, String> {
-    let garbled = |why: &str| format!("oyez's answer could not be read ({why}): update oyez or oyez");
+    let garbled = |why: &str| say!("oyez's answer could not be read ({why}): update this oyez, or the app");
     let json = Json::parse(line.trim_end()).map_err(|e| garbled(&e.to_string()))?;
     if let Some(error) = json.get("error") {
-        let code = error.get("code").and_then(Json::as_str).and_then(Code::parse).ok_or_else(|| garbled("its code"))?;
+        let code =
+            error.get("code").and_then(Json::as_str).and_then(Code::parse).ok_or_else(|| garbled(&say!("its code")))?;
         let message = error.get("message").and_then(Json::as_str).unwrap_or_default();
         return Ok(Err(Refusal::new(code, message)));
     }
-    let ok = json.get("ok").ok_or_else(|| garbled("neither ok nor error"))?;
+    let ok = json.get("ok").ok_or_else(|| garbled(&say!("no answer in it")))?;
     match ok.get("kind").and_then(Json::as_str) {
         Some("pong") => {
-            let version = ok.get("version").and_then(Json::as_str).ok_or_else(|| garbled("no version"))?;
+            let version = ok.get("version").and_then(Json::as_str).ok_or_else(|| garbled(&say!("no version")))?;
             let pid = ok.get("pid").and_then(Json::as_i64).and_then(|pid| u32::try_from(pid).ok());
-            Ok(Ok(Reply::Pong { version: version.to_string(), pid: pid.ok_or_else(|| garbled("no pid"))? }))
+            Ok(Ok(Reply::Pong { version: version.to_string(), pid: pid.ok_or_else(|| garbled(&say!("no pid")))? }))
         }
         Some("noted") => Ok(Ok(Reply::Noted)),
         Some("pane") => {
             let pane = ok.get("pane").and_then(Json::as_i64).and_then(|pane| u64::try_from(pane).ok());
-            Ok(Ok(Reply::Pane { pane: PaneId(pane.ok_or_else(|| garbled("no pane"))?) }))
+            Ok(Ok(Reply::Pane { pane: PaneId(pane.ok_or_else(|| garbled(&say!("no pane")))?) }))
         }
         Some("said") => {
             let agent = ok.get("agent").and_then(Json::as_str);
@@ -417,10 +418,10 @@ pub fn response_from_line(line: &str) -> Result<Response, String> {
             if let (Some(agent), Some(pane)) = (agent, pane) {
                 return Ok(Ok(Reply::Sent { agent: agent.to_string(), pane: PaneId(pane) }));
             }
-            let text = ok.get("text").and_then(Json::as_str).ok_or_else(|| garbled("no text"))?;
+            let text = ok.get("text").and_then(Json::as_str).ok_or_else(|| garbled(&say!("no text")))?;
             Ok(Ok(Reply::Said { text: text.to_string() }))
         }
-        _ => Err(garbled("an answer of a kind it does not know")),
+        _ => Err(garbled(&say!("an answer of a kind it does not know"))),
     }
 }
 

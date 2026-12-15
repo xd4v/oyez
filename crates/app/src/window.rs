@@ -215,6 +215,16 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
         let worked = workspace.read(cx).trouble().map(|trouble| {
             crate::trouble::element(&trouble, "workspace-trouble".into(), workspace_id, Vec::new(), window, cx)
         });
+        // What needs you of the app as a whole (its vaults, its agents), and where to go about it.
+        let app_wide = crate::vaults::trouble(cx).map(|(trouble, then)| {
+            let then = then.map(|then| {
+                let action = then.action.boxed_clone();
+                let act: crate::trouble::Act =
+                    std::rc::Rc::new(move |window, cx| window.dispatch_action(action.boxed_clone(), cx));
+                crate::trouble::Action { label: then.label, act }
+            });
+            crate::trouble::element(trouble, "app-trouble".into(), workspace_id, then.into_iter().collect(), window, cx)
+        });
         let folder_troubles: Vec<gpui::AnyElement> = folder
             .iter()
             .flat_map(|(task, folder)| {
@@ -231,7 +241,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                 })
             })
             .collect();
-        let said = [vault.trouble(), vault.problems(), crate::vaults::trouble(cx)]
+        let said = [vault.trouble(), vault.problems()]
             .into_iter()
             .chain([space.and_then(|space| space.read(cx).trouble(cx))])
             .flatten();
@@ -273,6 +283,7 @@ pub fn board_window(root: &Path, note: Option<String>, window: &mut Window, cx: 
                     .children(said)
                     .children(committed)
                     .children(worked)
+                    .children(app_wide)
                     .children(folder_troubles)
                     .children(notes.clone())
                     .children(stopped_elsewhere_elements(cx))
@@ -1222,7 +1233,9 @@ mod tests {
         cx.update(|window, cx| crate::vaults::open_folder(busy.clone(), window, cx));
         let said = crate::test_support::until(|| {
             redraw(cx);
-            cx.update(|_, cx| crate::vaults::trouble(cx)).is_some_and(|said| said.contains("not empty"))
+            cx.update(|_, cx| {
+                crate::vaults::trouble(cx).is_some_and(|(said, _)| said.words.contains("holds other files"))
+            })
         });
         assert!(said, "why it is not one");
         assert!(!busy.join("boards").exists());
@@ -1714,8 +1727,9 @@ mod tests {
             vault_names(cx) == ["personal", "work"]
         });
         assert!(back, "put back");
-        let said = cx.update(|_, cx| crate::vaults::trouble(cx)).unwrap_or_default();
-        assert!(said.contains("could not keep the vaults' order"), "{said}");
+        let said =
+            cx.update(|_, cx| crate::vaults::trouble(cx).map(|(said, _)| said.words.clone())).unwrap_or_default();
+        assert!(said.starts_with("The vaults are back in their order"), "{said}");
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "not json", "left as it was");
     }
 
@@ -2638,7 +2652,7 @@ mod tests {
         };
         // Claiming pane 0 from outside oyez: refused, nothing run.
         let outside = ask_with(None, run());
-        assert_eq!(outside, Err(oyez_core::protocol::Refusal::failed(oyez_core::callers::OUTSIDE)));
+        assert_eq!(outside, Err(oyez_core::protocol::Refusal::failed(oyez_core::callers::outside())));
         let ran = ask(run());
         let Ok(Reply::Pane { pane }) = ran else { panic!("{ran:?}") };
         // Waited a second, and answered by the app at its deadline: the agent's turn comes back.

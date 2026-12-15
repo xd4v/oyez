@@ -133,7 +133,7 @@ impl AgentsModel {
         cx: &mut Context<Self>,
     ) -> Response {
         if !self.live.contains(&(task.clone(), pane)) {
-            return Err(Refusal::failed(format!("no pane {} of {task} is open in this oyez", pane.0)));
+            return Err(Refusal::failed(oyez_core::say!("no pane {} of {task} is open in this oyez", pane.0)));
         }
         let turn = detail.turn;
         let mut changed = self.agents.report_with(task, pane, report, detail, at);
@@ -159,7 +159,7 @@ impl AgentsModel {
             Request::Ping => Ok(Reply::Pong { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id() }),
             Request::Wrote { task, pane, path } => {
                 if !self.live.contains(&(task.clone(), *pane)) {
-                    return Err(Refusal::failed(format!("no pane {} of {task} is open in this oyez", pane.0)));
+                    return Err(Refusal::failed(oyez_core::say!("no pane {} of {task} is open in this oyez", pane.0)));
                 }
                 // Its harness's name, as everywhere; an agent that never said what it is, `agent`.
                 let harness = self.agents.of_pane(task, *pane).and_then(|agent| agent.harness.clone());
@@ -170,7 +170,7 @@ impl AgentsModel {
                 self.writes.insert(path.clone(), name);
                 Ok(Reply::Noted)
             }
-            _ => Err(Refusal::new(Code::Unknown, "not a request of agents' states")),
+            _ => Err(Refusal::new(Code::Unknown, oyez_core::say!("not a request of agents' states"))),
         }
     }
 }
@@ -201,7 +201,7 @@ pub fn serve(socket: &AppSocket, cx: &mut App) {
                         continue;
                     }
                     None => {
-                        asked.answer(Err(Refusal::failed("oyez has no vault open")));
+                        asked.answer(Err(Refusal::failed(oyez_core::say!("oyez has no vault open"))));
                         continue;
                     }
                 };
@@ -221,7 +221,11 @@ pub fn serve(socket: &AppSocket, cx: &mut App) {
                     _ => {
                         let inside = asked.origin().is_some();
                         let (request, answer) = asked.into_parts();
-                        let no_window = || Err(Refusal::failed("oyez has no window open on that vault"));
+                        let no_window = || {
+                            Err(Refusal::failed(oyez_core::say!(
+                                "oyez shows no window on that vault: show it in oyez, then ask again"
+                            )))
+                        };
                         let Some((window, workspace)) = workspace else {
                             answer(no_window());
                             continue;

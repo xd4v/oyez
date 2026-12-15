@@ -216,7 +216,7 @@ fn a_vault_is_made_only_where_nothing_else_is() {
     fs::create_dir_all(code.join("src")).unwrap();
     fs::write(code.join("Cargo.toml"), "").unwrap();
     let why = invalid(ops::create_vault(&code, "tasks"));
-    assert!(why.contains("not empty"), "{why}");
+    assert!(why.contains("holds other files"), "{why}");
     assert!(!code.join("boards").exists(), "nothing added to it");
 
     let empty = dir.0.join("empty");
@@ -293,7 +293,10 @@ fn a_vault_set_up_by_an_agent_opens_on_its_first_task() {
     let code = dir.0.join("code");
     fs::create_dir_all(&code).unwrap();
     fs::write(code.join("Cargo.toml"), "").unwrap();
-    assert!(invalid(first_task::create(&code, "tasks", "2026-12-12")).contains("not empty"), "as Create refuses");
+    assert!(
+        invalid(first_task::create(&code, "tasks", "2026-12-12")).contains("holds other files"),
+        "as Create refuses"
+    );
 }
 
 #[test]
@@ -317,7 +320,7 @@ fn a_team_s_vault_is_cloned_and_must_be_a_vault() {
     ops::clone_vault(&team.to_string_lossy(), &mine).unwrap();
     assert!(Vault::load(&mine).unwrap().board("tasks").is_some());
     let why = invalid(ops::clone_vault(&team.to_string_lossy(), &mine));
-    assert!(why.contains("not empty"), "{why}");
+    assert!(why.contains("holds other files"), "{why}");
 
     let not_a_vault = dir.0.join("plain");
     fs::create_dir_all(&not_a_vault).unwrap();

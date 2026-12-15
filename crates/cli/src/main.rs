@@ -122,7 +122,7 @@ fn home() -> Option<PathBuf> {
 
 /// This pane's task's copies, made where missing, with what went wrong on the way.
 fn task_copies(root: &Path) -> Result<(Machine, Vec<Copy>, Vec<String>), String> {
-    let task = here().ok_or("run it in a task's pane, or in a copy on its branch (task/<id>)")?;
+    let task = here().ok_or_else(|| say!("Run it in a task's pane, or in a copy on its branch (task/<id>)."))?;
     let machine = Machine::here(root);
     let (copies, trouble) = setup::of_task(root, &machine, &task, home().as_deref())?;
     Ok((machine, copies, trouble))
@@ -140,9 +140,11 @@ fn welcome() -> Result<ExitCode, String> {
     }
     let bar = format!("{}\u{258d}{}", ink.automation, ink.reset);
     let home = std::env::var("HOME").ok().filter(|home| !home.is_empty()).map(PathBuf::from);
-    let home = home.ok_or("no home folder: connect your agent in Settings \u{203a} Agents")?;
+    let home =
+        home.ok_or_else(|| say!("This Mac gives no home folder: connect your agent in Settings \u{203a} Agents."))?;
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let oyez = std::env::current_exe().map_err(|e| format!("cannot tell where oyez is: {e}"))?;
+    let oyez = std::env::current_exe()
+        .map_err(|e| say!("oyez could not tell where it is ({e}): connect your agent in Settings \u{203a} Agents."))?;
     let backups = settings::support_dir(&home).join("backups");
     // The agents are found while you say who you are.
     let finding = {
@@ -170,7 +172,9 @@ fn welcome() -> Result<ExitCode, String> {
                     ink.secondary, ink.reset
                 ),
             },
-            Err(e) => println!("{bar} {}\u{d7} your username could not be kept: {e}{}", ink.failed, ink.reset),
+            Err(e) => {
+                println!("{bar} {}\u{d7} {}{}", ink.failed, say!("your username could not be kept: {e}"), ink.reset)
+            }
         }
     }
     println!();
@@ -235,7 +239,7 @@ fn welcome() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let task_file = std::env::var("TASK_FILE").ok().filter(|file| !file.is_empty());
-    let task_file = task_file.ok_or("run it in a task's pane: its agent is started on its task")?;
+    let task_file = task_file.ok_or_else(|| say!("Run it in a task's pane: its agent is started on its task."))?;
     let prompt = welcome::prompt(Path::new(&task_file));
     println!();
     let mut menu = welcome::Menu::start(&startable, &prompt, Some(&home));
@@ -244,16 +248,18 @@ fn welcome() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     };
     let Some(&chosen) = chosen.first() else { return Ok(ExitCode::SUCCESS) };
-    let launch = welcome::launch(startable[chosen], &prompt).ok_or("its program is not found")?;
+    let launch = welcome::launch(startable[chosen], &prompt).ok_or_else(|| {
+        say!("Its program is not where it was found: look for agents again in Settings \u{203a} Agents.")
+    })?;
     println!("{bar} {}starting {}{}", ink.secondary, startable[chosen].profile.harness.title(), ink.reset);
     // The brief beside it, as markdown: what it reads is this file (David, 12 December 2026).
     if let Err(why) = open(&task_file, None) {
-        println!("{bar} {}the brief is not shown beside: {why}{}", ink.secondary, ink.reset);
+        println!("{bar} {}{}{}", ink.secondary, say!("the brief is not shown beside: {why}"), ink.reset);
     }
     use std::os::unix::process::CommandExt;
     // The pane becomes the agent's: it ends, your shell's prompt is back.
     let failed = std::process::Command::new(&launch.program).args(&launch.args).envs(launch.env).exec();
-    Err(format!("could not start {}: {failed}", launch.program.display()))
+    Err(say!("{} would not start: {}.", launch.program.display(), words::disk(&failed)))
 }
 
 /// Asks `asked` (a menu, a field) and takes keys until it is answered: drawn in place, the
@@ -263,7 +269,10 @@ fn ask<A: oyez_core::welcome::Asked>(asked: &mut A, ink: &Ink, cancelled: A::Ans
     use std::io::{Read, Write};
     let Some(_keys) = Keys::take() else {
         // Never silent: what it could not ask is said.
-        eprintln!("oyez: welcome asks in a terminal: run it in one, or connect your agent in Settings \u{203a} Agents");
+        eprintln!(
+            "oyez: {}",
+            say!("welcome asks in a terminal: run it in one, or connect your agent in Settings \u{203a} Agents.")
+        );
         return cancelled;
     };
     let columns = window().0.max(1);
@@ -534,13 +543,15 @@ fn link(vault: Option<&str>, file: &str) -> Result<ExitCode, String> {
 /// it is not there or outside a task's pane.
 fn open(path: &str, line: Option<u32>) -> Result<ExitCode, String> {
     let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let outside = "oyez open shows a file in a task's space: run it in a task's pane in oyez";
-    let task = var("TASK_ID").and_then(|task| TaskId::parse(&task).ok()).ok_or(outside)?;
+    let outside = || say!("oyez open shows a file in a task's space: run it in a task's pane in oyez.");
+    let task = var("TASK_ID").and_then(|task| TaskId::parse(&task).ok()).ok_or_else(outside)?;
     let caller = var(socket::PANE_ENV).and_then(|pane| pane.parse::<u64>().ok()).map(PaneId);
-    let here = std::env::current_dir().map_err(|e| format!("where oyez runs cannot be read: {e}"))?;
+    let here = std::env::current_dir().map_err(|_| {
+        say!("The folder this terminal is in is gone: cd into a folder that is there, then run it again.")
+    })?;
     let path = here.join(path);
     if !path.is_file() {
-        return Err(format!("no file at {}", path.display()));
+        return Err(say!("There is no file at {}.", path.display()));
     }
     let request =
         Request::OpenFile { task, caller, path: path.to_string_lossy().into_owned(), line: line.map(u64::from) };
@@ -551,9 +562,13 @@ fn open(path: &str, line: Option<u32>) -> Result<ExitCode, String> {
 /// column's hook: says who got it, in which task and pane, so whoever sent it can say so; refused
 /// outside a task, and failing when it could not, so a hook says so.
 fn send(text: &str, json: bool) -> Result<ExitCode, String> {
-    let outside = "oyez send types into a task's agent: run it in a task's pane or hook in oyez, or name the \
-                   task, TASK_ID=<id> oyez send ...";
-    let task = std::env::var("TASK_ID").ok().and_then(|task| TaskId::parse(&task).ok()).ok_or(outside)?;
+    let outside = || {
+        say!(
+            "oyez send types into a task's agent: run it in a task's pane or hook in oyez, or name the task, \
+             TASK_ID=<id> oyez send ..."
+        )
+    };
+    let task = std::env::var("TASK_ID").ok().and_then(|task| TaskId::parse(&task).ok()).ok_or_else(outside)?;
     let said = match ask_app(Request::Send { task: task.clone(), text: text.to_string() })? {
         Reply::Sent { agent, pane } => oyez_core::output::sent(&agent, &task, pane, json),
         // An app before it says its words alone.
@@ -577,7 +592,7 @@ fn ask_app(request: Request) -> Result<Reply, String> {
     match socket::call(&app_socket(), &Sent { vault, secret: secret(), request }, APP_WAIT) {
         Ok(Ok(reply)) => Ok(reply),
         Ok(Err(refused)) => Err(refused.message),
-        Err(ClientError::NotRunning) => Err("oyez is not running: open it, then again".into()),
+        Err(ClientError::NotRunning) => Err(say!("oyez is not running: open it, then run this again.")),
         Err(failed) => Err(failed.to_string()),
     }
 }
@@ -630,7 +645,7 @@ fn install_release(args: &[String]) -> ExitCode {
     let scratch = std::env::temp_dir().join(format!("oyez-install-release-{}", std::process::id()));
     let installed = install::asked(args).and_then(|asked| {
         install::install_from(&asked.dmg, &asked.sha256, asked.version, &asked.app, &Trust::release(), &scratch)
-            .map_err(|why| format!("oyez could not update: {why}"))
+            .map_err(|why| say!("oyez could not update: {why}"))
     });
     let _ = std::fs::remove_dir_all(&scratch);
     match installed {
@@ -644,13 +659,13 @@ fn install_release(args: &[String]) -> ExitCode {
 
 fn status(args: &[String]) {
     let Some((word, flags)) = args.split_first() else {
-        eprintln!("oyez status: say working, waiting or done");
+        eprintln!("oyez status: {}", say!("say working, waiting or done"));
         return;
     };
     // `running`: a command the agent runs in its own shell; it is working, with that command.
     let running = word == "running";
     let Some(report) = (if running { Some(Report::Working) } else { Report::parse(word) }) else {
-        eprintln!("oyez status: say working, waiting or done, not `{word}`");
+        eprintln!("oyez status: {}", say!("say working, waiting or done, not `{word}`"));
         return;
     };
     let mut said = Detail::default();
@@ -665,7 +680,8 @@ fn status(args: &[String]) {
         let number = || {
             let read = value.as_deref().and_then(|value| value.parse::<i64>().ok());
             if read.is_none() {
-                eprintln!("oyez status: {flag} takes a number, not {}", value.as_deref().unwrap_or("nothing"));
+                let value = value.as_deref().unwrap_or("nothing");
+                eprintln!("oyez status: {}", say!("{flag} takes a number, not {value}"));
             }
             read
         };
@@ -683,7 +699,11 @@ fn status(args: &[String]) {
             "--duration-ms" => said.duration_ms = number().and_then(|ms| u64::try_from(ms).ok()),
             other => {
                 eprintln!(
-                    "oyez status: `{other}` is not one of --harness, --session, --resume, --message, --command, --cwd, --ended, --exit, --duration-ms, --turn"
+                    "oyez status: {}",
+                    say!(
+                        "`{other}` is not one of --harness, --session, --resume, --message, --command, --cwd, \
+                         --ended, --exit, --duration-ms, --turn"
+                    )
                 );
                 return;
             }
@@ -692,7 +712,7 @@ fn status(args: &[String]) {
     let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let (Some(task), Some(pane)) = (var("TASK_ID"), var(socket::PANE_ENV)) else { return };
     let (Ok(task), Ok(pane)) = (TaskId::parse(&task), pane.parse::<u64>()) else {
-        eprintln!("oyez status: TASK_ID `{task}` and OYEZ_PANE `{pane}` do not name a pane");
+        eprintln!("oyez status: {}", say!("TASK_ID `{task}` and OYEZ_PANE `{pane}` do not name a pane"));
         return;
     };
     let path = app_socket();

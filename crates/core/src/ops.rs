@@ -290,8 +290,10 @@ pub fn create_vault(root: &Path, first_board: &str) -> Result<(), OpError> {
     }
     refuse_unless_empty(root)?;
     create_board(root, &Vault::default(), first_board, None)?;
-    crate::git::run(root, &["init", "--quiet"])
-        .map_err(|why| OpError::Invalid(format!("the vault is made, but git: {why}")))?;
+    crate::git::run(root, &["init", "--quiet"]).map_err(|printed| {
+        let said = crate::words::Trouble::new(say!("The vault is made, but git could not start its history."));
+        OpError::Invalid(said.printed(printed).to_string())
+    })?;
     Ok(())
 }
 
@@ -299,9 +301,10 @@ pub fn create_vault(root: &Path, first_board: &str) -> Result<(), OpError> {
 fn refuse_unless_empty(root: &Path) -> Result<(), OpError> {
     match std::fs::read_dir(root) {
         Ok(entries) => match entries.into_iter().next() {
-            Some(_) => {
-                Err(OpError::Invalid(format!("{} is not empty: a vault needs a folder of its own", root.display())))
-            }
+            Some(_) => Err(OpError::Invalid(say!(
+                "The {} folder holds other files, and a vault needs a folder of its own: choose an empty one.",
+                crate::settings::name_of(root)
+            ))),
             None => Ok(()),
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),

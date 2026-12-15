@@ -546,7 +546,7 @@ impl Render for DiffPane {
         let body = match &self.loaded {
             None => said("diff-reading", "reading the branch\u{2026}".into(), false),
             Some(loaded) if loaded.files.is_empty() => match (&loaded.trouble, &loaded.note) {
-                (Some(trouble), _) => failed("diff-empty", trouble, window, cx),
+                (Some(trouble), _) => needs_you("diff-empty", trouble, window, cx),
                 (None, Some(note)) => said("diff-gone", note.clone(), false),
                 (None, None) => said("diff-empty", "nothing changed on the branch".into(), false),
             },
@@ -588,7 +588,7 @@ impl Render for DiffPane {
             .text_color(colour::TEXT)
             .children(header)
             .children(checks)
-            .children(self.trouble.as_ref().map(|trouble| failed("diff-trouble", trouble, window, cx)))
+            .children(self.trouble.as_ref().map(|trouble| needs_you("diff-trouble", trouble, window, cx)))
             // Beside files that show: another repo's commits gone.
             .children(
                 self.loaded
@@ -628,7 +628,7 @@ fn checks_line(checks: &oyez_core::checks::Checks) -> AnyElement {
 
 /// What the pane says in place of its files: reading, nothing changed, or why it cannot read.
 /// What needs you, in the pane: its words in coral, and what a tool printed behind copy output.
-fn failed(selector: &'static str, trouble: &Trouble, window: &Window, cx: &Context<DiffPane>) -> AnyElement {
+fn needs_you(selector: &'static str, trouble: &Trouble, window: &Window, cx: &Context<DiffPane>) -> AnyElement {
     let (pad_y, pad_x) = layout::DIFF_FOOTER_PAD;
     let view = cx.entity_id();
     let said = crate::trouble::element(trouble, format!("{selector}-said"), view, Vec::new(), window, cx);

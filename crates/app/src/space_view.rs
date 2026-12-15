@@ -340,7 +340,7 @@ struct Saving {
 pub use oyez_core::socket::PANE_ENV;
 
 fn no_pane(pane: PaneId) -> Refusal {
-    Refusal::failed(format!("there is no pane {} in this space", pane.0))
+    Refusal::failed(oyez_core::say!("there is no pane {} in this space", pane.0))
 }
 
 /// Where the answer to an agent's request goes (the socket's connection), once there is one.
@@ -690,7 +690,9 @@ impl SpaceView {
             Some((agent, pane)) => Ok(Reply::Sent { agent: agent.to_string(), pane }),
             None => {
                 let task = self.task.as_ref().map_or_else(String::new, |task| format!(" of `{task}`"));
-                Err(Refusal::failed(format!("no agent in the space{task}: start one in a pane, then again")))
+                Err(Refusal::failed(oyez_core::say!(
+                    "no agent works in the space{task}: start one in a pane, then ask again"
+                )))
             }
         }
     }
@@ -813,7 +815,7 @@ impl SpaceView {
     ) -> Response {
         // One stat, as a ⌘-click's: a file not there opens nothing.
         if !path.is_file() {
-            return Err(Refusal::failed(format!("no file at {}", path.display())));
+            return Err(Refusal::failed(oyez_core::say!("there is no file at {}", path.display())));
         }
         let was = self.layout.focused();
         let from = caller.filter(|caller| self.panes.contains_key(caller)).unwrap_or(was);
@@ -1176,7 +1178,7 @@ impl SpaceView {
             let busy =
                 terminal.read(cx).is_running() || self.runs.get(&pane).is_some_and(|entry| entry.run.ended.is_none());
             if busy {
-                return Err(Refusal::failed(format!(
+                return Err(Refusal::failed(oyez_core::say!(
                     "pane {} is running something: wait for it, or run in a new pane",
                     pane.0
                 )));
@@ -1228,7 +1230,7 @@ impl SpaceView {
                 self.runs.iter().filter(|(_, entry)| entry.made && !entry.run.shown && entry.run.ended.is_some());
             let Some(oldest) = ended_out_of_view.min_by_key(|(_, entry)| entry.run.started).map(|(pane, _)| *pane)
             else {
-                return Err(Refusal::failed(format!(
+                return Err(Refusal::failed(oyez_core::say!(
                     "{} runs are going in this space: wait for one to end, or close one",
                     runs::MAX_RUNS
                 )));
@@ -1301,7 +1303,7 @@ impl SpaceView {
     pub fn wait_for_exit(&mut self, pane: PaneId, seconds: u64, answer: Answer, cx: &mut Context<Self>) {
         let Some(entry) = self.runs.get(&pane) else {
             let why = match self.panes.contains_key(&pane) {
-                true => Refusal::failed(format!("nothing was run in pane {} with run", pane.0)),
+                true => Refusal::failed(oyez_core::say!("nothing was run in pane {} with run", pane.0)),
                 false => no_pane(pane),
             };
             return answer(Err(why));
@@ -1327,9 +1329,9 @@ impl SpaceView {
             let mut others: Vec<PaneId> = self.panes.keys().copied().filter(|pane| Some(*pane) != caller).collect();
             others.sort();
             return match others[..] {
-                [] => Err(Refusal::failed(
-                    "there is no other terminal in this space: open_pane opens one, run runs a command in it",
-                )),
+                [] => Err(Refusal::failed(oyez_core::say!(
+                    "there is no other terminal in this space: open_pane opens one, run runs a command in it"
+                ))),
                 [other] => {
                     let read = self.read_pane(caller, Some(other), lines, cx)?;
                     let Reply::Said { text } = read else { return Ok(read) };
@@ -1379,7 +1381,7 @@ impl SpaceView {
             (false, _) => self.layout.place_for_agent(beside, pane, false),
         };
         if !placed {
-            return Err(Refusal::failed(format!("no place for a pane beside pane {}", beside.0)));
+            return Err(Refusal::failed(oyez_core::say!("no place for a pane beside pane {}", beside.0)));
         }
         let cwd = cwd.or_else(|| caller.and_then(|caller| self.folder_of(caller, cx)));
         self.open(pane, cwd, window, cx);
@@ -1408,18 +1410,24 @@ impl SpaceView {
         cx: &mut Context<Self>,
     ) -> Response {
         if caller == Some(pane) {
-            return Err(Refusal::failed(format!("pane {} is your own: an agent never closes its own pane", pane.0)));
+            return Err(Refusal::failed(oyez_core::say!(
+                "pane {} is your own: an agent never closes its own pane",
+                pane.0
+            )));
         }
         if !self.panes.contains_key(&pane) && !self.files.contains_key(&pane) {
             return Err(no_pane(pane));
         }
         if self.layout.tabs() == [pane] {
-            return Err(Refusal::failed(format!("pane {} is the last in its space: it stays", pane.0)));
+            return Err(Refusal::failed(oyez_core::say!("pane {} is the last in its space: it stays", pane.0)));
         }
         if let Some(FilePane::Reader(view)) = self.files.get(&pane)
             && view.read(cx).unsaved()
         {
-            return Err(Refusal::failed(format!("pane {} has changes you have not saved: it stays", pane.0)));
+            return Err(Refusal::failed(oyez_core::say!(
+                "pane {} has changes the person has not saved: it stays",
+                pane.0
+            )));
         }
         self.close(pane, window, cx);
         Ok(Reply::Said { text: format!("closed pane {}", pane.0) })

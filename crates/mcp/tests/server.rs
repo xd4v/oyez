@@ -554,7 +554,7 @@ fn the_other_live_tools_name_their_pane_and_the_space() {
 
 #[test]
 fn an_agent_s_requests_carry_its_pane_s_secret_and_one_without_it_hears_to_reconnect() {
-    use oyez_core::callers::{OUTSIDE, Secret};
+    use oyez_core::callers::{Secret, outside};
     use oyez_core::protocol::{Refusal, Reply};
     use oyez_core::space::PaneId;
     let vault = Vault::new();
@@ -567,7 +567,7 @@ fn an_agent_s_requests_carry_its_pane_s_secret_and_one_without_it_hears_to_recon
     let heard = heard.join().unwrap();
     assert_eq!(heard.iter().map(|sent| sent.secret).collect::<Vec<_>>(), [Some(secret)]);
     // Codex passes only what its config names: one connected before the secret names none.
-    let (path, _heard) = fake_app_sent("no-secret", vec![Err(Refusal::failed(OUTSIDE))]);
+    let (path, _heard) = fake_app_sent("no-secret", vec![Err(Refusal::failed(outside()))]);
     let mut server = vault.server(Some("fix-auth")).with_app(path.clone(), Some(PaneId(0)), None);
     let (failed, said) = call(&mut server, "run", r#"{"command":"ls"}"#);
     assert!(failed && said.contains("If it is, reconnect it in Settings"), "{said}");

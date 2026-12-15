@@ -10,6 +10,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 
 use oyez_core::json::Json;
+use oyez_core::say;
 
 /// The MCP versions it speaks, newest first: what it answers with when an agent asks for one it
 /// does not know. Tools work alike in each.
@@ -117,7 +118,7 @@ impl Server {
     pub fn answer(&mut self, line: &str) -> Option<String> {
         let reply = match Json::parse(line.trim()) {
             Ok(message) => self.reply(&message)?,
-            Err(e) => error(Json::Null, PARSE_ERROR, &format!("not JSON: {e}")),
+            Err(e) => error(Json::Null, PARSE_ERROR, &say!("not JSON: {e}")),
         };
         Some(reply.to_string())
     }
@@ -151,7 +152,7 @@ impl Server {
                     Err((code, why)) => error(id, code, &why),
                 }
             }
-            other => error(id, METHOD_NOT_FOUND, &format!("oyez does not do `{other}`")),
+            other => error(id, METHOD_NOT_FOUND, &say!("oyez does not do `{other}`")),
         })
     }
 }

@@ -565,13 +565,14 @@ fn reveal_in_finder(folder: PathBuf, cx: &mut Context<Switcher>) {
     let opening =
         cx.background_executor().spawn(async move { oyez_core::process::output(&mut open).map(|out| out.status) });
     cx.spawn(async move |_, cx| {
+        let name = oyez_core::settings::name_of(&folder);
         let failed = match opening.await {
             Ok(status) if status.success() => None,
-            Ok(status) => Some(format!("Finder could not show {} ({status})", folder.display())),
-            Err(e) => Some(format!("Finder could not show {}: {e}", folder.display())),
+            Ok(_) => Some(oyez_core::say!("Finder could not show the {name} folder: it is not where it was.")),
+            Err(e) => Some(oyez_core::say!("Finder could not show the {name} folder ({e}).")),
         };
         if let Some(said) = failed {
-            cx.update(|cx| vaults::say(said, cx));
+            cx.update(|cx| vaults::say(oyez_core::words::Trouble::new(said), None, cx));
         }
     })
     .detach();

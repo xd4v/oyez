@@ -112,8 +112,9 @@ pub fn unsayable(words: &str) -> Vec<&'static str> {
 
 /// Where words become a message: an error's reason, a trouble the status bar says, an answer
 /// refused to an agent, a usage line. Words handed straight to one are a message not marked.
-pub const SINKS: [&str; 14] = [
+pub const SINKS: [&str; 15] = [
     "Err(",
+    "failed(",
     "map_err(",
     "ok_or(",
     "ok_or_else(",
@@ -129,8 +130,9 @@ pub const SINKS: [&str; 14] = [
     "Error::other(",
 ];
 
-/// What `oyez` prints to a terminal: a message too, in the command line's code.
-pub const PRINTED: [&str; 2] = ["eprintln!(", "println!("];
+/// What `oyez` says on stderr: a message too, in the command line's code. Its stdout is what it
+/// was asked for, and the lines it draws in a terminal.
+pub const PRINTED: [&str; 1] = ["eprintln!("];
 
 /// The lines of `source`, outside its tests and comments, where `sinks` take words not written
 /// with `say!`: `format!` or a string, after the sink on its line.
@@ -141,12 +143,19 @@ pub fn unmarked(source: &str, sinks: &[&str]) -> Vec<usize> {
     };
     let unmarked = |line: &str| {
         let line = line.split(" // ").next().unwrap_or(line);
-        // A sink in a pattern (`if let Err(why) = ...`) takes no words.
-        let taking = |at: &usize| !line[..*at].ends_with("let ");
+        // A sink in a pattern (`if let Err(why) = ...`, a match's `Err(why) =>`) takes no words.
+        let arm = |at: usize| {
+            let inside = line[at..].split_once('(').map(|(_, rest)| rest);
+            inside.and_then(|rest| rest.split_once(')')).is_some_and(|(name, rest)| {
+                name.chars().all(|c| c.is_alphanumeric() || c == '_') && rest.trim_start().starts_with("=>")
+            })
+        };
+        let taking = |at: &usize| !line[..*at].ends_with("let ") && !arm(*at);
         let sunk = sinks.iter().flat_map(|sink| line.match_indices(sink).map(|(at, _)| at).filter(taking));
         sunk.map(|at| &line[at..]).any(|after| {
             let words = after.find("format!(").or_else(|| after.find('"'));
-            words.is_some_and(|at| !after[..at].ends_with("say!(") && !after.contains("say!("))
+            let prefix = |at: usize| literal(&after[at..]).is_some_and(|words| only_a_prefix(&words));
+            words.is_some_and(|at| !after[..at].ends_with("say!(") && !after.contains("say!(") && !prefix(at))
         })
     };
     let lines = code.lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//"));
@@ -181,6 +190,25 @@ pub fn unlisted(root: &Path) -> std::io::Result<Vec<(String, Written)>> {
     Ok(said.filter(|(_, message)| !listed.contains(&message.words)).collect())
 }
 
+/// Whether `words` are only a command's name before words said elsewhere (`oyez mcp: {e}`).
+fn only_a_prefix(words: &str) -> bool {
+    let mut left = String::new();
+    let mut depth = 0;
+    for c in words.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            c if depth == 0 => left.push(c),
+            _ => {}
+        }
+    }
+    let named = left.strip_prefix("oyez").and_then(|rest| rest.strip_suffix(": "));
+    left.trim().is_empty()
+        || named.is_some_and(|name| {
+            name.is_empty() || name.strip_prefix(' ').is_some_and(|name| name.chars().all(|c| c.is_ascii_lowercase()))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,8 +225,15 @@ mod tests {
                       if let Err(printed) = git::run(&copy, &[\"worktree\", \"repair\"]) {\n\
                       Err(e) => Err(format!(\"{e}\")),\n";
         assert_eq!(unmarked(source, &SINKS), [1, 3, 6, 9], "a pattern takes no words; what comes after it may");
-        let printed = "eprintln!(\"oyez: {message}\");\nprintln!(\"{}\", say!(\"done\"));\n";
-        assert_eq!(unmarked(printed, &PRINTED), [1]);
+        let printed = "eprintln!(\"oyez: cannot {message}\");\nprintln!(\"{bar} starting {}\", name);\n";
+        assert_eq!(unmarked(printed, &PRINTED), [1], "stdout is output and the terminal's own lines");
+        let prefixed = "eprintln!(\"oyez status: {}\", say!(\"say working\"));\neprintln!(\"oyez mcp: {e}\");\n\
+                        eprintln!(\"oyez: no {e}\");\n";
+        assert_eq!(unmarked(prefixed, &PRINTED), [3], "a command's name before words said elsewhere is no words");
+        let apart = "if failed.is_empty() { Ok(()) } else { Err(failed.join(\" \")) }\n\
+                     Err(why) => Json::object([(\"content\", text(&why))]),\n\
+                     Err(why) => Err(format!(\"no {why}\")),\n";
+        assert_eq!(unmarked(apart, &SINKS), [3], "a space between words, and a pattern's arm, are no words");
         assert_eq!(unmarked(printed, &SINKS), Vec::<usize>::new(), "printing is the command line's alone");
     }
 

@@ -1291,7 +1291,7 @@ impl Workspace {
             | Request::Start { task, .. }
             | Request::OpenSpace { task } => task.clone(),
             Request::Ping | Request::Status { .. } | Request::Wrote { .. } => {
-                return answer(Err(Refusal::new(Code::Unknown, "not a request of a task's space")));
+                return answer(Err(Refusal::new(Code::Unknown, oyez_core::say!("not a request of a task's space"))));
             }
         };
         // Settings › Agents off: no pane opened or run in, for an agent whose tools predate it.
@@ -1321,10 +1321,10 @@ impl Workspace {
             match space {
                 Some(space) => answer(Ok(Reply::Said { text: space.read(cx).describe(cx) })),
                 None if self.model.read(cx).vault().find(&task).is_err() => {
-                    answer(failed(format!("there is no task `{task}` in this vault")))
+                    answer(failed(oyez_core::say!("there is no task `{task}` in this vault")))
                 }
                 // Starting one resumes its agents: only from inside oyez.
-                None if !inside => answer(failed(oyez_core::callers::OUTSIDE.into())),
+                None if !inside => answer(failed(oyez_core::callers::outside())),
                 // Started off screen; answered once its panes are there.
                 None => {
                     self.opening.entry(task.clone()).or_default().push(answer);
@@ -1336,11 +1336,11 @@ impl Workspace {
         let Some(space) = space else {
             // `oyez send` is a person's or a hook's: no space, no agent to send to.
             return answer(failed(match request {
-                Request::Send { .. } => format!(
+                Request::Send { .. } => oyez_core::say!(
                     "the space of `{task}` is not open in oyez, so no agent is there: open it with \u{2318}P (or \
-                     open_space), start an agent in it, then again"
+                     open_space), start an agent in it, then send it again"
                 ),
-                _ => format!("the space of `{task}` is not open in oyez: call open_space first"),
+                _ => oyez_core::say!("the space of `{task}` is not open in oyez: call open_space first"),
             }));
         };
         space.update(cx, |space, cx| match request {
@@ -2212,7 +2212,7 @@ impl Workspace {
         }
         // Agents waiting for its space hear it is gone.
         for answer in self.opening.remove(task).unwrap_or_default() {
-            answer(Err(oyez_core::protocol::Refusal::failed(format!("task {task} was deleted"))));
+            answer(Err(oyez_core::protocol::Refusal::failed(oyez_core::say!("task {task} was deleted"))));
         }
         if self.rang.remove(task) {
             self.board.update(cx, |board, cx| board.set_rang(self.rang.clone(), cx));
@@ -2411,7 +2411,7 @@ impl Workspace {
                             let text = oyez_core::agents::started_words(harness, &task, pane, setup);
                             Ok(oyez_core::protocol::Reply::Said { text })
                         }
-                        None => Err(oyez_core::protocol::Refusal::failed(format!(
+                        None => Err(oyez_core::protocol::Refusal::failed(oyez_core::say!(
                             "{task} has no shell pane to start {agent} in"
                         ))),
                     });
@@ -2754,7 +2754,9 @@ fn board_beside(boards: &[&str], current: &str, down: bool) -> Option<usize> {
 
 /// Said when an agent is asked for in a task whose space is open: its panes are yours.
 fn open_already(task: &TaskId) -> oyez_core::protocol::Refusal {
-    oyez_core::protocol::Refusal::failed(format!("the space of `{task}` is open already: start its agent there"))
+    oyez_core::protocol::Refusal::failed(oyez_core::say!(
+        "the space of `{task}` is open already: start its agent there"
+    ))
 }
 
 /// The file of `task`, an agent is asked to start in (`create_and_start_task`), as its board
