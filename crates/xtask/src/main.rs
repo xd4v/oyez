@@ -70,7 +70,10 @@ fn make(release: bool) -> Result<PathBuf, String> {
     let root = root()?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut build = Command::new(cargo);
-    build.current_dir(&root).args(["build", "--locked", "-p", "oyez-app", "-p", "oyez-cli"]);
+    build.current_dir(&root).args(["build", "--locked"]);
+    for package in bundle::PACKAGES {
+        build.args(["-p", package]);
+    }
     if release {
         build.arg("--release");
     }
@@ -265,11 +268,12 @@ fn build_release(root: &Path, version: &str, entry: &release::Entry) -> Result<S
     let target = target(root);
     for triple in release::TARGETS {
         step(&format!("build for {triple}"), &mut || {
-            let built = Command::new(&cargo)
-                .current_dir(root)
-                .args(["build", "--locked", "--release", "-p", "oyez-app", "-p", "oyez-cli", "--target", triple])
-                .status()
-                .map_err(|e| format!("cargo build: {e}"))?;
+            let mut build = Command::new(&cargo);
+            build.current_dir(root).args(["build", "--locked", "--release", "--target", triple]);
+            for package in bundle::PACKAGES {
+                build.args(["-p", package]);
+            }
+            let built = build.status().map_err(|e| format!("cargo build: {e}"))?;
             built.success().then_some(()).ok_or_else(|| "cargo build failed".to_string())
         })?;
     }

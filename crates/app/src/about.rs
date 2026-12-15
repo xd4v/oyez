@@ -10,15 +10,13 @@ use gpui::{
     WindowOptions, div, point, px, size, svg,
 };
 
+use oyez_core::banner::{CLOSE, HEADLINE};
+
 use crate::chrome::Chrome;
 use crate::reader::ReaderView;
 use crate::theme::{colour, layout, text};
 
 gpui::actions!(about, [OpenAbout]);
-
-/// What `--help` opens with under the box (`oyez_core::banner`), said here the same.
-pub const HEADLINE: &str = "NEVER LEAVE AN AGENT WAITING.";
-pub const CLOSE: &str = "Your agents work. You decide.";
 
 /// The windows while they are open: asked again, the same one comes forward.
 struct Open {
@@ -60,39 +58,70 @@ pub fn open(cx: &mut App) {
         window.focus(&view.focus_handle(cx), cx);
         view
     });
-    if let Ok(handle) = opened {
-        let licences = cx.try_global::<Open>().and_then(|open| open.licences);
-        cx.set_global(Open { about: Some(handle), licences });
+    match opened {
+        Ok(handle) => {
+            let licences = cx.try_global::<Open>().and_then(|open| open.licences);
+            cx.set_global(Open { about: Some(handle), licences });
+        }
+        Err(why) => crate::vaults::say(format!("About not opened: {why}"), cx),
     }
 }
 
-/// Where the bundle keeps the licences (`xtask::licences`), from where the app runs: its
-/// `Contents/MacOS/`, so `Contents/Resources/`.
-pub fn licences_file(executable: &Path) -> PathBuf {
-    let macos = executable.parent().unwrap_or(Path::new(""));
-    macos.parent().unwrap_or(Path::new("")).join("Resources").join("licences.txt")
+/// Where the bundle the app runs from keeps the licences (`xtask::licences`); `None` outside one
+/// (`cargo run`), which has none.
+pub fn licences_file(executable: &Path) -> Option<PathBuf> {
+    let bundle = oyez_core::updates::bundle_of(executable)?;
+    Some(bundle.join("Contents/Resources").join(oyez_core::updates::LICENCES_FILE))
 }
 
-/// Opens the licences in the file reader, in a window of their own, or brings it forward.
+/// Opens the licences of the bundle this app runs from, in the file reader, in a window of their
+/// own, or brings it forward; run outside a bundle, says there are none.
 pub fn open_licences(cx: &mut App) {
+    match std::env::current_exe().ok().and_then(|executable| licences_file(&executable)) {
+        Some(path) => show_licences(path, cx),
+        None => crate::vaults::say("no licences outside a bundle: cargo xtask bundle writes them".into(), cx),
+    }
+}
+
+/// Shows the licences at `path` in their window, or brings it forward.
+fn show_licences(path: PathBuf, cx: &mut App) {
     if forward(cx.try_global::<Open>().and_then(|open| open.licences), cx) {
         return;
     }
-    let path = licences_file(&std::env::current_exe().unwrap_or_default());
     let opened = cx.open_window(options("Licences", layout::LICENCES_SIZE, true, cx), |window, cx| {
-        let reader = cx.new(|cx| ReaderView::new(path, "licences".into(), None, None, window, cx));
+        let reader = cx.new(|cx| {
+            let mut reader = ReaderView::new(path, "licences".into(), None, None, window, cx);
+            // A file in the signed bundle: read, never edited.
+            reader.set_read_only(cx);
+            reader
+        });
         window.focus(&reader.focus_handle(cx), cx);
         cx.new(|_| Chrome {
-            main: Some(Box::new(move |_, _| reader.clone().into_any_element())),
+            // ⌘W closes it; Escape stays the reader's (its find bar).
+            main: Some(Box::new(move |_, _| {
+                div()
+                    .size_full()
+                    .on_key_down(|event: &KeyDownEvent, window, cx| {
+                        if command_w(&event.keystroke) {
+                            cx.stop_propagation();
+                            window.remove_window();
+                        }
+                    })
+                    .child(reader.clone())
+                    .into_any_element()
+            })),
             bare: true,
             title: Some("Licences".into()),
             padded: false,
             ..Chrome::default()
         })
     });
-    if let Ok(handle) = opened {
-        let about = cx.try_global::<Open>().and_then(|open| open.about);
-        cx.set_global(Open { about, licences: Some(handle) });
+    match opened {
+        Ok(handle) => {
+            let about = cx.try_global::<Open>().and_then(|open| open.about);
+            cx.set_global(Open { about, licences: Some(handle) });
+        }
+        Err(why) => crate::vaults::say(format!("licences not opened: {why}"), cx),
     }
 }
 
@@ -104,14 +133,15 @@ pub fn slab(width: f32) -> (f32, (f32, f32)) {
     (master_height * scale, (layout::BOX_INSET.0 * scale, layout::BOX_INSET.1 * scale))
 }
 
-/// Whether a key closes About: Escape, or ⌘W, as any window of its own.
+/// Whether a key is ⌘W, which closes a window of its own: About, the licences.
+pub fn command_w(keystroke: &gpui::Keystroke) -> bool {
+    keystroke.key == "w" && keystroke.modifiers.platform && keystroke.modifiers.number_of_modifiers() == 1
+}
+
+/// Whether a key closes About: ⌘W, or Escape, which About has no other use for.
 pub fn closes(keystroke: &gpui::Keystroke) -> bool {
-    let modifiers = &keystroke.modifiers;
-    match keystroke.key.as_str() {
-        "escape" => modifiers.number_of_modifiers() == 0,
-        "w" => modifiers.platform && modifiers.number_of_modifiers() == 1,
-        _ => false,
-    }
+    let escape = keystroke.key == "escape" && keystroke.modifiers.number_of_modifiers() == 0;
+    escape || command_w(keystroke)
 }
 
 pub struct AboutView {
@@ -224,9 +254,10 @@ mod tests {
     #[test]
     fn the_licences_are_in_the_bundle_s_resources() {
         assert_eq!(
-            licences_file(Path::new("/Applications/oyez.app/Contents/MacOS/oyez-app")),
-            Path::new("/Applications/oyez.app/Contents/Resources/licences.txt")
+            licences_file(Path::new("/Applications/oyez.app/Contents/MacOS/oyez-app")).as_deref(),
+            Some(Path::new("/Applications/oyez.app/Contents/Resources/licences.txt"))
         );
+        assert_eq!(licences_file(Path::new("/src/oyez/target/debug/oyez-app")), None, "run outside a bundle");
     }
 
     #[test]
@@ -234,16 +265,6 @@ mod tests {
         let key = |keys: &'static str| closes(&Keystroke::parse(keys).unwrap());
         assert!(key("escape") && key("cmd-w"));
         assert!(!key("shift-escape") && !key("cmd-shift-w") && !key("w") && !key("cmd-q"));
-    }
-
-    #[test]
-    fn it_says_what_help_says_under_the_box() {
-        let header = oyez_core::banner::header(
-            &oyez_core::banner::Terminal { columns: 80, term: Some("xterm-256color".into()), ..Default::default() },
-            "0.2.0",
-        );
-        let words = header.join("\n");
-        assert!(words.contains(HEADLINE) && words.contains(CLOSE), "{words}");
     }
 
     #[gpui::test]
@@ -274,17 +295,43 @@ mod tests {
     }
 
     #[gpui::test]
-    fn licences_open_from_about_in_a_reader_window_of_their_own_once(cx: &mut TestAppContext) {
+    fn licences_open_in_a_reader_window_of_their_own_once(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
+        let dir = crate::test_support::TempDir::new();
+        dir.write("licences.txt", "MIT\n");
+        let path = dir.0.join("licences.txt");
+        cx.update(|cx| show_licences(path.clone(), cx));
+        cx.update(|cx| show_licences(path.clone(), cx));
+        assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui::test]
+    fn licences_asked_from_about_outside_a_bundle_say_there_are_none(cx: &mut TestAppContext) {
         cx.update(open);
         let about = cx.windows()[0];
         let cx = &mut gpui::VisualTestContext::from_window(about, cx);
-        for _ in 0..2 {
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            let link = cx.debug_bounds("about-licences").unwrap();
-            cx.simulate_click(link.center(), gpui::Modifiers::default());
-            cx.run_until_parked();
-        }
-        assert_eq!(cx.windows().len(), 2, "About and the licences, once");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let link = cx.debug_bounds("about-licences").unwrap();
+        cx.simulate_click(link.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "no window on a file that is not there");
+        let said = cx.update(|_, cx| crate::vaults::trouble(cx));
+        assert_eq!(said.as_deref(), Some("no licences outside a bundle: cargo xtask bundle writes them"));
+    }
+
+    #[gpui::test]
+    fn command_w_closes_the_licences_and_escape_does_not(cx: &mut TestAppContext) {
+        // Escape is the reader's own (its find bar).
+        cx.update(gpui_base::init);
+        let dir = crate::test_support::TempDir::new();
+        dir.write("licences.txt", "MIT\n");
+        cx.update(|cx| show_licences(dir.0.join("licences.txt"), cx));
+        let licences = cx.windows()[0];
+        cx.run_until_parked();
+        cx.simulate_keystrokes(licences, "escape");
+        assert_eq!(cx.windows().len(), 1);
+        cx.simulate_keystrokes(licences, "cmd-w");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
     }
 }

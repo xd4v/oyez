@@ -9,11 +9,11 @@ use std::process::Command;
 use oyez_core::json::Json;
 
 /// What the bundle is built from: the app and the command beside it.
-pub const ROOTS: [&str; 2] = ["oyez-app", "oyez-cli"];
-/// The Macs a bundle runs on: a release is universal.
-pub const PLATFORMS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
-/// Where the bundle keeps them.
-pub const FILE: &str = "licences.txt";
+pub const ROOTS: [&str; 2] = crate::bundle::PACKAGES;
+/// The Macs a bundle runs on: a release is universal, built for each.
+pub const PLATFORMS: [&str; 2] = crate::release::TARGETS;
+/// Where the bundle keeps them, in its `Contents/Resources/`.
+pub const FILE: &str = oyez_core::updates::LICENCES_FILE;
 
 const APACHE: &str = include_str!("../licences/Apache-2.0.txt");
 const MIT: &str = include_str!("../licences/MIT.txt");

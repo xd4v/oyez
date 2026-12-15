@@ -12,6 +12,8 @@ pub const IDENTIFIER: &str = "local.oyez.dev";
 pub const NAME: &str = "oyez";
 /// The app's binary, which macOS launches; the command, `oyez`, sits beside it.
 pub const EXECUTABLE: &str = "oyez-app";
+/// The packages a bundle is built from: the app, and the command beside it.
+pub const PACKAGES: [&str; 2] = ["oyez-app", "oyez-cli"];
 /// GPUI's floor.
 pub const MINIMUM_MACOS: &str = "10.15.7";
 

@@ -172,6 +172,8 @@ pub struct ReaderView {
     drafted: bool,
     /// Why the last ⌘S did not save.
     trouble: Option<String>,
+    /// Never editable (`set_read_only`), whatever it reads.
+    read_only: bool,
     /// Its image's pixels, decoded off the UI thread, once per read; and which read that was, so a
     /// decode that finishes after a newer read is dropped.
     picture: Option<Decoded<Arc<RenderImage>>>,
@@ -248,6 +250,7 @@ impl ReaderView {
             closing: false,
             drafted: false,
             trouble: None,
+            read_only: false,
             picture: None,
             picture_read: 0,
             drawn: Rc::default(),
@@ -301,6 +304,12 @@ impl ReaderView {
         cx.background_executor().spawn(async move {
             let _ = drafts::keep(&dir, &draft);
         })
+    }
+
+    /// Never editable, whatever it reads: a file that is not yours to change.
+    pub fn set_read_only(&mut self, cx: &mut Context<Self>) {
+        self.read_only = true;
+        self.editor.update(cx, |editor, cx| editor.set_readonly(true, cx));
     }
 
     /// Whether you changed it since it was read or saved.
@@ -707,8 +716,8 @@ impl ReaderView {
                 self.set_picture(None, cx);
             }
         }
-        // Text is yours to edit; what is not text is only said.
-        let editable = matches!(content, Content::Text(_));
+        // Text is yours to edit, unless it is not yours to change; what is not text is only said.
+        let editable = matches!(content, Content::Text(_)) && !self.read_only;
         self.editor.update(cx, |editor, cx| editor.set_readonly(!editable, cx));
         self.content = Some(content);
         self.go_to_place(cx);
@@ -1037,6 +1046,20 @@ mod tests {
             reader.show(dir.0.join("drag.rs"), "drag.rs".into(), None, None, window, cx)
         });
         assert_eq!(language(&reader, cx), "text");
+    }
+
+    #[gpui::test]
+    fn a_reader_made_read_only_takes_no_edit_however_often_it_reads(cx: &mut gpui::TestAppContext) {
+        // The licences (About): a file in the signed bundle, never yours to change.
+        let dir = TempDir::new();
+        dir.write("licences.txt", "MIT\n");
+        let (reader, cx) = opened(&dir, "licences.txt", cx);
+        reader.update(cx, |reader, cx| reader.set_read_only(cx));
+        let path = dir.0.join("licences.txt");
+        reader.update_in(cx, |reader, window, cx| reader.apply(&path, read(&path), window, cx));
+        cx.simulate_input("typed");
+        assert!(!reader.read_with(cx, |reader, _| reader.unsaved()));
+        assert_eq!(reader.read_with(cx, |reader, cx| reader.editor.read(cx).value().to_string()), "MIT\n");
     }
 
     #[gpui::test]
